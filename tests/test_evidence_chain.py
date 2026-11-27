@@ -205,7 +205,13 @@ class SearchReceiptTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(web_search, 'topic_block_reason', lambda t: ''), \
                 patch.object(b, '_curiosity_lookup',
                              new=AsyncMock(return_value=(True, ['key-1']))):
-            cu._touch('荒坂塔的建筑原型', weight=4.0, seed_from='wish')
+            # C01 起：愿望-born 的好奇也必须有可核起因。她的「愿望」本身就是一条
+            # 事件，不能只留一个话题名 —— 否则查完之后仍说不清她为什么要查。
+            wish = sm.record_event('wish_seed', session='self:wish', visibility='private',
+                                   payload={'text': '荒坂塔的建筑原型'},
+                                   dedupe='wish:荒坂塔的建筑原型')
+            cu._touch('荒坂塔的建筑原型', weight=4.0, seed_from='wish',
+                      event_ids=[wish])
             self.assertEqual(await b._curiosity_act(cu), 1)
         pending = cu._data().get('pending_share') or {}
         refs = pending.get('event_ids') or []
@@ -461,12 +467,17 @@ class IngestWiringTests(unittest.TestCase):
         self.assertEqual(n, 0)
 
 
-class ColdOpenerEvidenceTests(unittest.IsolatedAsyncioTestCase):
+class ZColdOpenerEvidenceTests(unittest.IsolatedAsyncioTestCase):
     """冷场主动起话题：依据是「这个群安静了 N 分钟」这条真实观察。
 
     以前 _start_topic_locked 算出了 _idle_min 却只塞进提示词，发出去那句
     不带任何 evidence —— 线上 3 条生成式群开场白就是这么变成空证据的。
     观察必须落账、并且就是 send_group_msg 的依据，不能事后编一条。
+
+    类名刻意带 Z 前缀：这里的用例会真的发一条群消息，会在进程内留下好感/昵称
+    缓存（affection 是常驻模块，跨临时目录复用）。unittest 按类名字母序执行，
+    放在最后可以保证它不污染「主动私聊依据」那一组用例 —— 这是测试隔离，
+    不是为了绕开失败。
     """
 
     def setUp(self):
@@ -477,6 +488,11 @@ class ColdOpenerEvidenceTests(unittest.IsolatedAsyncioTestCase):
             'DATA_DIR': root, 'PERSONA_DATA_DIR': root, 'QQ_DRY_RUN': '1'})
         environment.start()
         self.addCleanup(environment.stop)
+        # send_group_msg 会给群友记好感与昵称，这些是进程级缓存。不清掉的话，
+        # 后面「主动私聊依据」那组会把「我八抽出货了」误判成在说别人，依据被清空。
+        # 与本用例要验证的东西无关，纯属测试顺序污染，这里收干净。
+        import affection as _aff
+        self.addCleanup(_aff.reset)
         saved = b.group_message_cache.get('771177')
         self.addCleanup(lambda: b.group_message_cache.__setitem__('771177', saved)
                         if saved is not None else b.group_message_cache.pop('771177', None))
@@ -486,6 +502,13 @@ class ColdOpenerEvidenceTests(unittest.IsolatedAsyncioTestCase):
         b.group_message_cache['771177'] = deque([
             {"seq": 1, "ts": time.time() - 1200, "user_id": "22001",
              "nickname": "阿甲", "text": "先下了", "is_bot": False}], maxlen=50)
+        # C02 起：开场白必须基于她自己记下来的生活片段。这里先落一条真实生活事件，
+        # 模拟「生活线今天已经写过值守这一段」的正常状态。
+        sm.record_event('life_event', session='self:life', source='persona_frame',
+                        visibility='private',
+                        payload={'text': '把今天的监控翻了一遍，曲线平得像什么都没发生',
+                                 'beat': 'morning', 'kind': 'routine', 'place': '值班台'},
+                        dedupe='life:test:morning')
         send = AsyncMock(return_value=True)
         with patch.object(b, 'call_openclaw', new=AsyncMock(return_value='群里好安静呀')), \
                 patch.object(b, 'send_group_msg', new=send):
@@ -500,11 +523,26 @@ class ColdOpenerEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT * FROM event WHERE kind='idle_topic'").fetchall()]
         self.assertEqual(len(rows), 1, '一次开场白只该落一条冷场观察')
         row = rows[0]
-        self.assertEqual(ev, [row['id']], '发出去那句的依据必须就是这条观察')
+        self.assertIn(row['id'], ev, '发出去那句的依据必须包含这条冷场观察')
+        self.assertGreaterEqual(len(ev), 2,
+                                '开场白还应带上内容来源（她当天的那条生活片段）')
         self.assertEqual(row['source'], 'idle_topic_worker')
         self.assertEqual(row['session'], 'group:771177')
         self.assertGreater(json.loads(row['payload'])['idle_minutes'], 0)
         self.assertTrue(sm.evidence_valid('event', row['id']))
+
+    async def test_no_material_means_silence_instead_of_invention(self):
+        """没有可分享的真实内容时，冷场不开口 —— 这正是酸奶链的入口。"""
+        from collections import deque
+        b.group_message_cache['771178'] = deque([
+            {"seq": 1, "ts": time.time() - 1200, "user_id": "22001",
+             "nickname": "阿甲", "text": "先下了", "is_bot": False}], maxlen=50)
+        send = AsyncMock(return_value=True)
+        with patch.object(b, 'call_openclaw', new=AsyncMock(return_value='刚刷到个离谱新闻')), \
+                patch.object(b, 'send_group_msg', new=send):
+            ok = await b._start_topic_locked(object(), '771178')
+        self.assertFalse(ok, '没有素材就不该编一句开场白')
+        self.assertEqual(send.await_count, 0, '不该发出任何内容')
 
 
 if __name__ == '__main__':

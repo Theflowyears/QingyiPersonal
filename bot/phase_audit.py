@@ -442,10 +442,11 @@ def _readiness_cognition(path, at, window_seconds, since=None):
                 for value in (str(label or "").casefold() for label in labels)
                 for marker in markers)
 
-        def usable(eid):
+        def usable(eid, *, allow_prior=False):
             row = events.get(eid)
             if (row is None or eid in retracted
-                    or (since is not None and not since <= row["created"] <= at)):
+                    or (since is not None and (row["created"] > at
+                        or (not allow_prior and row["created"] < since)))):
                 return False
             payload = json.loads(row["payload"] or "{}")
             if not isinstance(payload, dict) or payload.get("synthetic") or payload.get("evidence_origin") == "verification":
@@ -460,13 +461,20 @@ def _readiness_cognition(path, at, window_seconds, since=None):
         else:
             actions = c.execute("SELECT * FROM action WHERE created>=? AND created<=?",
                                 (since, at)).fetchall()
-        linked = dangling = unusable = 0
+        linked = dangling = unusable = prior_context = 0
         for row in actions:
             refs = json.loads(row["event_ids"] or "[]")
             if not isinstance(refs, list) or any(not isinstance(e, str) for e in refs):
                 raise ValueError("invalid_action_evidence")
             missing = sum(e not in event_ids for e in refs)
-            invalid = sum(e in event_ids and not usable(e) for e in refs)
+            # An action needs current evidence to count in the release window.
+            # With that anchor, valid older citations can still support its content.
+            has_current_evidence = since is not None and any(usable(e) for e in refs)
+            invalid = sum(e in event_ids and not usable(e, allow_prior=has_current_evidence)
+                          for e in refs)
+            if has_current_evidence:
+                prior_context += sum(usable(e, allow_prior=True) and events[e]["created"] < since
+                                     for e in refs)
             dangling += missing
             unusable += invalid
             linked += (bool(refs) and not missing and not invalid
@@ -557,7 +565,8 @@ def _readiness_cognition(path, at, window_seconds, since=None):
             "ledger_integrity": integrity,
             "action_evidence": {"total": len(actions), "linked": linked,
                                 "missing": len(actions) - linked, "dangling_refs": dangling,
-                                "unusable_refs": unusable},
+                                "unusable_refs": unusable,
+                                **({"prior_context_refs": prior_context} if since is not None else {})},
             "action_identity": {"total": len(chat_actions), "bound": sum(
                 recipient_bound(r) for r in chat_actions)},
             "action_results": {"terminal": len(terminal), "receipted": receipted,
@@ -608,7 +617,8 @@ def audit_readiness(root=None, now=None, window_seconds=86400,
             scoped_integrity = evidence["ledger_integrity"]
         a = evidence["action_evidence"]
         add("action_evidence", a["total"] > 0 and a["missing"] == 0,
-            a, "Every recent action needs existing evidence, not merely one linked action.", a["total"], result)
+            a, "Every action needs valid evidence. In a release window, each action also needs at least one current reference; valid older references are counted as context.",
+            a["total"], result)
         a = evidence["action_identity"]
         add("action_identity", a["total"] > 0 and a["bound"] == a["total"],
             a, "Chat actions need topic identity and a private recipient or group scope matching visibility; this is structural coverage, not semantic authorization.", a["total"], result)

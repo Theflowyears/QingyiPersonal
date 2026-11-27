@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 
@@ -184,6 +185,11 @@ def all_topics():
     return out
 
 
+_PRIVATE_SOCIAL_TOPIC_RE = re.compile(
+    r"(?:空间里|QQ空间|朋友圈|私聊里|聊天记录里|相册里|写了啥|写了什么内容)"
+)
+
+
 def _touch(name, seed_from="", weight=0.0, now=None, cap=64, reason="", tag="",
            event_ids=()):
     """加一次「她对这件事有兴趣」的证据。相同话题合并，不重复建条。
@@ -194,6 +200,9 @@ def _touch(name, seed_from="", weight=0.0, now=None, cap=64, reason="", tag="",
     event_ids：是哪几件事让她好奇的。不记这个，她自己去查、自己去讲的时候
     就说不清起因（线上账本里查证动作的证据一直是空的，就是这么来的）。
     """
+    text_name = str(name or "").strip()
+    if not text_name or _PRIVATE_SOCIAL_TOPIC_RE.search(text_name):
+        return None
     now = float(now or time.time())
     d = _data()
     tps = d.setdefault("topics", {})
@@ -304,6 +313,8 @@ def record_failed(name, reason="", now=None):
     这条是「行动落空」，只该用来关掉这个行动的循环。
     """
     rec = topic(name) or _touch(name, seed_from="unknown", weight=0.0, now=now)
+    if not isinstance(rec, dict):
+        return None
     d = _data()
     rec = (d.get("topics") or {}).get(_tid(name)) or rec
     rec["fails"] = int(rec.get("fails") or 0) + 1
@@ -537,6 +548,7 @@ def share_candidate(now=None, recipient_qq=None):
     cands = [v for v in (d.get("topics") or {}).values()
              if not _already_shared(d, v.get("topic"))
              and not v.get("share_taken")
+             and not v.get("share_source_blocked")
              and v.get('share_delivery_state') not in ('submitted', 'unknown', 'accepted')
              and _share_allowed(v.get("share_payload") or {}, recipient_qq)
              and (v.get("share_payload") or
@@ -654,7 +666,12 @@ def push_share(topic, detail="", linked_keys=(), kind="know", now=None,
     # Once created, intent/provenance/content cannot be replaced by a retry.
     if rec.get('share_delivery_state') in ('submitted', 'unknown', 'accepted'):
         return False
-    if old_payload:
+    if rec.get("share_source_blocked"):
+        if not payload["event_ids"] or payload["event_ids"] == old_payload.get("event_ids"):
+            return False
+        rec.pop("share_source_blocked", None)
+        rec.pop("share_delivery_state", None)
+    elif old_payload:
         payload = {**old_payload, 'tries': max(int(old_payload.get('tries') or 0),
                                              int(tries or 0))}
     payload.setdefault('intent_id', uuid.uuid4().hex)
@@ -736,6 +753,40 @@ def take_pending_share(recipient_qq=None, now=None):
     if not _save(d):
         return None
     return p
+
+
+def share_evidence(payload, recipient_qq):
+    """Return live source IDs only when the entire recorded source is usable."""
+    import self_model
+
+    target = str(recipient_qq)
+    verified = []
+    for eid in payload.get("event_ids") or []:
+        eid = str(eid)
+        event = self_model.get_event(eid)
+        if (not event or not self_model.evidence_valid("event", eid)
+                or str(event.get("source") or "").startswith("synthetic:")):
+            return []
+        session = str(event.get("session") or "")
+        private_owner = next((session[len(prefix):] for prefix in ("private:", "private-user-")
+                              if session.startswith(prefix)), "")
+        if private_owner and private_owner != target:
+            return []
+        verified.append(eid)
+    return verified
+
+
+def block_share_source(topic):
+    """Keep the reserved material for inspection without offering it for delivery."""
+    d = _data()
+    rec = d["topics"][_tid(topic)]
+    rec["share_source_blocked"] = True
+    rec["share_taken"] = False
+    rec.pop("share_owner", None)
+    pending = d.get("pending_share")
+    if isinstance(pending, dict) and _tid(pending.get("topic")) == _tid(topic):
+        d["pending_share"] = None
+    return _save(d)
 
 
 def freeze_share_delivery(topic, text, recipient_qq):

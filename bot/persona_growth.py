@@ -9,6 +9,7 @@
   每小时   -> consolidate() 取新对话，交给 LLM 合并进 self.json
   每次开口 -> build_block() 把成长档案注入 system prompt
 """
+import hashlib
 import json
 import re
 import os
@@ -497,9 +498,43 @@ def _absorb_list(d, key, raw, evidence=(), window=()):
     d[key] = _clean_list(cur + added)
     if grounded:
         try:
+            import cognition_writer as _cw
             import self_model as _sm
+            win = list(window) if window else (_sm.source_window(evidence) if evidence else [])
+            by_eid = {
+                str(r.get("event_id") or r.get("id") or ""): r
+                for r in win if isinstance(r, dict)
+            }
             for s, spans in grounded.items():
-                _sm.add_belief(s, source="consolidation", spans=spans)
+                eids = [str(p.get("event_id") or "") for p in spans if str(p.get("event_id") or "")]
+                src = next((by_eid[eid] for eid in eids if eid in by_eid), None)
+                vis = (src or {}).get("visibility")
+                sess = str((src or {}).get("session") or "").strip()
+                if vis in ("private", "group", "public") and sess and win:
+                    oid = "con_" + hashlib.sha256(
+                        (key + "|" + s + "|" + ",".join(eids)).encode("utf-8")
+                    ).hexdigest()[:16]
+                    cand = {
+                        "object_kind": "belief",
+                        "object_id": oid,
+                        "content": s,
+                        "recorded_at": time.time(),
+                        "epistemic_type": "reported",
+                        "visibility": vis,
+                        "source_session": sess,
+                        "source_event_ids": eids,
+                        "evidence": spans,
+                        "source": "consolidation",
+                    }
+                    res = _cw.commit(cand, win)
+                    if res.get("decision") != "accept":
+                        print(
+                            "[人格] M06认知写入未接收(%s): %s"
+                            % (",".join(res.get("reasons") or []), s[:36]),
+                            flush=True,
+                        )
+                else:
+                    _sm.add_belief(s, source="consolidation", spans=spans)
         except Exception as e:
             print("[人格] 信念记账失败 " + type(e).__name__, flush=True)
     return added

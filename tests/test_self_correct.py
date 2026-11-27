@@ -26,6 +26,16 @@ INCIDENT = "[图片：对方想表达：流汗，尴尬，不知所措]"
 
 
 def _bridge_src():
+    parts = []
+    for fn in ("qq_openclaw_bridge.py", "prompt_context_builder.py", "reply_delivery.py"):
+        p = os.path.join(BOT, fn)
+        if os.path.isfile(p):
+            with io.open(p, encoding="utf-8") as f:
+                parts.append(f.read())
+    return "\n".join(parts)
+
+
+def _bridge_main_src():
     with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
         return f.read()
 
@@ -134,9 +144,13 @@ class ContextFormatLockTests(unittest.TestCase):
 
     def test_every_send_path_runs_the_self_correction(self):
         """群聊、私聊、语音三条出口都必须过。少一条就是一条静默的漏。"""
-        src = _bridge_src()
-        self.assertEqual(src.count("_sc.audit("), 2, "群聊/私聊两条发送口没接")
-        self.assertEqual(src.count("_scv.audit("), 1, "语音出口没接")
+        main_src = _bridge_main_src()
+        with io.open(os.path.join(BOT, "reply_delivery.py"), encoding="utf-8") as f:
+            deliv_src = f.read()
+        self.assertGreaterEqual(main_src.count("reply_delivery.prepare_outbound_text("), 3,
+                                "群聊/引用/私聊发送口必须统一接入 reply_delivery")
+        self.assertIn("self_correct.audit(", deliv_src, "reply_delivery 未接入 self_correct.audit")
+        self.assertEqual(main_src.count("_scv.audit("), 1, "语音出口没接")
 
     def test_cached_line_puts_the_meaning_in_a_side_note(self):
         import qq_openclaw_bridge as b

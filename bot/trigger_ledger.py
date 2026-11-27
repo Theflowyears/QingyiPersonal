@@ -98,9 +98,9 @@ def _persist():
         return False
 
 
-def capture(scene):
+def capture(scene, event_ids=None):
     """Freeze inputs in this task, never consult newer arrivals at delivery."""
-    value = (str(scene), tuple(pending(scene)))
+    value = (str(scene), tuple(pending(scene) if event_ids is None else event_ids))
     _INPUT_EVIDENCE.set(value)
     return list(value[1])
 

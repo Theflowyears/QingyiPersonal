@@ -8,14 +8,16 @@ import conversation_plan as cp
 
 class ExpressionPriorityTests(unittest.TestCase):
     def test_active_emotion_suppresses_random_mood(self):
-        with mock.patch("expression_gate.gate_status",return_value={"active":True}), \
+        with mock.patch("expression_gate.reply_tone",return_value=("实时提示","emotion")), \
              mock.patch.object(b.random,"random",return_value=0.0) as rnd:
-            self.assertEqual(b._mood_hint(),"")
+            self.assertEqual(b._reply_tone_hint(),("实时提示","emotion"))
             rnd.assert_not_called()
 
     def test_inactive_emotion_keeps_existing_surface_rhythm(self):
-        with mock.patch("expression_gate.gate_status",return_value={"active":False}):
-            self.assertIn("表达节奏参考",b._mood_hint())
+        with mock.patch("expression_gate.reply_tone",return_value=("","surface")):
+            block, source = b._reply_tone_hint()
+            self.assertIn("表达节奏参考",block)
+            self.assertEqual(source,"surface")
 
     def test_fact_arbitration_precedes_style(self):
         text=cp.render(cp.plan("那不是你在嫌热吗",scene="group"))

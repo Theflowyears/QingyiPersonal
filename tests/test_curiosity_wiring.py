@@ -114,6 +114,23 @@ class Harness(unittest.TestCase):
         self.swap(kbm, "judge_and_remember", fake_judge)
         self.swap(kbm, "load", lambda: hub["kb"])
 
+
+    def seed_topic(self, name, weight=None, seed_from="mention"):
+        """种一个话题，并给它一条**真实起因事件**。
+
+        方案 C01 起：没有可核起因的好奇不再建 search action、也不联网，
+        所以夹具必须像生产一样先落一条「她为什么想查这个」。以前这里只种话题
+        名，等于在测一条现在已经被禁止的通路。
+        """
+        import self_model
+        eid = self_model.record_event(
+            "group_message", session="group:1000000001", actor_qq="1000000002",
+            visibility="group", payload={"text": str(name)},
+            dedupe="seed:" + str(name))
+        cu.note_mention(name, weight=(cu.ACT_THRESHOLD + 3) if weight is None else weight,
+                        seed_from=seed_from, event_ids=[eid])
+        return eid
+
     def stub_llm(self, reply):
         async def fake(msgs, **kw):
             return reply
@@ -176,7 +193,7 @@ class ActionTests(Harness):
         self.assertEqual(len(self.searched), 1, self.searched)
 
     def test_learn_records_satisfaction_and_deferred_separately(self):
-        cu.note_mention("话题甲", weight=cu.ACT_THRESHOLD + 3)
+        self.seed_topic("话题甲", weight=cu.ACT_THRESHOLD + 3)
         b._curiosity_learn("话题甲", True, ["kb:话题甲"])
         self.assertEqual(cu.topic("话题甲")["state"], cu.STATE_SATISFIED)
         b._curiosity_learn("话题乙", False)
@@ -186,14 +203,14 @@ class ActionTests(Harness):
 
     def test_zero_quota_performs_no_search_at_all(self):
         cu.MAX_PER_DAY = 0
-        cu.note_mention("荒坂塔", weight=cu.ACT_THRESHOLD + 20)
+        self.seed_topic("荒坂塔", weight=cu.ACT_THRESHOLD + 20)
         acted = run(b._curiosity_act(cu))
         self.assertEqual(acted, 0)
         self.assertEqual(self.searched, [], "配额 0 就不该碰网络")
 
     def test_failed_lookup_counts_a_fail_not_a_seed(self):
         self.hub["relevant"] = False
-        cu.note_mention("查不到的东西", weight=cu.ACT_THRESHOLD + 2)
+        self.seed_topic("查不到的东西", weight=cu.ACT_THRESHOLD + 2)
         acted = run(b._curiosity_act(cu))
         self.assertEqual(acted, 1)
         rec = cu.topic("查不到的东西")
@@ -208,7 +225,7 @@ class ActionTests(Harness):
 
 class ShareTests(Harness):
     def _satisfied(self, topic="荒坂塔"):
-        cu.note_mention(topic, weight=cu.ACT_THRESHOLD + 3)
+        self.seed_topic(topic, weight=cu.ACT_THRESHOLD + 3)
         run(b._curiosity_act(cu))          # 走真链路：查 → 判 → 满足
         self.assertEqual(cu.topic(topic)["state"], cu.STATE_SATISFIED)
         return topic
@@ -227,6 +244,31 @@ class ShareTests(Harness):
         self.assertEqual(self.sent[0][1], str(next(iter(b.MASTER_QQ_IDS))))
         self.assertNotIn("搜索", self.sent[0][2])
         self.assertNotIn("查了", self.sent[0][2])
+
+    def test_missing_source_preserves_legacy_payload_without_spending_quota(self):
+        from unittest.mock import AsyncMock, patch
+
+        topic = "旧视频"
+        self.assertTrue(cu.push_share(topic, detail="旧队列中的内容", kind="watch"))
+        self.stub_send()
+        with patch.object(b, "call_openclaw", new=AsyncMock()) as llm:
+            self.assertFalse(run(b._curiosity_share(cu)))
+        llm.assert_not_awaited()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(cu.shares_today(), 0)
+        self.assertIsNone(cu.share_candidate())
+        self.assertTrue(cu.topic(topic)["share_source_blocked"])
+        self.assertEqual(cu.topic(topic)["share_payload"]["detail"], "旧队列中的内容")
+
+    def test_private_source_cannot_be_relabelled_public(self):
+        import self_model
+
+        eid = self_model.record_event("private_message", session="private:28", visibility="private")
+        self.assertTrue(cu.push_share("其他人的私聊", detail="不应转发", visibility="public",
+                                     event_ids=[eid]))
+        self.stub_send()
+        self.assertFalse(run(b._curiosity_share(cu)))
+        self.assertEqual(self.sent, [])
 
     def test_nothing_is_consumed_when_the_socket_is_down(self):
         # 取走即清：先确认发得出去再取，否则一次断线就把她想说的那句弄丢了
@@ -308,7 +350,7 @@ class ShareTests(Harness):
         # 查到了但她判「不值得记」→ 手里没有具体内容，别硬讲
         self.hub["save"] = False
         topic = "荒坂塔的建筑原型是什么"
-        cu.note_mention(topic, weight=cu.ACT_THRESHOLD + 3)
+        self.seed_topic(topic, weight=cu.ACT_THRESHOLD + 3)
         run(b._curiosity_act(cu))
         self.assertEqual(cu.topic(topic)["state"], cu.STATE_SATISFIED)
         self.stub_llm("那个啊，挺有意思的。")
@@ -368,7 +410,7 @@ class WorldTopicGateTests(Harness):
     def test_vague_topic_is_not_logged_as_a_person_question(self):
         import io
         import contextlib
-        cu.note_mention("小狗是谁。", weight=cu.ACT_THRESHOLD + 5)
+        self.seed_topic("小狗是谁。", weight=cu.ACT_THRESHOLD + 5)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             run(b._curiosity_act(cu))
@@ -378,7 +420,7 @@ class WorldTopicGateTests(Harness):
         self.assertEqual(self.searched, [])
 
     def test_person_topic_never_reaches_the_network(self):
-        cu.note_mention("主人睡不着的原因。", weight=cu.ACT_THRESHOLD + 5)
+        self.seed_topic("主人睡不着的原因。", weight=cu.ACT_THRESHOLD + 5)
         acted = run(b._curiosity_act(cu))
         self.assertEqual(acted, 0)
         self.assertEqual(self.searched, [], "问人的话题一次都不该联网")
@@ -387,8 +429,8 @@ class WorldTopicGateTests(Harness):
         # 当天只有一个名额时，「主人为什么睡不着」要是先占掉它，
         # 她真想查的东西就一轮都轮不上 —— 判据必须排在占名额之前
         cu.MAX_PER_DAY = 1
-        cu.note_mention("主人睡不着的原因。", weight=cu.ACT_THRESHOLD + 9)
-        cu.note_mention("荒坂塔的建筑原型", weight=cu.ACT_THRESHOLD + 1)
+        self.seed_topic("主人睡不着的原因。", weight=cu.ACT_THRESHOLD + 9)
+        self.seed_topic("荒坂塔的建筑原型", weight=cu.ACT_THRESHOLD + 1)
         acted = run(b._curiosity_act(cu))
         self.assertEqual(acted, 1, acted)
         self.assertEqual(self.searched and "荒坂塔" in self.searched[0], True,
@@ -398,7 +440,7 @@ class WorldTopicGateTests(Harness):
     def test_person_topic_leaves_the_action_queue(self):
         # 不然它每轮都排第一，白占一个行动名额，别人永远轮不上
         name = "主人睡不着的原因。"
-        cu.note_mention(name, weight=cu.ACT_THRESHOLD + 5)
+        self.seed_topic(name, weight=cu.ACT_THRESHOLD + 5)
         for _ in range(cu.MAX_FAILS):
             run(b._curiosity_act(cu))
         self.assertEqual(cu.top_candidates(limit=3), [])

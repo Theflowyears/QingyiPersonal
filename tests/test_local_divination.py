@@ -17,7 +17,6 @@ class LocalDivinationTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         for pos in ("过去", "现在", "未来"):
             self.assertIn(pos, r["text"])
-        self.assertIn("正位", r["text"] + "逆位")  # 至少含 orientation 词
         self.assertTrue(("正位" in r["text"]) or ("逆位" in r["text"]))
 
     def test_tarot_spreads(self):

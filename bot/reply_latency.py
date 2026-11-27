@@ -11,13 +11,62 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
-_ROOT = os.getenv("DATA_DIR", "./data")
-_FILE = os.path.join(_ROOT, "latency_stats.json")
 _LOCK = threading.Lock()
 _KEEP_DAYS = int(os.getenv("LATENCY_KEEP_DAYS", "14"))
 
 _cache = {"sig": None, "data": {}}
+
+
+def _path():
+    return os.path.join(os.getenv("DATA_DIR", "./data"), "latency_stats.json")
+
+
+@dataclass
+class TurnTiming:
+    scope: str
+    arrival: float
+    kind: str = "chat"
+    pre: float = 0.0
+    model: float = 0.0
+    post: float = 0.0
+    accepted: bool = False
+
+
+_turn = ContextVar("reply_turn_timing", default=None)
+
+
+@contextmanager
+def track(scope, arrival=None):
+    now = time.monotonic()
+    if not isinstance(arrival, (int, float)) or not 0 < arrival <= now:
+        arrival = now
+    token = _turn.set(TurnTiming(scope, arrival))
+    try:
+        yield
+    finally:
+        _turn.reset(token)
+
+
+def current():
+    return _turn.get()
+
+
+def accepted(scope):
+    turn = current()
+    if turn is None or turn.scope != scope or turn.accepted:
+        return
+    turn.accepted = True
+    elapsed = max(0.0, time.monotonic() - turn.arrival)
+    over = elapsed > budget_seconds()
+    record(elapsed, kind=turn.kind, pre_s=turn.pre, model_s=turn.model,
+           post_s=turn.post, scene=scope.split(":", 1)[0], first_s=elapsed,
+           over_budget=over)
+    if over:
+        print("[首条回执超预算] kind=%s elapsed=%.2fs" % (turn.kind, elapsed), flush=True)
 
 
 def budget_seconds():
@@ -33,7 +82,7 @@ def _today():
 
 def _load():
     try:
-        st = os.stat(_FILE)
+        st = os.stat(_path())
         sig = (round(st.st_mtime, 3), st.st_size)
         if _cache["sig"] == sig and _cache["data"]:
             return _cache["data"]
@@ -41,8 +90,8 @@ def _load():
         sig = None
     data = {}
     try:
-        if os.path.isfile(_FILE):
-            with open(_FILE, encoding="utf-8") as f:
+        if os.path.isfile(_path()):
+            with open(_path(), encoding="utf-8") as f:
                 got = json.load(f) or {}
             if isinstance(got, dict):
                 data = got
@@ -88,11 +137,11 @@ def record(total_s, kind="chat", pre_s=0.0, model_s=0.0, post_s=0.0,
             days = sorted(data.keys(), reverse=True)[_KEEP_DAYS:]
             for k in days:
                 data.pop(k, None)
-            tmp = _FILE + ".tmp"
-            os.makedirs(os.path.dirname(_FILE), exist_ok=True)
+            tmp = _path() + ".tmp"
+            os.makedirs(os.path.dirname(_path()), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f2:
                 json.dump(data, f2, ensure_ascii=False, indent=1)
-            os.replace(tmp, _FILE)
+            os.replace(tmp, _path())
             _cache["data"] = data
             _cache["sig"] = None
     except Exception:

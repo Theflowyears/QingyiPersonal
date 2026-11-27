@@ -196,7 +196,18 @@ def recall_for_turn(session_id,text,*,speaker_id="",self_id="",state=None,now=No
                     explicit=False,budget=None):
     now=float(now or time.time())
     queries=build_queries(text,speaker_id=speaker_id,state=state,now=now)
-    ctx=context_for(session_id,text,speaker_id=speaker_id,now=now,
-                    budget=budget if budget is not None else (8 if explicit else 4))
-    return recall(ctx,candidate_budget=160 if explicit else 80,queries=queries,
-                  max_expanded=4 if explicit else 2)
+    short_casual=(not explicit) and len(str(text or "").strip())<=24
+    if budget is not None:
+        eff_budget=budget
+    elif explicit:
+        eff_budget=8
+    elif short_casual:
+        eff_budget=2
+    else:
+        eff_budget=4
+    ctx=context_for(session_id,text,speaker_id=speaker_id,now=now,budget=eff_budget)
+    cand_budget=160 if explicit else (48 if short_casual else 80)
+    exp_max=4 if explicit else (1 if short_casual else 2)
+    chars_cap=2400 if explicit else (900 if short_casual else 2000)
+    return recall(ctx,candidate_budget=cand_budget,queries=queries,
+                  max_expanded=exp_max,max_chars=chars_cap)

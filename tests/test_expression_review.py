@@ -106,9 +106,12 @@ class ReviewTests(unittest.TestCase):
 class WiringLockTests(unittest.TestCase):
     def test_group_reply_runs_the_review(self):
         with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn("expression_review", src)
-        self.assertIn("_er.review(", src)
+            b_src = f.read()
+        with io.open(os.path.join(BOT, "reply_postprocess.py"), encoding="utf-8") as f:
+            p_src = f.read()
+        self.assertIn("reply_postprocess.run(", b_src)
+        self.assertIn("expression_review", p_src)
+        self.assertIn("_er.review(", p_src)
 
     def test_module_has_no_path_or_network_coupling(self):
         """它只读环境里的额度配置，不许把任何路径冻在模块顶层。"""

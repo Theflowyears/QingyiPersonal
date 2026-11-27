@@ -550,10 +550,23 @@ _MOOD_WORDS = ("无语", "嘲讽", "服了", "求饶", "装可怜", "得意", "�
                "疑问", "赞同", "拒绝", "鼓励", "挑衅", "撒娇", "摆烂", "期待")
 
 
+_INVALID_MEANING_RE = re.compile(
+    r"(模型未返回|未返回有效|模型暂不可用|暂不可用|无法读取|下载失败|空响应|调用失败|请求超时|"
+    r"发图的人想表达|发图人的情绪|图上的字，没有|留空数组|表情包/动画表情|"
+    r"\b(?:error|failed|timeout|unavailable)\b)",
+    re.I,
+)
+
+
+def _valid_meaning(text):
+    t = str(text or "").strip()
+    return bool(t) and not _INVALID_MEANING_RE.search(t)
+
+
 def _to_mood(text):
     """把模型可能给出的描述句，压成一个情绪词。"""
     t = str(text or "").strip()
-    if not t:
+    if not _valid_meaning(t):
         return ""
     # 先找已知情绪词，出现得越早越可能是主线
     for w in _MOOD_WORDS:
@@ -562,13 +575,15 @@ def _to_mood(text):
     # 再找「表示/表达/意思是/是在」后面的那段
     m = re.search(r"(?:表示|表达|意思是|是在|代表)\s*([^，,。；;、\s]{2,8})", t)
     if m:
-        return m.group(1)
+        cand = m.group(1)
+        return cand if _valid_meaning(cand) else ""
     # 最后退回最短分句
     for seg in re.split(r"[，,。；;、\s]+", t):
         seg = seg.strip()
-        if 2 <= len(seg) <= 8:
+        if 2 <= len(seg) <= 8 and _valid_meaning(seg):
             return seg
-    return t[:8]
+    cand = t[:8]
+    return cand if _valid_meaning(cand) else ""
 
 
 async def describe_meaning(image_path):
@@ -617,6 +632,8 @@ def set_meaning(sid, meaning, source="vision"):
     if not rec:
         return False
     m = str(meaning or "").strip()[:80]
+    if source != "human" and not _valid_meaning(m):
+        return False
     if not m and source != "human":
         return False
     old = str(rec.get("meaning_src") or "")
@@ -648,7 +665,7 @@ def catalog_for_prompt(limit=24, chars=560):
         if not isinstance(rec, dict):
             continue
         m = str(rec.get("meaning") or "").strip()
-        if not m:
+        if not _valid_meaning(m):
             continue
         labeled += 1
         src = str(rec.get("meaning_src") or "")
@@ -682,7 +699,7 @@ def meaning_for_bytes(raw):
         if not isinstance(rec, dict) or rec.get("hash") != h:
             continue
         m = str(rec.get("meaning") or "").strip()
-        if not m:
+        if not _valid_meaning(m):
             return {}
         return {"id": str(rec.get("id") or ""), "meaning": m,
                 "src": str(rec.get("meaning_src") or "")}
@@ -700,7 +717,7 @@ def meaning_for_src(src):
         if str(rec.get('src') or '').strip() != url:
             continue
         meaning = str(rec.get('meaning') or '').strip()
-        if not meaning:
+        if not _valid_meaning(meaning):
             return {}
         return {'id': str(rec.get('id') or ''), 'meaning': meaning,
                 'src': str(rec.get('meaning_src') or '')}
@@ -716,7 +733,7 @@ def meaning_for_sha(sha):
         if not isinstance(rec, dict) or str(rec.get('hash') or '') != value:
             continue
         meaning = str(rec.get('meaning') or '').strip()
-        if not meaning:
+        if not _valid_meaning(meaning):
             return {}
         return {'id': str(rec.get('id') or ''), 'meaning': meaning,
                 'src': str(rec.get('meaning_src') or '')}
@@ -729,14 +746,15 @@ def meaning_for_id(sid):
         return {}
     meaning = str(rec.get('meaning') or '').strip()
     return ({'id': str(rec.get('id') or ''), 'meaning': meaning,
-             'src': str(rec.get('meaning_src') or '')} if meaning else {})
+             'src': str(rec.get('meaning_src') or '')} if _valid_meaning(meaning) else {})
 
 
 def meaning_of(rec):
     """取一张表情包的含义（没有就返回空）。"""
     if not isinstance(rec, dict):
         return ""
-    return str(rec.get("meaning") or "").strip()
+    m = str(rec.get("meaning") or "").strip()
+    return m if _valid_meaning(m) else ""
 
 
 def describe_hint(rec):

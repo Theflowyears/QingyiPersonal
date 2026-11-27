@@ -19,7 +19,14 @@ _NEG_DRAW = re.compile(
     r"(别|不要|甭|不用|不必|先别|停|取消|算了)(画|生成|出图|图)|"
     r"停下|别画了|不画了|停止")
 
-# 语音回复的策略条件放在 bridge 里，这里只做识别
+_VOICE_ASK = re.compile(
+    r"发条语音|发个语音|发语音|语音回复|用语音|语音回答|来句语音|来条语音"
+    r"|说句话给我听|说给我听|给我听听你的声音|你发语音|念给我听"
+    r"|(发|来|用)(条|个)?(语音|声音)\s*(给|听听)"
+)
+_VOICE_NOT = re.compile(
+    r"语音包|语音助手|语音输入|语音识别|语音库|语音码|语音信箱|语音消息记录"
+)
 
 
 def network_forbidden(text):
@@ -106,14 +113,8 @@ def detect(text, *, drawing=False):
         pass
 
     # ④ 语音
-    try:
-        import qq_openclaw_bridge as _br
-        if _br._VOICE_ASK.search(t) and not _br._VOICE_NOT.search(t):
-            out.update({"action": "voice", "reason": "要她开口说话"})
-            return out
-    except Exception:
-        pass
-
+    if _VOICE_ASK.search(t) and not _VOICE_NOT.search(t):
+        out.update({"action": "voice", "reason": "要她开口说话"})
     return out
 
 

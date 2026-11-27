@@ -129,43 +129,21 @@ def _log_tail(kb=400):
 
 
 def _onebot_login_info(timeout=5):
-    """直接问 OneBot：你是谁。这是唯一可靠的登录证据。
-
-    日志里的「Adapter opened」是 debug 级，不一定每次都打；
-    「适配器初始化完成」也可能是重连过程中的中间态。
-    只有 <get_login_info> 返回真实 QQ 号，才能确定她在线。
-    """
-    try:
-        import asyncio
-
-        async def _go():
-            import websockets
-            async with websockets.connect(
-                    "ws://127.0.0.1:%d" % int(os.getenv("ONEBOT_PORT", "3001")),
-                    open_timeout=timeout) as ws:
-                await ws.send('{"action":"get_login_info","params":{},"echo":"probe"}')
-                # 连上后 NapCat 会先推一条 lifecycle 事件，不带 echo。
-                # 必须一直读到带我们 echo 的那条，否则会把事件当成响应。
-                deadline = timeout
-                while deadline > 0:
-                    raw = await asyncio.wait_for(ws.recv(), timeout=deadline)
-                    try:
-                        d = json.loads(raw)
-                    except Exception:
-                        continue
-                    if d.get("echo") != "probe":
-                        continue        # 事件或别人的响应，跳过
-                    if d.get("status") == "ok":
-                        data = d.get("data") or {}
-                        return {"ok": True,
-                                "user_id": str(data.get("user_id") or ""),
-                                "nickname": str(data.get("nickname") or "")}
-                    return {"ok": False, "retcode": d.get("retcode")}
-                return {"ok": False, "error": "timeout"}
-
-        return asyncio.run(_go())
-    except Exception as e:
-        return {"ok": False, "error": type(e).__name__}
+    """直接问 OneBot：你是谁。这是唯一可靠的登录证据（支持任意标准 OneBot v11 端点与 Token）。"""
+    import onebot_transport
+    r = onebot_transport.probe_onebot_ws(timeout=timeout)
+    if r.get("ok"):
+        return {
+            "ok": True,
+            "user_id": str(r.get("user_id") or ""),
+            "nickname": str(r.get("nickname") or ""),
+        }
+    out = {"ok": False}
+    if r.get("retcode") is not None:
+        out["retcode"] = r.get("retcode")
+    if r.get("error"):
+        out["error"] = r.get("error")
+    return out
 
 
 def classify_kick(reason):
@@ -190,9 +168,11 @@ def classify_kick(reason):
 
 
 def check():
+    import onebot_transport
+    tcfg = onebot_transport.load_config()
+    mode = tcfg["backend_mode"]
     st = _load_state()
     now = time.time()
-    log = _log_tail()
 
     res = {
         "ts": now,
@@ -200,6 +180,9 @@ def check():
         "container": "",
         "container_id": "",
         "container_recreated": False,
+        "backend_mode": mode,
+        "backend_name": tcfg["backend_name"],
+        "endpoint": tcfg["redacted_url"],
         "online": False,
         "state": "unknown",
         "reason": "",
@@ -213,54 +196,53 @@ def check():
         "extra_accounts": [],
     }
 
-    # ① 容器状态
-    res["container"] = _sh("docker inspect -f '{{.State.Status}}' %s" % CONTAINER).strip()
+    has_container = False
+    if mode != "onebot":
+        c_stat = _sh("docker inspect -f '{{.State.Status}}' %s 2>/dev/null" % CONTAINER).strip()
+        if c_stat:
+            has_container = True
+            res["container"] = c_stat
+            try:
+                cid = _sh("docker inspect -f '{{.Id}}' %s 2>/dev/null" % CONTAINER).strip()[:12]
+                res["container_id"] = cid
+                prev_cid = str(st.get("container_id") or "")
+                if prev_cid and cid and prev_cid != cid:
+                    res["container_recreated"] = True
+                    _push({"ts": now, "type": "recreated",
+                           "text": time.strftime("%H:%M:%S", time.localtime(now)),
+                           "reason": "容器被重建（%s → %s），快速登录会失效，需重新扫码"
+                                     % (prev_cid, cid)})
+            except Exception:
+                pass
+    if not has_container:
+        res["container"] = "external-onebot" if mode == "onebot" else "standalone"
 
-    # 容器 ID：一旦变化说明容器被重建过。
-    # 重建 = QQ 眼中一台新设备 → 快速登录失效 → 必须重新扫码。
-    # 这是「频繁扫码」的根因，必须盯住。
-    try:
-        cid = _sh("docker inspect -f '{{.Id}}' %s" % CONTAINER).strip()[:12]
-        res["container_id"] = cid
-        prev_cid = str(st.get("container_id") or "")
-        if prev_cid and cid and prev_cid != cid:
-            res["container_recreated"] = True
-            _push({"ts": now, "type": "recreated",
-                   "text": time.strftime("%H:%M:%S", time.localtime(now)),
-                   "reason": "容器被重建（%s → %s），快速登录会失效，需重新扫码"
-                             % (prev_cid, cid)})
-    except Exception:
-        pass
+    log = _log_tail() if has_container else ""
 
-    # ② 登录判定：优先问 OneBot（可靠），日志只作补充
+    # ② 登录判定：优先问 OneBot（协议层统一探活）
     _qb = _onebot_login_info()
     res["onebot_ok"] = bool(_qb.get("ok"))
     res["onebot_uid"] = _qb.get("user_id") or ""
     res["onebot_nick"] = _qb.get("nickname") or ""
 
-    # ③ 从日志判断（仅用于补充掉线原因等）
+    # ③ 从容器日志补充掉线原因（仅当本地存在容器时）
     def _last_pos(pattern):
         m = None
         for mm in re.finditer(pattern, log):
             m = mm
         return m
 
-    p_open = _last_pos(r"Adapter opened[^\n]*")
-    p_off = _last_pos(r"账号状态变更为离线")
-    p_qr = _last_pos(r"二维码已保存")
-    p_kick = _last_pos(r"KickedOffLine\] \[下线通知\] ([^\n]+)")
+    p_open = _last_pos(r"Adapter opened[^\n]*") if log else None
+    p_off = _last_pos(r"账号状态变更为离线") if log else None
+    p_qr = _last_pos(r"二维码已保存") if log else None
+    p_kick = _last_pos(r"KickedOffLine\] \[下线通知\] ([^\n]+)") if log else None
 
-    # ── 登录判定：OneBot 说了算 ──
-    # 以前只看日志里有没有「Adapter opened」，但那是 debug 级日志，
-    # 重新登录后不一定打出来，导致她明明在线、面板却一直显示「等扫码」。
-    # 所以以 get_login_info 的返回为准，日志只用来解释「为什么掉」。
     if res.get("onebot_ok"):
         res["online"] = True
         res["state"] = "online"
         res["last_online_ts"] = now
         res["offline_since"] = 0
     else:
-        # OneBot 问不到 → 确实不在线。区分「等扫码」和「离线」
         if p_qr and (not p_off or p_qr.start() > p_off.start()):
             res["state"] = "waiting_scan"
         elif p_off:
@@ -270,25 +252,22 @@ def check():
         if not res["offline_since"]:
             res["offline_since"] = now
 
-    # 掉线原因（取最近 3 条不同的）
     if p_kick:
         res["reason"] = p_kick.group(1).strip()[:80]
         _code, _desc = classify_kick(res["reason"])
         res["reason_code"] = _code
         res["reason_desc"] = _desc
-    # 掉线史：带时间戳，用来算"多久被踢一次"。
-    # 只有时间和原因的序列能区分「偶发」和「周期性风控」——光看次数看不出来。
     kick_rows = []
-    for m in re.finditer(
-            r"(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})[^\n]*KickedOffLine\] \[下线通知\] ([^\n]+)", log):
-        _ts, _txt, _reason = m.group(1), m.group(2), m.group(3)
-        _code, _ = classify_kick(_reason)
-        kick_rows.append({"date": _ts, "time": _txt, "reason": _reason.strip()[:80],
-                          "code": _code})
+    if log:
+        for m in re.finditer(
+                r"(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})[^\n]*KickedOffLine\] \[下线通知\] ([^\n]+)", log):
+            _ts, _txt, _reason = m.group(1), m.group(2), m.group(3)
+            _code, _ = classify_kick(_reason)
+            kick_rows.append({"date": _ts, "time": _txt, "reason": _reason.strip()[:80],
+                              "code": _code})
     res["kick_history"] = kick_rows[-12:]
     res["kicks"] = [k["reason"] for k in kick_rows[-3:]]
 
-    # 最近 1 小时被踢几次（>=2 就是风控/冲突的信号）
     _now_hm = None
     try:
         import datetime as _dt
@@ -309,38 +288,32 @@ def check():
         except Exception:
             pass
 
-    # ③ Chromium 崩溃次数
-    # 注意：这个数字只是「Worker 重启时顺带崩的」，不是掉线原因。
-    # 真正的掉线原因在 KickedOffLine 那行里，两个要分开报，否则会误判。
-    # 只统计「最近一次登录成功之后」的崩溃。
-    # 否则这个数字会一直累加，明明早恢复了还显示"崩溃 3 次"，看着像还在坏。
-    _last_ok = None
-    for _m in re.finditer(r"Adapter opened|适配器初始化完成", log):
-        _last_ok = _m
-    _seg = log[_last_ok.start():] if _last_ok else log
-    res["crashes"] = len(re.findall(r"Network service crashed", _seg))
-    res["crashes_total"] = len(re.findall(r"Network service crashed", log))
+    if has_container:
+        _last_ok = None
+        for _m in re.finditer(r"Adapter opened|适配器初始化完成", log):
+            _last_ok = _m
+        _seg = log[_last_ok.start():] if _last_ok else log
+        res["crashes"] = len(re.findall(r"Network service crashed", _seg))
+        res["crashes_total"] = len(re.findall(r"Network service crashed", log))
 
-    # ④ shm 用量（64MB 时撑不住 Chromium，这是一类根因）
-    du = _sh("docker exec %s df -k /dev/shm 2>/dev/null | tail -1" % CONTAINER)
-    parts = du.split()
-    if len(parts) >= 4:
-        try:
-            used_pct = int(parts[4].rstrip("%")) if len(parts) > 4 else 0
-        except Exception:
-            used_pct = 0
-        res["shm_pct"] = used_pct
-        res["shm_used"] = "%s / %s (%s)" % (parts[2], parts[1], parts[4] if len(parts) > 4 else "")
+        du = _sh("docker exec %s df -k /dev/shm 2>/dev/null | tail -1" % CONTAINER)
+        parts = du.split()
+        if len(parts) >= 4:
+            try:
+                used_pct = int(parts[4].rstrip("%")) if len(parts) > 4 else 0
+            except Exception:
+                used_pct = 0
+            res["shm_pct"] = used_pct
+            res["shm_used"] = "%s / %s (%s)" % (parts[2], parts[1], parts[4] if len(parts) > 4 else "")
 
-    # ⑤ 多余账号（多号共存会互相牵连）
-    cfg = _sh("ls /app/napcat/config/ 2>/dev/null; ls /opt/napcat/config/ 2>/dev/null")
-    uins = set(re.findall(r"napcat_(\d{6,12})\.json", cfg))
-    _bot_uid = os.getenv("BOT_QQ_UID", "").strip()
-    extra = [u for u in uins if u != _bot_uid] if _bot_uid else []
-    res["extra_accounts"] = sorted(extra)
+        cfg = _sh("ls /app/napcat/config/ 2>/dev/null; ls /opt/napcat/config/ 2>/dev/null")
+        uins = set(re.findall(r"napcat_(\d{6,12})\.json", cfg))
+        _bot_uid = os.getenv("BOT_QQ_UID", "").strip()
+        extra = [u for u in uins if u != _bot_uid] if _bot_uid else []
+        res["extra_accounts"] = sorted(extra)
 
-    # ⑥ WS 端口（bot 能不能连上）
-    res["ws_ok"] = ("LISTEN" in _sh("ss -tln 2>/dev/null | grep ':3001'"))
+    # ⑥ 通用 WS 端点可达性（支持任意 ONEBOT_WS 主机/端口）
+    res["ws_ok"] = bool(onebot_transport.tcp_endpoint_open(tcfg["ws_url"], timeout=2.0))
     if res["online"] and not res["ws_ok"]:
         res["state"] = "online_no_ws"
 

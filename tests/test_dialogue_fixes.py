@@ -84,7 +84,7 @@ class ImageInContextTests(unittest.TestCase):
     def test_describe_uses_the_repairing_parser(self):
         src = _read("qq_openclaw_bridge.py")
         i = src.index("async def _describe_image")
-        block = src[i:i + 3200]
+        block = src[i:src.index("\nasync def ", i + 10)]
         self.assertIn("parse_note", block, "还用老的正则解析，截断就全丢")
         self.assertNotIn("json.loads(txt[a:b + 1])", block)
 
@@ -95,12 +95,14 @@ class ImageInContextTests(unittest.TestCase):
         # 再按固定 2000 字取窗口就会把真正那行视觉调用切掉。取到下一个函数头为止。
         j = src.find("\nasync def ", i + 10)
         block = src[i:(j if j > i else i + 4000)]
-        self.assertIn("max_tokens=700", block, "400 个 token 会把 JSON 从中间截断")
+        import re
+        budgets = [int(x) for x in re.findall(r"max_tokens=(\d+), timeout=", block)]
+        self.assertTrue(budgets and max(budgets) >= 700, "结构化读图需要足够的输出预算")
 
 
 class SelfContinuityTests(unittest.TestCase):
     def test_context_tells_her_to_continue_her_own_thread(self):
-        src = _read("qq_openclaw_bridge.py")
+        src = _read("qq_openclaw_bridge.py") + "\n" + _read("prompt_context_builder.py")
         self.assertIn("接着自己的话往下说", src)
         self.assertIn("别否认自己刚说过", src)
 

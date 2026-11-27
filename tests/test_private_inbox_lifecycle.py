@@ -28,6 +28,22 @@ class InboxLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done,[1,2])
         self.assertNotIn(uid,b._PRIVATE_INBOX)
 
+    async def test_continuous_fragments_have_a_batch_deadline(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        import private_inbox
+
+        inbox = {"version": 0}
+
+        async def another_fragment(_seconds):
+            inbox["version"] += 1
+
+        clock = iter((0.0, 0.0, 1.0, 1.8))
+        with patch.object(private_inbox, "time", SimpleNamespace(monotonic=lambda: next(clock))), \
+             patch.object(private_inbox.asyncio, "sleep", AsyncMock(side_effect=another_fragment)) as sleep:
+            await private_inbox._wait_for_batch(inbox)
+        self.assertEqual(sleep.await_count, 2)
+
     async def test_connection_cancellation_cleans_the_drain(self):
         uid='774434'
         event={'user_id':uid,'message_id':1,'message':[{'type':'text','data':{'text':'测试'}}]}

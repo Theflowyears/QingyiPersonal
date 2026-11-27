@@ -18,7 +18,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 评估改动的标准是「**这让角色具有更连续的自我吗**」，而不是「这句话更像群友吗」。
 
 线上形态：OneBot v11（NapCat）↔ `launcher.py` ↔ `bot/` + `website/`；
-以 systemd（`qqbot.service`）运行。发布走 `_deploy_qingyi_release.py`（仓库外维护），
+以 systemd（`qqbot.service`）运行。发布走 `F:\DSHchat\cloud\hk_bot_47.76.145.48\_deploy_qingyi_release.py`（仓库外维护），
 **永不覆盖 `config.env` 与 `data/`**。
 
 ---
@@ -39,7 +39,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 
 阶段 0/1 已落地，阶段 2 以影子模式运行，阶段 3–5 未落地。
 **凡未落到代码或未通过审计的，一律标注为拟议**，不得在回复或文档里说成现状。
-验收命令：`python verify_phase.py`（只读账本，不拉取 `data/`）；
+验收命令：在港机执行 `/opt/qqbot/venv/bin/python /opt/qqbot/bot/phase_audit.py --json --root /opt/qqbot/data/persona`（只读账本，不拉取 `data/`；原 `verify_phase.py` 为旧国内机脚本，已随国内机归档）；
 结果与判定口径见 `docs/人格内核路线.md` 第 2 节与附录 A。
 
 ---
@@ -57,7 +57,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 - **双栈分离（GitHub 公开栈 ≠ HK 生产栈）**：
   · 单向投影：发布 = 从生产树生成的投影提交，强推 GitHub；**公开仓内容永不回流**生产树
     （不 pull、不 cherry-pick mine/publish 的任何东西）；白板侧的措辞/文档改动只活在投影里。
-  · 生产资源保护：HK 是生产机。git 中转只走 `_publish_github.py`（nice 限速、仅 /tmp、
+  · 生产资源保护：HK 是生产机。git 中转只走 `F:\DSHchat\cloud\hk_bot_47.76.145.48\_publish_github.py`（nice 限速、仅 /tmp、
     用完即删、与 qqbot/NapCat 服务零交互），绝不为发布动线上服务、磁盘大头或数据目录。
   · 行为桥只走 env 与 personas：生产行为对齐靠 config.env 键与 data/personas/ 注入文件
     （emotion_evidence.json、whale_persona.py 等）；公开仓库保持白板默认，两边互不侵蚀。
@@ -73,7 +73,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 - 运行解释器：仓库 `venv`（Windows 下 `venv\Scripts\python.exe`；PATH 上的 `python` 可能是存根）。
 - 测试：`venv/Scripts/python.exe -m unittest tests.<模块>`；新增行为必须有回归锁；全量 `tests/run_all.py`。
 - 路径必须**调用时解析** `DATA_DIR`，不要在模块顶层冻成常量（会写脏真实 `data/`）。
-- 阶段验收用 `verify_phase.py` / `bot/phase_audit.py`；本地 `data/` 为空不代表线上为空，也不代表线上跑对。
+- 阶段验收用 `bot/phase_audit.py`；本地 `data/` 为空不代表线上为空，也不代表线上跑对。
 - 测试隔离优先用环境变量；禁止 `del sys.modules[...]` 重导入（会产生两份模块对象）。
 - 固定话术必须符合角色语域（由人格包定义），平台默认文案保持中性、现代口语、无文言腔，并有静态扫描锁。
 - 后台链路每一步失败都要**出声**（日志写清哪道门关了）；沉默的 worker 视为故障。

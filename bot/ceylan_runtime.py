@@ -163,11 +163,30 @@ def write_web_status():
         groups = len(NAMESPACE.get('group_message_cache', {}))
     except Exception:
         groups = 0
+    try:
+        import napcat_channel
+        ob_metrics = napcat_channel.channel.metrics()
+    except Exception:
+        ob_metrics = {"connected": bool(_active_online_flag())}
+    try:
+        import onebot_transport
+        tcfg = onebot_transport.load_config()
+    except Exception:
+        tcfg = {"backend_mode": "auto", "backend_name": "OneBot v11", "redacted_url": ""}
     data = {
         'received_at': datetime.now(timezone.utc).isoformat(),
         'online': bool(_active_online_flag()),
         'bridge': 'online' if _active_online_flag() else 'unknown',
         'napcat': 'online' if _active_online_flag() else 'unknown',
+        'direct_chat': 'online',
+        'transport': {
+            'mode': tcfg.get('backend_mode', 'auto'),
+            'backend': tcfg.get('backend_name', 'OneBot v11'),
+            'endpoint': tcfg.get('redacted_url', ''),
+            'online': bool(_active_online_flag()),
+            'reconnect_count': ob_metrics.get('reconnect_count', 0),
+            'last_rx_age_sec': ob_metrics.get('last_rx_age_sec'),
+        },
         'model': os.getenv('LLM_TEXT_MODEL', '') or None,
         'memory': 'enabled',
         'memory_count': sum(bool(v) for v in memory.values()),
@@ -235,9 +254,17 @@ async def poll_emotion_shadow():
     last = getattr(poll_emotion_shadow, '_last_log', 0.0)
     now = time.time()
     if result.get('batch') or now - last >= 600 or not last:
+        suffix = result.get('reason') or '不接管表达与行动'
+        if not result.get('reason'):
+            try:
+                import expression_gate
+                gate = expression_gate.gate_status()
+                if gate.get('active'):
+                    suffix = 'gate=%s/%s' % (gate.get('mode', 'on'), gate.get('source', 'emotion'))
+            except Exception:
+                pass
         print('[情感影子] mode=shadow processed=%s cursor=%s %s' % (
-            result.get('processed', 0), result.get('cursor', 0),
-            result.get('reason') or '不接管表达与行动'), flush=True)
+            result.get('processed', 0), result.get('cursor', 0), suffix), flush=True)
         poll_emotion_shadow._last_log = now
     return result
 
@@ -298,28 +325,104 @@ async def run_bridge(ns):
     ns['save_periodic_state']()
     ns['save_group_memory_state']()
 
-    # 状态快照循环独立启动：即使 NapCat 连不上（未登录 QQ），
-    # Web 面板也要能读到在线状态、参数、消息统计，不至于全是空。
-    import sys as _sys
-    _mod = _sys.modules[__name__]
+    # 状态快照、生活线与独立常驻直连通道在 OneBot 连接之外启动，即使 QQ 断开也不停摆。
     asyncio.create_task(periodic_snapshot())
-    print('[快照循环] 已启动（独立于 NapCat 连接）', flush=True)
+    for _indep_name in ('direct_chat_worker', 'whisper_worker', 'whisper_photo_worker'):
+        _indep_fn = ns.get(_indep_name)
+        if _indep_fn:
+            try:
+                asyncio.create_task(_indep_fn())
+            except Exception as _ie:
+                print('[常驻通道] %s 启动失败 %s' % (_indep_name, type(_ie).__name__), flush=True)
+    _life = ns.get('life_worker')
+    if _life:
+        try:
+            asyncio.create_task(_life(None))
+        except Exception as _le:
+            print('[生活线] 启动失败 ' + type(_le).__name__, flush=True)
+    print('[快照循环] 已启动（独立于 OneBot/QQ 连接）', flush=True)
 
+    # 数据库读优化：影子库仍是 journal=delete，每半分钟一写会和读互斥，切 WAL。
+    # 主库的复合索引由 self_model 首次连接时补（见 db_tune），这里只处理这一个库。
+    try:
+        import db_tune as _dbt
+        _persona = os.getenv("PERSONA_DATA_DIR") or os.path.join(
+            os.getenv("DATA_DIR", "./data"), "persona")
+        for _name in ("emotion_shadow_v2.db", "emotion_shadow.db"):
+            _path = os.path.join(_persona, _name)
+            if os.path.isfile(_path) and _dbt.enable_wal(_path):
+                print('[数据库] ' + _name + ' 已确保 WAL', flush=True)
+    except Exception as _dbe:
+        print('[数据库] WAL 切换跳过 ' + type(_dbe).__name__, flush=True)
+
+    # 启动时就把账本打开一次：补复合索引（8207 行上建索引是毫秒级），
+    # 免得第一批查询还走在旧索引上。失败不影响启动。
+    try:
+        import self_model as _sm
+        _warm = _sm._db()
+        _warm.close()
+    except Exception as _sme:
+        print('[数据库] 索引预热跳过 ' + type(_sme).__name__, flush=True)
+
+    import onebot_transport
+
+    async def _onebot_liveness_guard(ws, cfg):
+        hb = max(15, int(cfg.get('heartbeat_seconds') or 60))
+        missed = 0
+        while True:
+            await asyncio.sleep(hb)
+            try:
+                import napcat_channel
+                age = time.time() - float(napcat_channel.channel.last_rx_ts or 0.0)
+                if age < hb * 0.9:
+                    missed = 0
+                    continue
+                ok = await napcat_channel.channel.check_liveness(timeout=10.0)
+                if ok:
+                    missed = 0
+                else:
+                    missed += 1
+                    print('[OneBot 探活] 未收到回包 miss=%d' % missed, flush=True)
+                    if missed >= 2:
+                        print('[OneBot 探活] 连续无响应，主动断开触发重连', flush=True)
+                        await ws.close()
+                        return
+            except asyncio.CancelledError:
+                raise
+            except Exception as _he:
+                print('[OneBot 探活异常] ' + type(_he).__name__, flush=True)
+
+    _reconnect_backoff = None
+    _reconnect_total = 0
     while True:
         tasks=set()
         pending=set()
+        tcfg = onebot_transport.load_config()
+        ws_url = str(ns.get('ONEBOT_WS') or tcfg['ws_url']).strip()
+        if _reconnect_backoff is None:
+            _reconnect_backoff = tcfg['reconnect_base']
+        conn_started = 0.0
         try:
-            print('连接 NapCat OneBot: '+ns['ONEBOT_WS'],flush=True)
-            async with ns['websockets'].connect(ns['ONEBOT_WS'],ping_interval=20,ping_timeout=20,max_size=4*1024*1024) as ws:
-                print('已连接 NapCat OneBot',flush=True)
+            ws_label = onebot_transport.redact_ws_url(ws_url)
+            print('连接 %s OneBot: %s' % (tcfg['backend_name'], ws_label), flush=True)
+            ws_kw = onebot_transport.ws_connect_kwargs(tcfg, websockets_mod=ns['websockets'])
+            async with ns['websockets'].connect(ws_url, **ws_kw) as ws:
+                conn_started = time.monotonic()
+                print('已连接 NapCat OneBot (%s)' % tcfg['backend_name'], flush=True)
                 # 绑定主动接口通道（get_image/收藏/撤回等需要登录态的操作走这里）
                 try:
                     import napcat_channel
-                    napcat_channel.channel.bind(ws, ns.get('send_lock'))
+                    napcat_channel.channel.reconnect_count = _reconnect_total
+                    napcat_channel.channel.bind(
+                        ws, ns.get('send_lock'),
+                        backend_name=tcfg['backend_name'],
+                        endpoint=ws_label,
+                    )
                 except Exception as _e:
                     print('[napcat_channel 绑定失败] '+str(_e),flush=True)
-                # periodic_snapshot 已在连接前独立启动，这里不再重复创建
-                tasks={asyncio.create_task(ns['periodic_group_review'](ws)),
+                # periodic_snapshot 与 direct_chat_worker 已在连接前独立常驻，这里只放强依赖 WS 的循环
+                tasks={asyncio.create_task(_onebot_liveness_guard(ws, tcfg)),
+                       asyncio.create_task(ns['periodic_group_review'](ws)),
                        asyncio.create_task(ns['periodic_group_memory_compaction']()),
                        asyncio.create_task(ns['periodic_memory_usage_rollup']()),
                        asyncio.create_task(ns['periodic_memory_archive']()),
@@ -327,12 +430,10 @@ async def run_bridge(ns):
                        asyncio.create_task(ns['periodic_persona_growth']()),
                        asyncio.create_task(ns['periodic_group_liveness']()),
                        asyncio.create_task(ns['interest_worker']()),
-                       asyncio.create_task(ns['whisper_worker']()),
                        asyncio.create_task(ns['wish_seed_worker']()),
                        asyncio.create_task(ns['wish_archive_worker']()),
                        asyncio.create_task(ns['chat_corpus_worker']()),
                        asyncio.create_task(ns['whisper_memory_worker']()),
-                       asyncio.create_task(ns['whisper_photo_worker']()),
                        asyncio.create_task(ns['bili_worker']()),
                        asyncio.create_task(ns['curiosity_worker'](ws)),
                        asyncio.create_task(ns['friend_dm_worker'](ws)),
@@ -340,11 +441,21 @@ async def run_bridge(ns):
                        asyncio.create_task(ns['qq_face_sync_worker']()),
                        asyncio.create_task(ns['ops_outbox_worker'](ws))}
                 async def handle(event):
+                    import reply_latency
+                    scope = ("group:" + str(event.get("group_id", ""))
+                             if event.get("message_type") == "group"
+                             else "private:" + str(event.get("user_id", "")))
                     try:
-                        await ns['handle_event'](ws,event)
+                        with reply_latency.track(scope, event.get("_ingress_mono")):
+                            await ns['handle_event'](ws,event)
                     except asyncio.CancelledError:raise
                     except Exception as e:print('[消息处理失败] '+type(e).__name__,flush=True)
                 async for raw in ws:
+                    try:
+                        import napcat_channel
+                        napcat_channel.channel.mark_rx()
+                    except Exception:
+                        pass
                     try:event=json.loads(raw)
                     except (ValueError,TypeError):continue
                     # API 主动调用的回包（带 echo）先交给通道，不当普通事件
@@ -366,6 +477,7 @@ async def run_bridge(ns):
                         print('[消息队列已满] 丢弃新事件',flush=True)
                         continue
                     if not accepted(event):continue
+                    event["_ingress_mono"] = time.monotonic()
                     LAST_MESSAGE=time.strftime('%Y-%m-%dT%H:%M:%S%z')
                     # Make late-arriving images visible while a prior question waits for them.
                     if not ns['is_ignored_sender'](event):
@@ -393,4 +505,9 @@ async def run_bridge(ns):
             if all_tasks:await asyncio.gather(*all_tasks,return_exceptions=True)
             ns['save_periodic_state']()
             ns['save_group_memory_state']()
-        await asyncio.sleep(5)
+        if conn_started and (time.monotonic() - conn_started) >= 30.0:
+            _reconnect_backoff = tcfg['reconnect_base']
+        else:
+            _reconnect_backoff = min(tcfg['reconnect_max'], max(tcfg['reconnect_base'], (_reconnect_backoff or 2.0) * 1.8))
+        _reconnect_total += 1
+        await asyncio.sleep(_reconnect_backoff)

@@ -109,6 +109,23 @@ class ReadinessObservationTests(unittest.TestCase):
         self.assertEqual('blocked', checks['belief_grounding']['status'])
         self.assertEqual('blocked', checks['self_view_grounding']['status'])
 
+    def test_current_action_can_cite_valid_prior_context(self):
+        older = self.event('life_event', ts=99800, source='persona_frame')
+        trigger = self.event('idle_topic', ts=99920, source='idle_topic_worker')
+        sm.record_action('group', scope='group:19', visibility='group',
+                         evidence=[trigger, older], ts=99930)
+        self.release()
+        check = self.checks(self.report())['action_evidence']
+        self.assertEqual('pass', check['status'])
+        self.assertEqual(1, check['observed']['prior_context_refs'])
+        self.assertEqual(0, check['observed']['unusable_refs'])
+
+        sm.retract_evidence(older, 'withdrawn context')
+        check = self.checks(self.report())['action_evidence']
+        self.assertEqual('blocked', check['status'])
+        self.assertEqual(0, check['observed']['prior_context_refs'])
+        self.assertEqual(1, check['observed']['unusable_refs'])
+
     def test_created_not_updated_defines_the_release_population(self):
         action = sm.record_action('dm', ts=99800)
         belief = sm.add_belief('old belief later edited', ts=99800)

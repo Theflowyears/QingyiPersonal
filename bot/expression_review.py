@@ -52,7 +52,7 @@ def score(draft, context):
     total, why = 0, []
     names = _names_in(context) | {"主人"}
     if any(name and name in text for name in names):
-        total += 2
+        total += 1
         why.append("指名")
     if any(word in text for word in STATE_WORDS):
         total += 2

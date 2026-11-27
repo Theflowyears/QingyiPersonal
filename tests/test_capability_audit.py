@@ -16,6 +16,7 @@ class CapabilityAuditTests(unittest.TestCase):
         report=ca.evaluate()
         self.assertGreaterEqual(report["total"],50)
         self.assertEqual(report["total"],report["passed"]+report["failed"])
+        self.assertEqual(report["failed"],0,[c for c in report["cases"] if not c["passed"]])
         self.assertIn("cases",report)
         self.assertTrue(all("expected" in x and "actual" in x for x in report["cases"]))
 

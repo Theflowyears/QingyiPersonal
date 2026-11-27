@@ -12,6 +12,7 @@
     默认不参与检索——每轮调一次 embedding 要 0.7 秒，会吃掉响应预算，
     只在需要语义重排时才用
 """
+import atexit
 import json
 import math
 import os
@@ -115,6 +116,20 @@ def _migrate_source_columns(connection):
         if name not in present:
             connection.execute("ALTER TABLE memory ADD COLUMN %s %s" % (name, declaration))
     connection.commit()
+
+
+def _close_conn():
+    global _conn, _conn_path
+    if _conn is not None:
+        try:
+            _conn.close()
+        except Exception:
+            pass
+        _conn = None
+        _conn_path = ""
+
+
+atexit.register(_close_conn)
 
 
 def conn():

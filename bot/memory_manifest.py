@@ -155,8 +155,29 @@ digest = _digest
 
 def last(limit=5):
     try:
-        path = _manifest_path(create=False)
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        return [json.loads(line) for line in lines[-int(limit):] if line.strip()]
+        want = max(0, int(limit))
+        if want == 0:
+            return []
+        root = Path(os.getenv("DATA_DIR", "./data")) / "memory" / "manifests"
+        if not root.is_dir():
+            return []
+        items = []
+        for path in sorted(root.glob("*.jsonl"), reverse=True):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                try:
+                    items.append(json.loads(line))
+                except ValueError:
+                    continue
+                if len(items) >= want:
+                    items.reverse()
+                    return items
+        items.reverse()
+        return items
     except Exception:
         return []

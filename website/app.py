@@ -20,8 +20,10 @@ import os
 import csv
 import io
 import re
+from admin_skin import WEB_ROOT, DASHBOARD_TEMPLATE_PATH, asset_version, dashboard_page
 from project_config import SITE_DISPLAY_NAME, SITE_TAGLINE, BOT_DISPLAY_NAME, BOT_NODE_LABEL
 import visit_log
+from client_user_agent import parse_client_ua
 
 
 app = Flask(__name__)
@@ -587,12 +589,21 @@ def admin_me():
                     "username": OBSERVER_USER if role == "observer" else ADMIN_USER})
 
 
-LOGIN_TEMPLATE = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录 · CeylanCLC</title><style>\n:root{color-scheme:dark;--bg:#090e17;--panel:#101824;--line:#233042;--muted:#8b9cb3;--text:#e7eef8;--accent:#63d5ef;--green:#6cdcb0;--red:#f99595;--amber:#ebc477}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}a{color:inherit;text-decoration:none}button,input,select{font:inherit}button,a,input,summary,select{ -webkit-tap-highlight-color:transparent}a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}button{cursor:pointer}svg{vertical-align:middle}.sidebar{width:226px;position:fixed;inset:0 auto 0 0;border-right:1px solid var(--line);background:#0c131e;display:flex;flex-direction:column;padding:30px 18px;z-index:10}.brand{font-size:20px;font-weight:800;letter-spacing:1px;padding:0 14px}.brand span{color:var(--accent)}.brand-sub{font-size:10px;letter-spacing:2.8px;color:#70849e;margin:4px 14px 44px}.nav-label{font-size:10px;letter-spacing:2px;color:#6f829c;margin:0 14px 12px}.nav-item{display:flex;align-items:center;gap:13px;padding:12px 14px;margin:5px 0;color:#98a8bd;border-radius:8px;font-size:13px}.nav-item:hover{background:#152130;color:white}.nav-item.active{background:#14303b;color:#83e4f7}.nav-item svg{width:18px;height:18px;flex-shrink:0}.nav-bottom{margin-top:auto}.side-node{border:1px solid var(--line);border-radius:10px;padding:14px;margin:20px 4px;color:#a9b7c9;font-size:12px}.dot{display:inline-block;width:6px;height:6px;background:var(--green);border-radius:100%;margin-right:7px}.main{margin-left:226px;padding:0 38px 30px;max-width:2000px}.topbar{height:78px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:12px}.top-right{display:flex;align-items:center;gap:20px}.avatar{display:grid;place-items:center;width:31px;height:31px;border:1px solid #34505b;border-radius:50%;color:#97d7e5;background:#172730;font-size:12px}.page-heading{display:flex;justify-content:space-between;align-items:center;margin:28px 0 24px;gap:14px}h1{font-size:27px;letter-spacing:-.7px;line-height:1.35;margin:0 0 7px;font-weight:650}h2{font-size:15px;margin:0;font-weight:600}h3{font-size:13px;margin:0}.muted,.sub{color:var(--muted)}.sub{font-size:12px;margin:0}.eyebrow{font-size:10px;letter-spacing:2px;color:#6e869f;margin:0 0 7px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid #314054;color:#c9d5e6;background:#141e2b;border-radius:7px;padding:8px 13px;font-size:12px;white-space:nowrap}.button:hover{border-color:#69a6b8;background:#1a2b39}.button.primary{background:#83dcef;color:#082531;border-color:#83dcef;font-weight:650}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}.stat{border:1px solid var(--line);border-radius:11px;background:var(--panel);padding:18px 20px}.stat-top{display:flex;justify-content:space-between;align-items:center;color:#a4b3c5;font-size:12px}.stat-top svg{color:#65839b;width:17px;height:17px}.stat strong{display:block;font-size:30px;font-weight:600;line-height:1.4;margin:10px 0 4px;font-variant-numeric:tabular-nums;letter-spacing:-1px}.stat small{font-size:11px;color:var(--muted)}.panel{border:1px solid var(--line);border-radius:11px;background:var(--panel);overflow:hidden}.panel-head{display:flex;justify-content:space-between;align-items:center;padding:19px 22px;gap:12px}.panel-head a{font-size:12px;color:var(--accent)}.panel-body{padding:0 22px 20px}.grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:20px;margin-bottom:20px}.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:5px;font-size:10px;white-space:nowrap;background:#1b2937;color:#a8bed0;border:1px solid #2b3b4d}.pill.ok{color:#7cdeb8;background:#133128;border-color:#224b3d}.pill.warn{color:#ebc477;background:#312b1e;border-color:#50432a}.pill.bad{color:#f99595;background:#331f27;border-color:#523039}.chart{width:100%;height:176px;display:block}.chart text{font-family:inherit;fill:#8193aa;font-size:11px}.chart-note{display:flex;justify-content:space-between;padding:4px 4px 0;font-size:11px;color:var(--muted)}.resource{margin-bottom:16px}.resource-line{display:flex;justify-content:space-between;color:#9aabc0;font-size:12px;margin-bottom:8px}.resource-line b{color:#dbe6f4;font-weight:500;font-variant-numeric:tabular-nums}.track{height:5px;background:#263244;border-radius:4px;overflow:hidden}.track i{height:100%;display:block;background:#66c9df;border-radius:4px}.resource:nth-child(2) .track i{background:#9993e9}.resource:nth-child(3) .track i{background:#7db69c}.resource-foot{border-top:1px solid var(--line);padding-top:13px;margin-top:20px;display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}.bot-summary{display:flex;align-items:center;gap:12px;margin-bottom:22px}.bot-avatar{width:45px;height:45px;display:grid;place-items:center;border:1px solid #344054;border-radius:12px;background:#1d2538;color:#aba6ee}.bot-avatar svg{width:23px;height:23px}.kv{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid #1d2a3b;font-size:12px}.kv:last-child{border-bottom:0}.kv span{color:var(--muted)}.kv b{font-weight:500;text-align:right;overflow-wrap:anywhere;min-width:0}.service-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}.service{padding:13px 10px;border:1px solid var(--line);border-radius:7px;font-size:11px}.service span{display:block;color:var(--muted);margin-bottom:8px}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap;text-align:left}th{color:#7f92aa;font-size:11px;font-weight:500;background:#111c2a}th,td{padding:13px 20px;border-bottom:1px solid #202c3c}td{color:#bdcadd}tbody tr:hover{background:#14202f}tbody tr:last-child td{border:0}td small{display:block;color:#768ba5;font-size:10px;margin-top:3px}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}summary{cursor:pointer;color:var(--accent)}.details{white-space:normal;min-width:280px;max-width:380px;padding-top:10px;overflow-wrap:anywhere}.details .kv{display:block}.details .kv b{display:block;text-align:left}.table-footer{border-top:1px solid var(--line);padding:13px 20px;color:#7f92aa;font-size:11px;display:flex;justify-content:space-between}.empty{text-align:center;padding:46px 20px;color:var(--muted);white-space:normal}.empty b{display:block;color:#c0d0df;margin-bottom:8px}.footer{display:flex;justify-content:space-between;color:#586d86;font-size:10px;letter-spacing:1px;margin-top:25px}.search{background:#0d1521;border:1px solid #2c3c50;border-radius:6px;padding:8px 12px;color:var(--text);width:220px;font-size:12px;outline:none}.search:focus{border-color:var(--accent)}.notice{padding:12px 16px;border:1px solid #494030;background:#211f1a;border-radius:8px;color:#d3bc8c;font-size:12px;margin-bottom:20px}.wide{grid-column:1/-1}.login-page{min-height:100vh;display:grid;grid-template-columns:1.1fr 1fr;background:radial-gradient(ellipse at 20% 60%,#102c3b 0,transparent 55%),#090e17}.login-story{position:relative;display:flex;flex-direction:column;justify-content:center;padding:10vw;border-right:1px solid var(--line);overflow:hidden}.login-story:before{content:\'\';width:570px;height:570px;border:1px solid #244454;border-radius:50%;position:absolute;left:-180px;bottom:-180px;box-shadow:0 0 0 75px #18323e40,0 0 0 150px #18323e20;pointer-events:none}.login-story .brand{padding:0;position:absolute;top:45px;left:50px}.login-story h1{font-size:50px;line-height:1.2;letter-spacing:-2px;margin:20px 0;position:relative}.login-story p{color:#91aabe;position:relative;max-width:320px}.login-form-area{display:grid;place-items:center;padding:40px}.login-card{max-width:370px;width:100%}.login-card h1{font-size:26px;margin:12px 0}.login-card label{display:block;font-size:12px;color:#a8b7ca;margin:23px 0 8px}.login-card input{width:100%;height:47px;padding:0 14px;border:1px solid #2c3b4e;border-radius:7px;color:#e6f3ff;background:#111b29;outline:none}.login-card input:focus{border-color:#65c6dd;box-shadow:0 0 0 3px #63d5ef15}.login-card input:-webkit-autofill{-webkit-text-fill-color:#e6f3ff;-webkit-box-shadow:0 0 0 1000px #111b29 inset}.login-card button{width:100%;padding:12px;margin-top:28px}.login-note{font-size:11px;color:#647c96;line-height:1.9;margin-top:25px}.login-back{display:block;color:#9aafc5;font-size:12px;margin-top:30px}.error{color:#ffb3b3;font-size:12px;margin-top:16px}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.mobile-brand{display:none}@media(min-width:1600px){.main{padding-left:50px;padding-right:50px}.chart{height:205px}.stat{padding:22px}}@media(max-width:1150px){.sidebar{width:194px}.main{margin-left:194px;padding:0 24px 24px}.grid{grid-template-columns:minmax(0,1.4fr) minmax(275px,1fr)}.stats{gap:10px}.stat{padding:15px}.stat strong{font-size:26px}}@media(max-width:900px){.grid{grid-template-columns:1fr}.sidebar{width:180px;padding:26px 10px}.main{margin-left:180px;padding:0 20px 20px}.stats{grid-template-columns:repeat(2,1fr)}.top-right time{display:none}.login-story{padding:7vw}.login-story h1{font-size:40px}}@media(max-width:650px){.sidebar{position:static;width:auto;padding:16px;display:block;border-right:0;border-bottom:1px solid var(--line)}.sidebar .brand{font-size:17px;padding:0}.brand-sub,.nav-label,.nav-bottom,.side-node{display:none}.sidebar nav{display:flex;gap:5px;margin-top:15px}.nav-item{margin:0;font-size:12px;padding:9px 10px}.nav-item svg{width:15px;height:15px}.main{margin-left:0;padding:0 16px 24px}.topbar{height:52px}.page-heading{margin:22px 0 19px;align-items:flex-start;flex-wrap:wrap}h1{font-size:24px}.stats{gap:10px}.stat{padding:14px}.stat strong{font-size:28px}.grid{gap:16px;margin-bottom:16px}.panel-head{padding:16px}.panel-body{padding:0 16px 16px}.footer{letter-spacing:0;gap:10px}.login-page{grid-template-columns:1fr}.login-story{min-height:230px;border:0;padding:85px 30px 25px}.login-story .brand{top:25px;left:30px}.login-story h1{font-size:32px;margin:0}.login-story p{margin-bottom:0}.login-story .eyebrow{display:none}.login-form-area{padding:35px 30px 50px}.search{width:100%}.toolbar{width:100%}.chart{height:140px}.chart text{font-size:19px}.table-footer{gap:12px}.top-right{gap:10px}.service-grid{gap:7px}}\n</style></head><body class="login-page"><section class="login-story"><a class="brand" href="/">CEYLAN<span>CLC</span></a><div class="eyebrow">ENGINEERING LAB / ADMIN</div><h1>每个系统，<br>尽在掌握。</h1><p>从网站访客到弹性机器人。<br>在一个工作空间里，了解系统的每一次变化。</p></section><section class="login-form-area"><form class="login-card" method="post"><div class="eyebrow">WELCOME BACK</div><h1>登录控制台</h1><p class="sub">使用管理员账号进入 CeylanCLC 工作空间</p><label for="username">用户名</label><input id="username" name="username" autocomplete="username" required placeholder="输入管理员用户名"><label for="password">密码</label><input id="password" type="password" name="password" autocomplete="current-password" required placeholder="输入密码"><button class="button primary" type="submit">进入控制台\u3000 →</button>{% if error %}<div class="error" role="alert">{{error}}</div>{% endif %}<p class="login-note">仅限管理员访问。访客记录和位置数据受登录保护。</p><a href="/" class="login-back">← 返回 CeylanCLC 网站</a></form></section></body></html>'
+LOGIN_TEMPLATE = (WEB_ROOT / "admin-login.html").read_text(encoding="utf-8")
 
-LOGIN_TEMPLATE = (LOGIN_TEMPLATE
-    .replace('CEYLAN<span>CLC</span>', '{{ site_name }}')
-    .replace('CeylanCLC', '{{ site_name }}')
-    .replace('弹性机器人', '{{ bot_name }}'))
+def _safe_admin_next():
+    nxt = (request.args.get("next") or request.form.get("next") or "").strip()
+    if nxt.startswith("/admin") and not nxt.startswith("//"):
+        return nxt
+    return url_for("admin_root")
+
+
+@app.route("/chat")
+def direct_chat_shortcut():
+    if session.get("ceylan_admin"):
+        return redirect("/admin/chat")
+    return redirect(url_for("admin_login", next="/admin/chat"))
+
 
 @app.route(
     "/admin/login",
@@ -606,11 +617,7 @@ def admin_login():
     if session.get(
         "ceylan_admin"
     ):
-        return redirect(
-            url_for(
-                "admin_root"
-            )
-        )
+        return redirect(_safe_admin_next())
 
 
     error = ""
@@ -643,7 +650,8 @@ def admin_login():
 
         return render_template_string(
             LOGIN_TEMPLATE,
-            error=error, site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME
+            error=error, site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME,
+            asset_version=asset_version()
         ), 429
 
 
@@ -684,11 +692,7 @@ def admin_login():
 
             session.permanent = True
 
-            return redirect(
-                url_for(
-                    "admin_root"
-                )
-            )
+            return redirect(_safe_admin_next())
 
         if (
             OBSERVER_USER
@@ -713,11 +717,7 @@ def admin_login():
 
             session.permanent = True
 
-            return redirect(
-                url_for(
-                    "admin_root"
-                )
-            )
+            return redirect(_safe_admin_next())
 
 
         record["count"] += 1
@@ -742,7 +742,8 @@ def admin_login():
 
     return render_template_string(
         LOGIN_TEMPLATE,
-        error=error, site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME
+        error=error, site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME,
+        asset_version=asset_version()
     )
 
 
@@ -762,23 +763,8 @@ def admin_logout():
 @app.route("/admin", strict_slashes=False)
 @admin_required
 def admin_root():
-    # 统一控制台：与 /admin/dashboard 同一个新前端
-    from pathlib import Path
-    page = Path(__file__).parent / "console.html"
-    if page.exists():
-        html = page.read_text(encoding="utf-8")
-        # 静态资源版本号：console.css/js 改了就换 URL，浏览器不会用旧缓存
-        try:
-            _sd = Path(__file__).parent / "static"
-            _ver = 1
-            for _n in ("console.css", "console.js"):
-                _f = _sd / _n
-                if _f.exists():
-                    _ver = max(_ver, int(_f.stat().st_mtime))
-            html = html.replace("{{ASSET_VER}}", str(_ver))
-        except Exception:
-            html = html.replace("{{ASSET_VER}}", "1")
-        return html
+    if DASHBOARD_TEMPLATE_PATH.is_file():
+        return dashboard_page()
     return render_console('overview', OVERVIEW_TEMPLATE, bot=get_bot_status(), detailed=False, **console_data())
 
 
@@ -789,345 +775,6 @@ def admin_legacy():
     return render_console('overview', OVERVIEW_TEMPLATE, bot=get_bot_status(), detailed=False, **console_data())
 
 
-def parse_client_ua(ua):
-    """
-    Human-readable interpretation of User-Agent.
-    UA values are self-reported and can be spoofed.
-    """
-
-    ua = ua or ""
-
-    low = ua.lower()
-
-
-    client_type = "普通浏览器"
-    client_icon = "👤"
-    bot_name = ""
-    bot_level = "normal"
-
-
-    known_bots = [
-        (
-            "internetarchive",
-            "Internet Archive"
-        ),
-        (
-            "archive.org",
-            "Internet Archive"
-        ),
-        (
-            "googlebot",
-            "Googlebot"
-        ),
-        (
-            "bingbot",
-            "Bingbot"
-        ),
-        (
-            "baiduspider",
-            "百度蜘蛛"
-        ),
-        (
-            "yandexbot",
-            "YandexBot"
-        ),
-        (
-            "duckduckbot",
-            "DuckDuckBot"
-        ),
-        (
-            "facebookexternalhit",
-            "Facebook Crawler"
-        ),
-        (
-            "twitterbot",
-            "Twitterbot"
-        ),
-        (
-            "slurp",
-            "Yahoo Slurp"
-        ),
-    ]
-
-
-    for marker, name in known_bots:
-
-        if marker in low:
-
-            client_type = "自动化爬虫"
-            client_icon = "🤖"
-            bot_name = name
-            bot_level = "bot"
-
-            break
-
-
-    if (
-        "internetarchive-nod-thumbnailer"
-        in low
-    ):
-
-        client_type = "自动化爬虫"
-
-        client_icon = "🤖"
-
-        bot_name = (
-            "Internet Archive Thumbnailer"
-        )
-
-        bot_level = "bot"
-
-
-    automation_markers = [
-        "headlesschrome",
-        "phantomjs",
-        "selenium",
-        "playwright",
-        "puppeteer",
-        "webdriver",
-    ]
-
-
-    if (
-        bot_level == "normal"
-        and
-        any(
-            x in low
-            for x in automation_markers
-        )
-    ):
-
-        client_type = "疑似自动化浏览器"
-
-        client_icon = "⚙️"
-
-        bot_name = (
-            "Headless / Automation"
-        )
-
-        bot_level = "suspected"
-
-
-    tool_markers = [
-        (
-            "curl/",
-            "curl"
-        ),
-        (
-            "wget/",
-            "wget"
-        ),
-        (
-            "python-requests",
-            "Python Requests"
-        ),
-        (
-            "python-httpx",
-            "Python HTTPX"
-        ),
-        (
-            "go-http-client",
-            "Go HTTP Client"
-        ),
-    ]
-
-
-    if bot_level == "normal":
-
-        for marker, name in tool_markers:
-
-            if marker in low:
-
-                client_type = "程序化请求"
-
-                client_icon = "⚙️"
-
-                bot_name = name
-
-                bot_level = "suspected"
-
-                break
-
-
-    # ------------------------------
-    # Browser
-    # ------------------------------
-
-    browser = "未知"
-
-
-    patterns = [
-        (
-            r'Edg/([\d.]+)',
-            "Microsoft Edge"
-        ),
-        (
-            r'OPR/([\d.]+)',
-            "Opera"
-        ),
-        (
-            r'Firefox/([\d.]+)',
-            "Firefox"
-        ),
-        (
-            r'Chrome/([\d.]+)',
-            "Chrome"
-        ),
-        (
-            r'Version/([\d.]+).*Safari/',
-            "Safari"
-        ),
-    ]
-
-
-    for pattern, name in patterns:
-
-        m = re.search(
-            pattern,
-            ua,
-            re.I
-        )
-
-        if m:
-
-            browser = (
-                f"{name} {m.group(1)}"
-            )
-
-            break
-
-
-    # ------------------------------
-    # OS
-    # ------------------------------
-
-    os_name = "未知"
-
-
-    if "Windows NT 10.0" in ua:
-
-        os_name = (
-            "Windows NT 10.0"
-        )
-
-
-    elif "Windows NT 6.3" in ua:
-
-        os_name = (
-            "Windows 8.1"
-        )
-
-
-    elif "Windows NT 6.1" in ua:
-
-        os_name = (
-            "Windows 7"
-        )
-
-
-    else:
-
-        mac = re.search(
-            r'Mac OS X ([\d_]+)',
-            ua
-        )
-
-        if mac:
-
-            version = (
-                mac.group(1)
-                .replace(
-                    "_",
-                    "."
-                )
-            )
-
-            os_name = (
-                f"macOS {version}"
-            )
-
-
-        elif "Android" in ua:
-
-            m = re.search(
-                r'Android ([^;)\s]+)',
-                ua
-            )
-
-            os_name = (
-                "Android "
-                +
-                (
-                    m.group(1)
-                    if m
-                    else ""
-                )
-            ).strip()
-
-
-        elif (
-            "iPhone" in ua
-            or
-            "iPad" in ua
-        ):
-
-            m = re.search(
-                r'OS ([\d_]+)',
-                ua
-            )
-
-            if m:
-
-                version = (
-                    m.group(1)
-                    .replace(
-                        "_",
-                        "."
-                    )
-                )
-
-                os_name = (
-                    f"iOS/iPadOS {version}"
-                )
-
-            else:
-
-                os_name = (
-                    "iOS / iPadOS"
-                )
-
-
-        elif "Linux" in ua:
-
-            os_name = "Linux"
-
-
-    return {
-        "client_type":
-            client_type,
-
-        "client_icon":
-            client_icon,
-
-        "bot_name":
-            bot_name,
-
-        "bot_level":
-            bot_level,
-
-        "browser_name":
-            browser,
-
-        "os_name":
-            os_name,
-
-        "is_bot":
-            bot_level
-            in (
-                "bot",
-                "suspected"
-            )
-    }
 
 
 @app.route("/admin/api/visits")
@@ -1442,7 +1089,8 @@ def render_console(active, body, **context):
         title=title, eyebrow=eyebrow, subtitle=subtitle, active=active,
         now_label=datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%m-%d %H:%M'),
         icons=CONSOLE_ICONS, retention=RETENTION_DAYS, site_name=SITE_DISPLAY_NAME,
-        bot_name=BOT_DISPLAY_NAME, bot_node_label=BOT_NODE_LABEL, **context)
+        bot_name=BOT_DISPLAY_NAME, bot_node_label=BOT_NODE_LABEL,
+        asset_version=asset_version(), **context)
 
 @app.route('/admin/bot')
 @admin_required
@@ -1450,9 +1098,7 @@ def admin_bot():
     return render_console('bot', BOT_TEMPLATE, bot=get_bot_status())
 
 
-CONSOLE_BASE = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }} · CeylanCLC</title><style>
-:root{color-scheme:dark;--bg:#090e17;--panel:#101824;--line:#233042;--muted:#8b9cb3;--text:#e7eef8;--accent:#63d5ef;--green:#6cdcb0;--red:#f99595;--amber:#ebc477}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}a{color:inherit;text-decoration:none}button,input,select{font:inherit}button,a,input,summary,select{ -webkit-tap-highlight-color:transparent}a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}button{cursor:pointer}svg{vertical-align:middle}.sidebar{width:226px;position:fixed;inset:0 auto 0 0;border-right:1px solid var(--line);background:#0c131e;display:flex;flex-direction:column;padding:30px 18px;z-index:10}.brand{font-size:20px;font-weight:800;letter-spacing:1px;padding:0 14px}.brand span{color:var(--accent)}.brand-sub{font-size:10px;letter-spacing:2.8px;color:#70849e;margin:4px 14px 44px}.nav-label{font-size:10px;letter-spacing:2px;color:#6f829c;margin:0 14px 12px}.nav-item{display:flex;align-items:center;gap:13px;padding:12px 14px;margin:5px 0;color:#98a8bd;border-radius:8px;font-size:13px}.nav-item:hover{background:#152130;color:white}.nav-item.active{background:#14303b;color:#83e4f7}.nav-item svg{width:18px;height:18px;flex-shrink:0}.nav-bottom{margin-top:auto}.side-node{border:1px solid var(--line);border-radius:10px;padding:14px;margin:20px 4px;color:#a9b7c9;font-size:12px}.dot{display:inline-block;width:6px;height:6px;background:var(--green);border-radius:100%;margin-right:7px}.main{margin-left:226px;padding:0 38px 30px;max-width:2000px}.topbar{height:78px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:12px}.top-right{display:flex;align-items:center;gap:20px}.avatar{display:grid;place-items:center;width:31px;height:31px;border:1px solid #34505b;border-radius:50%;color:#97d7e5;background:#172730;font-size:12px}.page-heading{display:flex;justify-content:space-between;align-items:center;margin:28px 0 24px;gap:14px}h1{font-size:27px;letter-spacing:-.7px;line-height:1.35;margin:0 0 7px;font-weight:650}h2{font-size:15px;margin:0;font-weight:600}h3{font-size:13px;margin:0}.muted,.sub{color:var(--muted)}.sub{font-size:12px;margin:0}.eyebrow{font-size:10px;letter-spacing:2px;color:#6e869f;margin:0 0 7px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid #314054;color:#c9d5e6;background:#141e2b;border-radius:7px;padding:8px 13px;font-size:12px;white-space:nowrap}.button:hover{border-color:#69a6b8;background:#1a2b39}.button.primary{background:#83dcef;color:#082531;border-color:#83dcef;font-weight:650}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}.stat{border:1px solid var(--line);border-radius:11px;background:var(--panel);padding:18px 20px}.stat-top{display:flex;justify-content:space-between;align-items:center;color:#a4b3c5;font-size:12px}.stat-top svg{color:#65839b;width:17px;height:17px}.stat strong{display:block;font-size:30px;font-weight:600;line-height:1.4;margin:10px 0 4px;font-variant-numeric:tabular-nums;letter-spacing:-1px}.stat small{font-size:11px;color:var(--muted)}.panel{border:1px solid var(--line);border-radius:11px;background:var(--panel);overflow:hidden}.panel-head{display:flex;justify-content:space-between;align-items:center;padding:19px 22px;gap:12px}.panel-head a{font-size:12px;color:var(--accent)}.panel-body{padding:0 22px 20px}.grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:20px;margin-bottom:20px}.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:5px;font-size:10px;white-space:nowrap;background:#1b2937;color:#a8bed0;border:1px solid #2b3b4d}.pill.ok{color:#7cdeb8;background:#133128;border-color:#224b3d}.pill.warn{color:#ebc477;background:#312b1e;border-color:#50432a}.pill.bad{color:#f99595;background:#331f27;border-color:#523039}.chart{width:100%;height:176px;display:block}.chart text{font-family:inherit;fill:#8193aa;font-size:11px}.chart-note{display:flex;justify-content:space-between;padding:4px 4px 0;font-size:11px;color:var(--muted)}.resource{margin-bottom:16px}.resource-line{display:flex;justify-content:space-between;color:#9aabc0;font-size:12px;margin-bottom:8px}.resource-line b{color:#dbe6f4;font-weight:500;font-variant-numeric:tabular-nums}.track{height:5px;background:#263244;border-radius:4px;overflow:hidden}.track i{height:100%;display:block;background:#66c9df;border-radius:4px}.resource:nth-child(2) .track i{background:#9993e9}.resource:nth-child(3) .track i{background:#7db69c}.resource-foot{border-top:1px solid var(--line);padding-top:13px;margin-top:20px;display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}.bot-summary{display:flex;align-items:center;gap:12px;margin-bottom:22px}.bot-avatar{width:45px;height:45px;display:grid;place-items:center;border:1px solid #344054;border-radius:12px;background:#1d2538;color:#aba6ee}.bot-avatar svg{width:23px;height:23px}.kv{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid #1d2a3b;font-size:12px}.kv:last-child{border-bottom:0}.kv span{color:var(--muted)}.kv b{font-weight:500;text-align:right;overflow-wrap:anywhere;min-width:0}.service-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}.service{padding:13px 10px;border:1px solid var(--line);border-radius:7px;font-size:11px}.service span{display:block;color:var(--muted);margin-bottom:8px}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap;text-align:left}th{color:#7f92aa;font-size:11px;font-weight:500;background:#111c2a}th,td{padding:13px 20px;border-bottom:1px solid #202c3c}td{color:#bdcadd}tbody tr:hover{background:#14202f}tbody tr:last-child td{border:0}td small{display:block;color:#768ba5;font-size:10px;margin-top:3px}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}summary{cursor:pointer;color:var(--accent)}.details{white-space:normal;min-width:280px;max-width:380px;padding-top:10px;overflow-wrap:anywhere}.details .kv{display:block}.details .kv b{display:block;text-align:left}.table-footer{border-top:1px solid var(--line);padding:13px 20px;color:#7f92aa;font-size:11px;display:flex;justify-content:space-between}.empty{text-align:center;padding:46px 20px;color:var(--muted);white-space:normal}.empty b{display:block;color:#c0d0df;margin-bottom:8px}.footer{display:flex;justify-content:space-between;color:#586d86;font-size:10px;letter-spacing:1px;margin-top:25px}.search{background:#0d1521;border:1px solid #2c3c50;border-radius:6px;padding:8px 12px;color:var(--text);width:220px;font-size:12px;outline:none}.search:focus{border-color:var(--accent)}.notice{padding:12px 16px;border:1px solid #494030;background:#211f1a;border-radius:8px;color:#d3bc8c;font-size:12px;margin-bottom:20px}.wide{grid-column:1/-1}.login-page{min-height:100vh;display:grid;grid-template-columns:1.1fr 1fr;background:radial-gradient(ellipse at 20% 60%,#102c3b 0,transparent 55%),#090e17}.login-story{position:relative;display:flex;flex-direction:column;justify-content:center;padding:10vw;border-right:1px solid var(--line);overflow:hidden}.login-story:before{content:'';width:570px;height:570px;border:1px solid #244454;border-radius:50%;position:absolute;left:-180px;bottom:-180px;box-shadow:0 0 0 75px #18323e40,0 0 0 150px #18323e20;pointer-events:none}.login-story .brand{padding:0;position:absolute;top:45px;left:50px}.login-story h1{font-size:50px;line-height:1.2;letter-spacing:-2px;margin:20px 0;position:relative}.login-story p{color:#91aabe;position:relative;max-width:320px}.login-form-area{display:grid;place-items:center;padding:40px}.login-card{max-width:370px;width:100%}.login-card h1{font-size:26px;margin:12px 0}.login-card label{display:block;font-size:12px;color:#a8b7ca;margin:23px 0 8px}.login-card input{width:100%;height:47px;padding:0 14px;border:1px solid #2c3b4e;border-radius:7px;color:#e6f3ff;background:#111b29;outline:none}.login-card input:focus{border-color:#65c6dd;box-shadow:0 0 0 3px #63d5ef15}.login-card input:-webkit-autofill{-webkit-text-fill-color:#e6f3ff;-webkit-box-shadow:0 0 0 1000px #111b29 inset}.login-card button{width:100%;padding:12px;margin-top:28px}.login-note{font-size:11px;color:#647c96;line-height:1.9;margin-top:25px}.login-back{display:block;color:#9aafc5;font-size:12px;margin-top:30px}.error{color:#ffb3b3;font-size:12px;margin-top:16px}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.mobile-brand{display:none}@media(min-width:1600px){.main{padding-left:50px;padding-right:50px}.chart{height:205px}.stat{padding:22px}}@media(max-width:1150px){.sidebar{width:194px}.main{margin-left:194px;padding:0 24px 24px}.grid{grid-template-columns:minmax(0,1.4fr) minmax(275px,1fr)}.stats{gap:10px}.stat{padding:15px}.stat strong{font-size:26px}}@media(max-width:900px){.grid{grid-template-columns:1fr}.sidebar{width:180px;padding:26px 10px}.main{margin-left:180px;padding:0 20px 20px}.stats{grid-template-columns:repeat(2,1fr)}.top-right time{display:none}.login-story{padding:7vw}.login-story h1{font-size:40px}}@media(max-width:650px){.sidebar{position:static;width:auto;padding:16px;display:block;border-right:0;border-bottom:1px solid var(--line)}.sidebar .brand{font-size:17px;padding:0}.brand-sub,.nav-label,.nav-bottom,.side-node{display:none}.sidebar nav{display:flex;gap:5px;margin-top:15px}.nav-item{margin:0;font-size:12px;padding:9px 10px}.nav-item svg{width:15px;height:15px}.main{margin-left:0;padding:0 16px 24px}.topbar{height:52px}.page-heading{margin:22px 0 19px;align-items:flex-start;flex-wrap:wrap}h1{font-size:24px}.stats{gap:10px}.stat{padding:14px}.stat strong{font-size:28px}.grid{gap:16px;margin-bottom:16px}.panel-head{padding:16px}.panel-body{padding:0 16px 16px}.footer{letter-spacing:0;gap:10px}.login-page{grid-template-columns:1fr}.login-story{min-height:230px;border:0;padding:85px 30px 25px}.login-story .brand{top:25px;left:30px}.login-story h1{font-size:32px;margin:0}.login-story p{margin-bottom:0}.login-story .eyebrow{display:none}.login-form-area{padding:35px 30px 50px}.search{width:100%}.toolbar{width:100%}.chart{height:140px}.chart text{font-size:19px}.table-footer{gap:12px}.top-right{gap:10px}.service-grid{gap:7px}}
-</style></head><body><aside class="sidebar"><a class="brand" href="/admin">CEYLAN<span>CLC</span></a><div class="brand-sub">ENGINEERING CONSOLE</div><div class="nav-label">WORKSPACE</div><nav>{% for key,label,href in [('overview','总览','/admin'),('visitors','访客分析','/admin/visitors'),('bot','弹性机器人','/admin/bot')] %}<a class="nav-item {{ 'active' if active==key else '' }}" href="{{href}}" {% if active==key %}aria-current="page"{% endif %}>{{ icons[{'overview':'grid','visitors':'visitors','bot':'bot'}[key]]|safe }}{{label}}</a>{% endfor %}</nav><div class="nav-bottom"><div class="side-node"><span class="dot"></span> CeylanCLC 主节点<div class="sub" style="margin-top:5px">Debian · 网站服务</div></div><a class="nav-item" href="/">{{icons.home|safe}}返回网站</a><a class="nav-item" href="/admin/logout">{{icons.logout|safe}}退出登录</a></div></aside><main class="main"><header class="topbar"><span>工作空间 <span style="padding:0 10px;color:#44566d">/</span> {{title}}</span><div class="top-right"><time>{{now_label}} CST</time><a href="/admin/logout" title="退出登录">退出</a><span class="avatar" title="管理员">C</span></div></header>__BODY__<footer class="footer"><span>CEYLANCLC / ENGINEERING LAB</span><span>数据截至 {{now_label}} · 中国标准时间</span></footer></main>__SCRIPT__</body></html>'''
+CONSOLE_BASE = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }} · CeylanCLC</title><link rel="stylesheet" href="{{ url_for('admin_asset', name='console-legacy.css', v=asset_version) }}"><style></style></head><body><aside class="sidebar"><a class="brand" href="/admin">CEYLAN<span>CLC</span></a><div class="brand-sub">ENGINEERING CONSOLE</div><div class="nav-label">WORKSPACE</div><nav>{% for key,label,href in [('overview','返回控制台','/admin'),('visitors','访客分析','/admin/visitors'),('bot','弹性机器人','/admin/bot')] %}<a class="nav-item {{ 'active' if active==key else '' }}" href="{{href}}" {% if active==key %}aria-current="page"{% endif %}>{{ icons[{'overview':'grid','visitors':'visitors','bot':'bot'}[key]]|safe }}{{label}}</a>{% endfor %}</nav><div class="nav-bottom"><div class="side-node"><span class="dot"></span> CeylanCLC 主节点<div class="sub" style="margin-top:5px">Debian · 网站服务</div></div><a class="nav-item" href="/">{{icons.home|safe}}返回网站</a><a class="nav-item" href="/admin/logout">{{icons.logout|safe}}退出登录</a></div></aside><main class="main"><header class="topbar"><span>工作空间 <span style="padding:0 10px;color:var(--muted)">/</span> {{title}}</span><div class="top-right"><time>{{now_label}} CST</time><a href="/admin/logout" title="退出登录">退出</a><span class="avatar" title="管理员">C</span></div></header>__BODY__<footer class="footer"><span>CEYLANCLC / ENGINEERING LAB</span><span>数据截至 {{now_label}} · 中国标准时间</span></footer></main>__SCRIPT__</body></html>'''
 
 CONSOLE_ICONS = {'grid': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>', 'visitors': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20v-2a5 5 0 0 1 10 0v2M16 13a5 5 0 0 1 5 5v2"/><circle cx="8" cy="7" r="4"/><path d="M16 3a4 4 0 0 1 0 8"/></svg>', 'bot': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="14" rx="4"/><path d="M12 3v4M8 13v2M16 13v2M9 18h6M1 11v6M23 11v6"/></svg>', 'arrow': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>', 'export': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>', 'home': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v11H3ZM9 21v-8h6v8"/></svg>', 'logout': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H3v18h6M9 12h12m-5-5 5 5-5 5"/></svg>', 'pulse': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>', 'globe': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>', 'clock': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>'}
 

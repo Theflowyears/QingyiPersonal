@@ -362,12 +362,105 @@ def stage3_signoff():
     return load_state().get("stage3_signoff") or {}
 
 
-def record_stage3_signoff(granted, by="", note=""):
-    """记录主人本人对灰度接管的签字。只记账，不翻 expression_control。
+def expression_authorization():
+    """New operator controls take precedence over the preserved legacy signoff."""
+    try:
+        with open(os.path.join(_dir(), "expression_authorization.json"), encoding="utf-8") as f:
+            record = json.load(f)
+    except FileNotFoundError:
+        record = stage3_signoff()
+        return {**record, "mode": "reviewed"}
+    if (not isinstance(record, dict) or type(record.get("granted")) is not bool
+            or record.get("mode") not in ("direct", "reviewed")):
+        raise ValueError("invalid expression authorization")
+    return record
 
-    表达接管链路（C06）尚未接线，静态锁 expression_control 恒 False；
-    此签字是将来 C06 接通后必需的人工授权凭证，AI 不得代写。
-    """
+
+def set_expression_authorization(granted, mode, *, by, note=""):
+    if type(granted) is not bool or mode not in ("direct", "reviewed") or not by:
+        raise ValueError("invalid expression authorization")
+    record = {"granted": granted, "mode": mode, "by": by,
+              "note": str(note)[:300], "at": _now()}
+    if not safe_store.atomic_write_json(os.path.join(_dir(), "expression_authorization.json"), record):
+        raise OSError("expression authorization could not be saved")
+    return record
+
+
+def outward_release_authorization():
+    """只读读取 G04 对外行动逐类人工授权账本；缺失返回 None。"""
+    try:
+        with open(os.path.join(_dir(), "outward_release_authorization.json"), encoding="utf-8") as f:
+            record = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def set_outward_release_authorization(granted_kinds, *, by, note="", expires_ts=None):
+    """写入 G04 对外行动逐类人工授权；仅接受 outward_release.OUTWARD_KINDS 中的类别。"""
+    import outward_release
+    by_text = str(by or "").strip()
+    if not by_text:
+        raise ValueError("outward release authorization requires a non-empty signer")
+    kinds = sorted({str(k or "").strip() for k in (granted_kinds or ()) if str(k or "").strip()})
+    if not kinds or any(k not in outward_release.OUTWARD_KINDS for k in kinds):
+        raise ValueError("invalid outward release kinds")
+    ts_now = time.time()
+    granted = {}
+    for kind in kinds:
+        entry = {"by": by_text, "at": ts_now}
+        if expires_ts is not None:
+            entry["expires_ts"] = float(expires_ts)
+        granted[kind] = entry
+    record = {"granted": granted, "revoked": [], "note": str(note)[:300], "updated_at": _now()}
+    if not safe_store.atomic_write_json(
+        os.path.join(_dir(), "outward_release_authorization.json"), record
+    ):
+        raise OSError("outward release authorization could not be saved")
+    return record
+
+
+def review_signoffs():
+    """只读读取人工评审包签字账本。"""
+    try:
+        with open(os.path.join(_dir(), "review_signoffs.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_review_signoff(task_id, *, data_identity_digest, packet_sha256, by, note="", summary=None):
+    """登记绑定了 data_identity_digest 与真实只读评审包 SHA-256 的人工评审签字。"""
+    import qingyi_roadmap
+    known = {t["id"] for t in qingyi_roadmap.catalog()}
+    tid = _one_id(task_id)
+    if tid not in known:
+        raise ValueError("unknown task_id: %s" % tid)
+    digest = str(data_identity_digest or "").strip()
+    sha = str(packet_sha256 or "").strip()
+    signer = str(by or "").strip()
+    if not digest or not sha or not signer:
+        raise ValueError("review signoff requires data_identity_digest, packet_sha256, and by")
+    data = dict(review_signoffs())
+    data[tid] = {
+        "decision": "pass",
+        "data_identity_digest": digest,
+        "packet_sha256": sha,
+        "by": signer,
+        "note": str(note)[:300],
+        "summary": summary if isinstance(summary, dict) else {},
+        "at": _now(),
+    }
+    if not safe_store.atomic_write_json(os.path.join(_dir(), "review_signoffs.json"), data):
+        raise OSError("review signoff could not be saved")
+    return data[tid]
+
+
+def record_stage3_signoff(granted, by="", note=""):
+    """Legacy reviewed signoff writer, kept for older integrations."""
     state = load_state()
     state["stage3_signoff"] = {"granted": bool(granted), "by": str(by),
                                "note": str(note)[:300], "at": _now()}

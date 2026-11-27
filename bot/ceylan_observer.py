@@ -16,7 +16,17 @@ HOURS = {}
 GROUPS = {}
 ACTIVE = 0
 LATENCIES = deque(maxlen=100)
-PATH = Path(os.getenv('CEYLAN_OBSERVER_FILE', './data/observer-status.json'))
+_INIT_PATH = Path(os.getenv('CEYLAN_OBSERVER_FILE', './data/observer-status.json'))
+PATH = _INIT_PATH
+
+
+def _path():
+    if PATH != _INIT_PATH:
+        return PATH
+    env_file = os.getenv('CEYLAN_OBSERVER_FILE', '').strip()
+    if env_file:
+        return Path(env_file)
+    return Path(os.getenv('DATA_DIR', './data')) / 'observer-status.json'
 
 def log(kind, status, group=None, duration=None):
     EVENTS.append({'time':time.time(),'kind':kind,'status':status,'group':group,'duration':duration})
@@ -124,9 +134,11 @@ def write(ns,runtime):
         'model_concurrency':max(1,min(8,int(os.getenv('CEYLAN_MODEL_CONCURRENCY','2')))),
         'queue_limit':runtime.MAX_PENDING}
     tmp=None
+    path=_path()
     try:
-        with tempfile.NamedTemporaryFile('w',dir=PATH.parent,delete=False) as f:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile('w',dir=path.parent,delete=False) as f:
             tmp=f.name;json.dump(data,f,ensure_ascii=False,allow_nan=False)
-        os.replace(tmp,PATH)
+        os.replace(tmp,path)
     finally:
         if tmp and os.path.exists(tmp):os.unlink(tmp)

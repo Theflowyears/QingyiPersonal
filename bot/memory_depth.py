@@ -20,6 +20,7 @@ import json
 
 
 IDENTITY_MAX_CHARS = int(os.getenv("IDENTITY_MAX_CHARS", "420"))
+_IDENTITY_SCOPE_VERSION = 2
 
 # 身份层进 system[0] 的唯一前提是「当天字节稳定」——
 # 档案每小时整理都会变，直接读就会每轮把前缀缓存打断一次。
@@ -33,7 +34,7 @@ def _snap_path():
 
 
 def identity_block():
-    """她是谁：自我认知、说话调子、真正在意的人与事、关于主人的固定事实。
+    """会话共用的角色自我认知、说话调子和偏好。
 
     这层以前只在消息命中「你是谁/还记得/喜欢 you」这类深层信号时才出现，
     实测 1306 条真实消息里 94.9% 落进浅层 —— 也就是说绝大多数轮次
@@ -52,13 +53,14 @@ def identity_block():
         if os.path.isfile(path_):
             with open(path_, encoding="utf-8") as f:
                 data = json.load(f)
-            if str(data.get("day") or "") == day and data.get('cognition_token') == token:
+            if (str(data.get("day") or "") == day and data.get("cognition_token") == token
+                    and data.get("scope_version") == _IDENTITY_SCOPE_VERSION):
                 txt = str(data.get("text") or "")
                 _IDENT_SNAP.update({"day": day, "text": txt, "path": path_, 'cognition_token': token})
                 return txt
     except Exception:
         pass
-    txt = _deep_block_raw().strip()
+    txt = _deep_block_raw(include_legacy_facts=False).strip()
     import self_model
     self_model.revise_layer('identity', {'text': txt}, 'identity snapshot boundary')
     if len(txt) > IDENTITY_MAX_CHARS:
@@ -67,8 +69,8 @@ def identity_block():
         os.makedirs(os.path.dirname(path_), exist_ok=True)
         tmp = path_ + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"day": day, "text": txt, "saved": time.time(), 'cognition_token': token},
-                      f, ensure_ascii=False, indent=1)
+            json.dump({"day": day, "text": txt, "saved": time.time(), "cognition_token": token,
+                       "scope_version": _IDENTITY_SCOPE_VERSION}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path_)
     except Exception as e:
         print("[身份层] 快照写失败 " + str(e)[:60], flush=True)
@@ -203,7 +205,7 @@ def _deep_block():
     return body
 
 
-def _deep_block_raw():
+def _deep_block_raw(*, include_legacy_facts=True):
     d = _persona()
     out = []
     sv = str(d.get("self_view") or "").strip()
@@ -227,9 +229,8 @@ def _deep_block_raw():
         out.append("- 你真正喜欢的：" + "、".join(likes))
     if dislikes:
         out.append("- 你真心讨厌的：" + "、".join(dislikes))
-    # facts 以前根本没被读过——"主人是大三学生"写进去了也永远不出现，
-    # 所以她会一直问上下班。这里挑和主人相关的几条带上。
-    facts = _clean(d.get("facts") or [], 12)
+    # Legacy consolidated facts have no per-item source or visibility.
+    facts = _clean(d.get("facts") or [], 12) if include_legacy_facts else []
     owned = [f for f in facts if ("主人" in f or (os.getenv("MASTER_DISPLAY_NAME", "") in f if os.getenv("MASTER_DISPLAY_NAME", "") else False))]
     if owned:
         out.append("- 关于主人（必须记住）：" + "；".join(owned[:4]))
@@ -261,7 +262,12 @@ def build(query="", depth=None, max_chars=900, session_key="", manifest=None):
     manifest 传入 dict 时回填本轮实际入选/丢弃的块，供最终请求清单记录。
     """
     dep = depth or depth_for(query)
-    if dep == "deep":
+    if session_key:
+        # Conversation recall uses the scoped journal here and canonical
+        # event retrieval in the bridge. Unscoped archives remain readable
+        # for administrative views but cannot supply conversation facts.
+        rows = [_memory_part("shallow", _shallow_block(query, session_key), 1)]
+    elif dep == "deep":
         rows = [_memory_part("deep", _deep_block(), 3),
                 _memory_part("middle", _middle_block(query, 5), 2),
                 _memory_part("shallow", _shallow_block(query, session_key), 1)]

@@ -76,6 +76,8 @@ CASES = {
     'expression_priority': ['test_expression_priority'],
     'dialogue_semantics': ['test_dialogue_semantics'],
     'memory_governance': ['test_memory_governance'],
+    'expression_gate': ['test_expression_gate'],
+    'readiness_panel': ['test_readiness_panel'],
 }
 
 

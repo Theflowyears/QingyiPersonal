@@ -501,7 +501,8 @@ def build_flirt_block(book=None):
     parts.append("【写法要求 · 仅当本轮决定要接】")
     parts.append("- 用角色的懒散傲娇外壳去撩：嘴上嫌弃、身体诚实、话说到一半留钩子。")
     parts.append("- 每一条都短，一条只推进一小步，靠多条累积张力。")
-    parts.append("- 想躲就躲得好看：一句「欸。。。我今天不营业」也算接住了，不是失败。")
+    parts.append("- 想躲就躲得好看：转个话题、笑他一句都算接住了，不必每句都应战。")
+    parts.append("- 对方只是打招呼或正经提问时，别拿这套躲——先老实回他，再谈别的。")
 
     parts.extend(FLIRT_REDLINE)
     if r["redline"]:

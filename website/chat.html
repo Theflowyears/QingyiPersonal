@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="abyss">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#030812">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>{{BOT_NAME}} · 独立直连通道</title>
+<link rel="manifest" href="/admin/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/admin/assets/chat-icon.svg?v={{ASSET_VER}}">
+<script>
+try{var _t=localStorage.getItem('ceylan_theme');if(_t==='abyss'||_t==='aurora'||_t==='daylight')document.documentElement.setAttribute('data-theme',_t);}catch(e){}
+</script>
+<link rel="stylesheet" href="/admin/assets/chat.css?v={{ASSET_VER}}">
+</head>
+<body class="dc-body">
+<canvas id="dc-bg" aria-hidden="true"></canvas>
+
+<div class="dc-shell">
+  <header class="dc-top">
+    <div class="dc-brand">
+      <div class="dc-avatar" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none"><path d="m16 3 11.2 6.5v13L16 29 4.8 22.5v-13L16 3Z" stroke="currentColor" stroke-width="1.6"/><path d="M8 18.3c3.2 0 4.2-4.6 7.2-4.6 2.5 0 3.5 2.8 5.4 2.8 1.4 0 2.5-1.3 3.3-2.3M10.7 22c2.2 0 3.1-2.9 5.3-2.9 1.6 0 2.3 1.7 3.6 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <i class="dc-pulse" id="dc-brain-dot"></i>
+      </div>
+      <div class="dc-title">
+        <b>{{BOT_NAME}} <em>直连</em></b>
+        <small id="dc-subtitle">正在连接核心大脑…</small>
+      </div>
+    </div>
+
+    <div class="dc-top-actions">
+      <span class="dc-pill" id="dc-qq-pill" title="QQ / OneBot 独立通道状态"><i class="dot" id="dc-qq-dot"></i><span id="dc-qq-label">QQ 检测中</span></span>
+      <button class="dc-btn" id="dc-install-btn" type="button" hidden title="安装到手机或桌面">安装应用</button>
+      <button class="dc-btn" id="dc-theme-btn" type="button" title="切换视觉主题">主题</button>
+      <button class="dc-btn" id="dc-clear-btn" type="button" title="清空当前直连视图">清屏</button>
+      <a class="dc-btn" href="/admin/dashboard">控制台</a>
+    </div>
+  </header>
+
+  <div class="dc-confirm-bar" id="dc-clear-bar" hidden>
+    <span>清空当前直连记录视图？（不会删掉清漪的长期记忆与人格档案）</span>
+    <div class="dc-confirm-btns">
+      <button class="dc-btn danger" id="dc-clear-yes" type="button">确认清空</button>
+      <button class="dc-btn" id="dc-clear-no" type="button">取消</button>
+    </div>
+  </div>
+
+  <main class="dc-feed" id="dc-feed" aria-live="polite">
+    <div class="dc-welcome" id="dc-welcome">
+      <div class="dc-welcome-badge">ZERO-DEPENDENCY NEURAL LINK</div>
+      <h1>与{{BOT_NAME}}的独立直连频道</h1>
+      <p>直接对接后端完整大脑、长期记忆、视觉理解与斗图库，完全不经过 QQ / NapCat。即使 QQ 侧离线或维护，这里始终 24×7 在线。</p>
+    </div>
+  </main>
+
+  <div class="dc-typing" id="dc-typing" hidden>
+    <span class="dc-eq"><i></i><i></i><i></i><i></i></span>
+    <span>{{BOT_NAME}}正在想怎么回你…</span>
+  </div>
+
+  <footer class="dc-dock">
+    <div class="dc-chips" id="dc-chips" aria-label="快捷话题">
+      <button type="button" class="dc-chip" data-prompt="香港今天天气怎么样">香港今天天气</button>
+      <button type="button" class="dc-chip" data-prompt="你刚在干嘛呀">你刚在干嘛</button>
+      <button type="button" class="dc-chip" data-prompt="今天附近有什么趣事吗">今天有什么趣事</button>
+    </div>
+    <div class="dc-previews" id="dc-previews" hidden></div>
+    <form class="dc-composer" id="dc-form">
+      <label class="dc-attach-btn" for="dc-file" title="选择图片 (支持 Ctrl+V 粘贴)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>
+        <input id="dc-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>
+      </label>
+      <textarea id="dc-input" rows="1" placeholder="直接跟清漪说话…（支持 Ctrl+V 贴图，Enter 发送，Shift+Enter 换行）" maxlength="2000"></textarea>
+      <button class="dc-send-btn" id="dc-send" type="submit" aria-label="发送消息">发送</button>
+    </form>
+    <div class="dc-foot-hint" id="dc-status-bar">独立加密直连通道 · PWA 可安装</div>
+  </footer>
+</div>
+
+<div class="dc-lightbox" id="dc-lightbox" hidden>
+  <button class="dc-lb-close" id="dc-lb-close" type="button" aria-label="关闭大图">×</button>
+  <img id="dc-lb-img" alt="查看大图">
+</div>
+
+<script defer src="/admin/assets/chat.js?v={{ASSET_VER}}"></script>
+</body>
+</html>

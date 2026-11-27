@@ -6,6 +6,20 @@ NapCat 通过 OneBot 11 WebSocket 把事件交给 Bridge。Bridge 在入口完�
 
 群长期记忆只保存压缩摘要；短期缓存和巡群状态分别落盘。黑名单过滤在入口、装饰器、状态读写和遥测四处重复执行，避免单点遗漏。
 
+## 对话与投递
+
+`launcher.py` 持有进程级单实例锁，负责一起启动和回收 Bot 与 Web。NapCat
+接入、入站去重和并发上限由 `bot/ceylan_runtime.py` 管理。Bridge 保留 QQ 协议、
+会话分流和现有配置入口。
+
+- 私聊由 `bot/private_inbox.py` 合并短时间内的片段，并按会话顺序处理。
+- `bot/reply_prompt.py` 组装稳定身份、当前场景、证据和最终消息。
+  `bot/reply_review.py` 处理归属、复读及亲历来源检查。
+- `bot/conversation_delivery.py` 清洗消息段，走幂等发件箱并记录 OneBot 回执。
+  `bot/self_model.py` 统一写入认知账本，SQL 结构放在 `bot/cognition_schema.py`。
+- Web 面板的模型、文风、工具和贴图路由分别有注册入口。路由继续使用原有路径和
+  Flask 管理员会话。
+
 ## 控制平面
 
 ```mermaid

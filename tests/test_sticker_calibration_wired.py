@@ -220,8 +220,12 @@ class PromptInjectionTests(Fixture, unittest.TestCase):
     def test_sticker_hint_uses_the_catalog(self):
         with open(os.path.join(ROOT, "bot", "qq_openclaw_bridge.py"),
                   encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn("_sticker_hint = sticker_choice_hint() or (", src)
+            b_src = f.read()
+        with open(os.path.join(ROOT, "bot", "prompt_context_builder.py"),
+                  encoding="utf-8") as f:
+            p_src = f.read()
+        self.assertIn("sticker_choice_hint", b_src)
+        self.assertIn('sticker_hint = deps["sticker_choice_hint"]() or (', p_src)
 
     def test_choice_hint_lists_meanings_with_their_author(self):
         sid = self.put(meaning="无语凝噎", human=True)

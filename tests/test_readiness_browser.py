@@ -162,7 +162,7 @@ window.addEventListener('load', async function(){
   function row(key){return rows().find(function(r){return r.querySelector('b').textContent.includes('（'+key+'）');});}
   function unauthorized(){
     var stage=text('readiness-stage');
-    assert(stage.includes('授权=否') && stage.includes('接管表达=未开'), 'fixture was presented as stage3 authorization: '+stage);
+    assert(stage.includes('阶段验收授权=未授权'), 'fixture was presented as stage3 authorization: '+stage);
   }
   function mark(name){document.documentElement.dataset[name]='passed';}
   try{

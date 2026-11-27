@@ -90,6 +90,14 @@ class WorldbookTests(unittest.TestCase):
         self.assertEqual(store.search("主人今天开心吗"),[])
         self.assertTrue(store.search("明日方舟 主人"))
 
+    def test_env_ambiguous_names_require_domain_context(self):
+        entry=lorebook()["data"]["entries"][0];entry.update(id="e3",name="星尘",keywords=["星尘"],content="星尘是明日方舟干员。")
+        r=wb.build_release([("04_干员.json",lorebook("干员",[entry]))],COMMIT)
+        store=wb.WorldbookStore(self.tmp.name);store.save_release(r);store.activate_revision(r["revision"])
+        with mock.patch.dict(os.environ,{"WORLDBOOK_AMBIGUOUS_NAMES":"星尘"}):
+            self.assertEqual(store.search("星尘今天开心吗"),[])
+            self.assertTrue(store.search("明日方舟 星尘"))
+
     def test_render_never_claims_personal_experience_or_verification(self):
         row=wb.parse_lorebook(lorebook(),source_file="03_组织.json",source_commit=COMMIT)[0]
         text=wb.render_context([row])

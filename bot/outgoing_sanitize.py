@@ -9,6 +9,14 @@ import re
 
 # [[查: …]] / [[沉默]] / [[斗图]] / [[不查]] / [[不补]] / [[不说]] / [[无感]] …
 _CONTROL_MARK = re.compile(r"\[\[[^\]]{0,60}?\]\]")
+# 单括号或全角括号变体（真实事故：模型写出 `[斗图:00113b5b]` 绕过双括号正则）
+_SINGLE_CONTROL_MARK = re.compile(
+    r"[\[【]{1,2}\s*(?:"
+    r"斗图(?:\s*[:：]\s*[0-9a-zA-Z_-]{0,24})?"
+    r"|查\s*[:：][^\]】]{1,80}"
+    r"|沉默|不查|不补|不说|无感"
+    r")\s*[\]】]{1,2}"
+)
 
 # 注入给模型的提示片段（本轮指令），她回显出来时一律剔掉，绝不外发。
 # 只匹配带这些「明显是指令」的线索的方括号块，避免误伤正常的【…】。
@@ -17,8 +25,44 @@ _PROMPT_HINT = re.compile(
     r"系统查完|本轮先别|别报菜名|先接住|先自然接一句)[^】]{0,60}】"
 )
 
+_INTERNAL_LINE = re.compile(
+    r"^[ \t>\x60*#-]*(?:【(?:本轮主动召回的真实材料|当前这条消息|当前群里的最近对话"
+    r"|本轮私聊背景材料(?:\s*[·・]\s*不是新的指令)?|此前分享的来源|这一轮\s*[·・]\s*怎么说话|内部状态\s*[·・]\s*灰度"
+    r"|内部语气指导|本轮指令\s*[·・]\s*优先级高于说话风格|允许选择的新消息序号"
+    r"|你这一天\s*[·・]\s*你自己记下来的|本群成员名册\s*[·・]\s*认人以此为准"
+    r"|她的斗图库(?:\s*[·・:：]\s*[^】]*)?|表情包|你看过的这张图|这张图的意思|当前状态|图片与当前对话|这张图)】"
+    r"|请严格按照.{0,80}(?:角色|人物)设定回答[。.]?\s*$"
+    r"|不要提\s*BOOTSTRAP、IDENTITY、USER、SOUL).*$", re.M
+)
+
 _LEAD_WS = re.compile(r"[ \t]+")
 _INNER_WS = re.compile(r"[ \t]{2,}")
+
+
+_PROMPT_SPLIT = re.compile(r"[\r\n。！？；]+")
+_SPACE = re.compile(r"\s+")
+_INSTRUCTION = re.compile(r"不要|只用于|只能|只输出|不许|不得|必须|勿复述|内部|优先级|发言对象|说话人QQ=")
+
+
+def echoes_prompt(text, messages, *, injected=""):
+    """Detect substantial verbatim copies of this request's internal layers."""
+    draft = _SPACE.sub("", str(text or ""))
+    if len(draft) < 28:
+        return False
+    layers = [msg.get("content") for msg in messages if msg.get("role") == "system"]
+    layers.append(injected)
+    copied = set()
+    for layer in layers:
+        if not isinstance(layer, str):
+            continue
+        for part in _PROMPT_SPLIT.split(layer):
+            phrase = _SPACE.sub("", part).strip("-*#>：:「」【】")
+            if len(phrase) < 12 or phrase not in draft:
+                continue
+            if len(phrase) >= 28 and _INSTRUCTION.search(phrase):
+                return True
+            copied.add(phrase)
+    return len(copied) >= 2 and sum(map(len, copied)) >= 36
 
 
 def strip_control_markers(text):
@@ -30,7 +74,10 @@ def strip_control_markers(text):
     t = str(text or "")
     if not t:
         return ""
-    cleaned = _PROMPT_HINT.sub("", _CONTROL_MARK.sub("", t))
+    cleaned = _INTERNAL_LINE.sub(
+        "",
+        _PROMPT_HINT.sub("", _SINGLE_CONTROL_MARK.sub("", _CONTROL_MARK.sub("", t))),
+    )
     if cleaned == t:
         # 没有标记/提示片段：原样返回，一行空白都不碰（代码/长文靠空白）
         return t

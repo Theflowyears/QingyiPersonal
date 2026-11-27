@@ -45,7 +45,7 @@ FIELDS = ("objects", "text_in_image", "scene", "people_action", "mood", "meme_gu
 VISION_PROMPT = (
     "看这张图，只输出一行 JSON，不要解释、不要 markdown、不要道歉：\n"
     '{"kind":"表情包/动画表情/照片/截图/插画/其他 里挑一个",'
-    '"intent":"发图的人想表达什么、想要什么回应，一句话",'
+    '"intent":"发图的人想表达什么或展示什么主体（如照片写「晒一只胖橘猫」），一句话",'
     '"mood":"发图人的情绪，一两个词",'
     '"text_in_image":"图上的字，没有就空串",'
     '"objects":"只有照片、截图才列 2 到 5 个东西，表情包留空数组"}\n'
@@ -133,17 +133,29 @@ def meme_card(note, budget=160):
 
 
 
+_POISONED_NOTE_RE = re.compile(
+    r"(模型未返回|未返回有效|模型暂不可用|暂不可用|无法读取图片|图片下载失败|空响应|"
+    r"发图的人想表达什么|发图人的情绪，一两个词|图上的字，没有就空串|只有照片|"
+    r"表情包留空数组|表情包/动画表情/照片|^[（(【\[]?\s*(?:error|failed|timeout|unavailable)\b)",
+    re.I,
+)
+
+
+def _is_poisoned_text(value):
+    return bool(_POISONED_NOTE_RE.search(str(value or "").strip()))
+
+
 def _usable_note(note):
     if not isinstance(note, dict):
         return False
     def text(field):
         value = note.get(field)
-        return isinstance(value, str) and bool(value.strip())
+        return isinstance(value, str) and bool(value.strip()) and not _is_poisoned_text(value)
     objects = note.get("objects")
     if isinstance(objects, str):
         objects = [objects]
     has_objects = isinstance(objects, list) and any(
-        isinstance(value, str) and value.strip() for value in objects)
+        isinstance(value, str) and value.strip() and not _is_poisoned_text(value) for value in objects)
     return text("mood") or text("intent") or text("meme_guess") or (has_objects and text("scene"))
 
 
@@ -202,7 +214,7 @@ _DESCRIPTIVE_WORDS = re.compile(
 
 def meaning_like(text):
     value = str(text or "").strip()
-    if not value or len(value) > 18:
+    if not value or len(value) > 18 or _is_poisoned_text(value):
         return False
     # 「吃瓜」是含义（看戏），不是「在吃西瓜」；先放行再按描述词判。
     if "吃瓜" in value:
@@ -247,6 +259,27 @@ def card_line(note, budget=34):
     objs = "、".join(str(x).strip() for x in (note.get("objects") or [])[:2]
                      if str(x).strip())
     return (head + ("｜" + objs if objs else ""))[:budget]
+
+
+def short_caption(note, max_chars=48):
+    """Short subject caption suitable for group message cache rows."""
+    if not isinstance(note, dict) or not note:
+        return ""
+    if _is_symbol_image(note):
+        m = short_meaning(note, budget=24)
+        return ("表情：" + m)[:max_chars] if m else ""
+    objs = [str(x).strip() for x in (note.get("objects") or []) if str(x).strip() and not _is_poisoned_text(x)]
+    intent = str(note.get("intent") or "").strip()
+    if _is_poisoned_text(intent):
+        intent = ""
+    if intent and objs:
+        return ("照片：" + intent[:22] + " / " + "、".join(objs[:3]))[:max_chars]
+    if objs:
+        return ("照片：" + "、".join(objs[:3]))[:max_chars]
+    if intent:
+        return ("照片：" + intent)[:max_chars]
+    m = short_meaning(note, budget=24)
+    return ("图片：" + m)[:max_chars] if m else ""
 
 
 def _reset_cache():
@@ -379,14 +412,17 @@ def _clean(note):
     # （生产 21:29 那条笔记就有三片）。带着它进上下文，她念出来的就是半句 JSON。
     def _ok(x):
         s = str(x).strip()
-        return bool(s) and not any(c in s for c in '{}":：')
+        return bool(s) and not any(c in s for c in '{}":：') and not _is_poisoned_text(s)
     out["objects"] = [x.strip()[:20] for x in (obj or []) if _ok(x)][:8]
     for f in ("text_in_image", "scene", "people_action", "mood", "meme_guess"):
-        out[f] = str((note or {}).get(f) or "").strip()[:220 if f == "text_in_image" else 60]
+        val = str((note or {}).get(f) or "").strip()[:220 if f == "text_in_image" else 60]
+        out[f] = "" if _is_poisoned_text(val) else val
     # 含义优先的两个字段：`_clean` 以前不认识它们，新提示词辛苦问出来的
     # intent/kind 会在落盘那一刻被丢掉（笔记里就只剩画面清单了）。
-    out["intent"] = str((note or {}).get("intent") or "").strip()[:60]
-    out["kind"] = str((note or {}).get("kind") or "").strip()[:20]
+    intent_val = str((note or {}).get("intent") or "").strip()[:60]
+    kind_val = str((note or {}).get("kind") or "").strip()[:20]
+    out["intent"] = "" if _is_poisoned_text(intent_val) else intent_val
+    out["kind"] = "" if _is_poisoned_text(kind_val) else kind_val
     out["sensitive"] = bool((note or {}).get("sensitive"))
     return out
 

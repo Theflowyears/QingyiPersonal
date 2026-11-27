@@ -255,12 +255,22 @@ button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   <!-- Models Panel -->
   <div class="panel" id="panel-models">
+    <div class="card" id="model-roles-summary">
+      <h2>当前分工</h2>
+      <div class="model-info" id="model-roles-line" style="font-size:13px;line-height:1.9">
+        读取中…
+      </div>
+      <div class="model-info" style="font-size:12px;color:var(--text-dim);margin-top:6px">
+        文本决定回话速度；视觉只在有图时调用，慢一点不影响文字聊天。
+      </div>
+    </div>
     <div class="grid-3" id="model-cards-container"></div>
     <div class="card">
       <h2>➕ 添加 / 修改模型</h2>
       <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
         <button class="btn primary" onclick="fillModel('text','qwen3.8-flash')">⚡ Qwen3.8-Flash (文本·默认)</button>
-        <button class="btn primary" onclick="fillModel('vision','qwen3.8-flash')">👁️ Qwen3.8-Flash (视觉·默认)</button>
+        <button class="btn primary" onclick="fillModel('vision','ZHIPU/GLM-5.3-Flash');document.getElementById('model-url').value='https://cn-beijing.maas.qianwenaiapi.com/compatible-mode'">👁️ GLM-5.3-Flash (视觉·默认)</button>
+        <button class="btn" onclick="fillModel('vision','qwen3.8-flash')">👁️ Qwen3.8-Flash (视觉·速读)</button>
         <button class="btn" onclick="fillModel('summary','qwen3.8-flash')">📋 Qwen3.8-Flash (摘要)</button>
         <button class="btn" onclick="fillModel('vision','qwen-vl-max')">Qwen-VL-Max (旧视觉)</button>
         <button class="btn" onclick="fillModel('text','deepseek-chat');document.getElementById('model-url').value='https://api.deepseek.com'">🔷 DeepSeek</button>
@@ -1231,18 +1241,43 @@ async function loadModelCards() {
   const res = await api('models-config');
   if (!res || !res.models) { container.innerHTML = '<div class="card"><p style="color:var(--text-dim)">无法读取模型配置</p></div>'; return; }
   container.innerHTML = '';
-  const roleNames = { text: '文本模型', vision: '视觉模型', summary: '摘要模型' };
-  for (const m of res.models) {
+  const roleNames = { text: '文本模型', vision: '视觉模型', summary: '摘要模型',
+    video: '视频理解', deep: '深度模型', sonnet: '深度模型',
+    flare: '图像生成', image: '图像生成', tts: '语音合成' };
+  const ORDER = ['text','vision','summary','video','deep','sonnet','flare','image','tts'];
+  const models = res.models.slice().sort((a, b) =>
+    ((ORDER.indexOf(a.role) + 99) % 99) - ((ORDER.indexOf(b.role) + 99) % 99));
+  const host = (u) => { try { return new URL(u).host } catch (e) { return u || '—' } };
+  for (const m of models) {
     const card = document.createElement('div');
     card.className = 'model-card';
     const effortLabel = m.reasoning_effort ? m.reasoning_effort : 'Default';
-    card.innerHTML = '<div class="tag">' + (roleNames[m.role] || m.role) + '</div>'
+    // 视觉那栏额外标一句：它只在带图时调用，慢不影响聊天
+    const note = m.role === 'vision'
+      ? '<div class="model-info" style="color:var(--accent)">只在带图时调用 · 约 3–7 秒</div>' : '';
+    card.innerHTML = '<div class="tag">' + (m.label || roleNames[m.role] || m.role) + '</div>'
       + '<h3>' + (m.name || m.model) + '</h3>'
       + '<div class="model-info">模型: <span>' + m.model + '</span></div>'
-      + '<div class="model-info">端点: <span>' + m.base_url + '</span></div>'
-      + '<div class="model-info">思考强度: <span>' + effortLabel + '</span></div>'
-      + '<div class="model-info">状态: <span style="color:' + (m.configured ? '#4ade80' : '#f87171') + '">' + (m.configured ? '已配置' : '未配置') + '</span></div>';
+      + '<div class="model-info">通道: <span title="' + (m.base_url || '') + '">' + host(m.base_url) + '</span></div>'
+      + '<div class="model-info">输出上限: <span>' + (m.max_tokens || '—') + ' tokens</span></div>'
+      + '<div class="model-info">超时: <span>' + (m.timeout || '—') + ' 秒 · 思考 ' + effortLabel + '</span></div>'
+      + '<div class="model-info">状态: <span style="color:' + (m.configured ? '#4ade80' : '#f87171') + '">' + (m.configured ? '已配置' : '未配置') + '</span></div>'
+      + note;
     container.appendChild(card);
+  }
+  // 当前分工：一眼看出谁在回话、谁在看图
+  const line = document.getElementById('model-roles-line');
+  if (line) {
+    const pick = (r) => models.find(x => x.role === r);
+    const bits = [];
+    for (const [r, tag] of [['text','回话'], ['vision','读图'], ['summary','记忆摘要']]) {
+      const m = pick(r);
+      if (!m) continue;
+      const ok = m.configured ? '' : '（未配置）';
+      bits.push('<b>' + tag + '</b>：' + (m.name || m.model) + ok
+        + ' <span style="color:var(--text-dim)">· ' + host(m.base_url) + '</span>');
+    }
+    line.innerHTML = bits.join('<br>');
   }
 }
 loadModelCards();

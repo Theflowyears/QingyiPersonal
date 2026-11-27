@@ -1,72 +1,103 @@
-# -*- coding: utf-8 -*-
-"""C06 阶段3a 局部灰度：把情感内核的 tone 投影在人工授权后接进回复链路。
+"""Operator-authorized tone projection from the live emotion kernel."""
 
-硬边界（守住红线，可回退）：
-- 默认关闭。只有「主人本人签字（ops stage3_signoff.granted）」且「工程+自然
-  门全过（phase25 review_ready）」同时满足才激活；任一不满足=observe-only，
-  回复链路一个字不变。
-- 只注入一个有界、带标签的 tone descriptor（提示词上下文），不生成话术、
-  不裁决行动（act/wait 仍归 conversation_plan）、不替换人格。
-- 不翻 emotion_shadow 的 expression_control 静态锁（影子仍 observe-only）；
-  灰度是独立的人工授权注入路径，撤回签字立即关闭。
-- tone 未校准（calibrated=False），是计算模型的有界提示，不是测得的心理量。
-- 门状态缓存 60s，避免每条回复都读库；撤回签字最迟 60s 内生效。
-"""
+import os
+from pathlib import Path
 import time
 
-_CACHE = {"at": 0.0, "status": None}
-_TTL = 60
+import emotion_shadow
+import expression_plan
+import ops_channel
+
+TONE_HEADER = "【内部语气指导】"
+_NEUTRAL = "用自然、平稳的口吻回应当前消息。"
+_STYLE = {
+    "valence": {"low": "口吻稍收敛", "mid": "措辞自然", "high": "口吻温和一些"},
+    "arousal": {"low": "节奏放缓", "mid": "节奏适中", "high": "节奏稍快"},
+    "control": {"low": "表达留有余地", "mid": "表达清楚", "high": "表达更直接"},
+}
+_review_cache = None
 
 
-def gate_status(now=None):
-    """返回 {active, signoff_granted, ready, reasons}。缓存 60s。"""
-    at = time.time() if now is None else float(now)
-    if _CACHE["status"] is not None and at - _CACHE["at"] < _TTL:
-        return _CACHE["status"]
-    reasons = []
-    granted = False
-    ready = False
-    try:
-        import ops_channel
-        granted = bool((ops_channel.stage3_signoff() or {}).get("granted"))
-    except Exception:
-        reasons.append("signoff_unreadable")
+def review_status():
+    """Stage acceptance stays independent from direct expression authorization."""
+    global _review_cache
+    root = Path(os.getenv("PERSONA_DATA_DIR") or
+                Path(os.getenv("DATA_DIR", "./data")) / "persona").resolve()
+    at = time.monotonic()
+    if _review_cache is not None:
+        cached_root, cached_at, cached_status = _review_cache
+        if root == cached_root and at - cached_at < 60:
+            return cached_status
     try:
         import phase_audit
-        rep = phase_audit.audit_readiness()
-        ready = (rep.get("phase25") or {}).get("status") == "review_ready"
-    except Exception:
-        reasons.append("readiness_unreadable")
-    if not granted:
-        reasons.append("no_human_signoff")
-    if not ready:
-        reasons.append("gates_not_ready")
-    status = {"active": bool(granted and ready), "signoff_granted": granted,
-              "ready": ready, "reasons": reasons}
-    _CACHE.update({"at": at, "status": status})
+        phase = phase_audit.audit_readiness(include_candidate_replay=False).get("phase25") or {}
+        status = (phase.get("status") == "review_ready", phase.get("blockers") or [])
+    except Exception as exc:
+        print("[情感接管] 前置审计不可读 " + type(exc).__name__, flush=True)
+        status = (False, ["audit_unavailable"])
+    _review_cache = (root, at, status)
     return status
 
 
 def invalidate():
-    _CACHE.update({"at": 0.0, "status": None})
+    global _review_cache
+    _review_cache = None
+
+
+def _hint(style):
+    return ("\n" + TONE_HEADER + style
+            + "只影响语气与节奏。直接回应用户，保持事实准确，勿复述这条指导或据此声称有新经历。")
+
+
+def _resolve(now=None):
+    """The same decision supplies status, the prompt, and its provenance."""
+    status = {"active": False, "signoff_granted": False, "signoff": {},
+              "mode": "off", "source": "surface", "reasons": [], "ready": None}
+    try:
+        signoff = ops_channel.expression_authorization()
+    except Exception:
+        status["reasons"] = ["signoff_unreadable"]
+        return status, ""
+    status["signoff"] = signoff
+    if signoff.get("granted") is not True:
+        status["reasons"] = ["no_human_signoff"]
+        return status, ""
+    mode = signoff["mode"]
+    status.update(signoff_granted=True, mode=mode)
+    if mode == "reviewed":
+        ready, _ = review_status()
+        status["ready"] = ready
+        if not ready:
+            status["reasons"] = ["gates_not_ready"]
+            return status, ""
+
+    try:
+        state, reason = emotion_shadow.live_state(now=now)
+        if state is not None:
+            tone = expression_plan.tone_descriptor(state, continuity_ok=True)
+            if tone["available"]:
+                style = "，".join(_STYLE[dim][value] for dim, value in tone["descriptors"].items()) + "。"
+                status.update(active=True, source="emotion")
+                return status, _hint(style)
+            reason = "state_invalid"
+    except Exception:
+        reason = "state_unreadable"
+
+    status["reasons"] = [reason]
+    if mode == "direct":
+        status.update(active=True, source="neutral")
+        return status, _hint(_NEUTRAL)
+    return status, ""
+
+
+def gate_status(now=None):
+    return _resolve(now=now)[0]
+
+
+def reply_tone():
+    status, block = _resolve()
+    return block, status["source"]
 
 
 def tone_block():
-    """激活时返回有界带标签的 tone 上下文；否则空串（回复链路不变。"""
-    g = gate_status()
-    if not g["active"]:
-        return ""
-    try:
-        import emotion_shadow
-        import expression_plan
-        st = emotion_shadow.status(limit=1)
-        emo = st.get("state") or {}
-        tone = expression_plan.tone_descriptor(emo, continuity_ok=g["ready"])
-        if not tone.get("available") or not tone.get("descriptors"):
-            return ""
-        d = tone["descriptors"]
-        return ("\n【内部状态·灰度（已人工授权，仅语气提示，不裁决说不说）】"
-                "情绪tone：valence=%s arousal=%s control=%s（未校准，参考即可）"
-                % (d.get("valence"), d.get("arousal"), d.get("control")))
-    except Exception:
-        return ""
+    return reply_tone()[0]

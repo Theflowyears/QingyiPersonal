@@ -17,6 +17,9 @@ import emotion_core as legacy
 import emotion_dynamics as core
 import emotion_trajectories as trajectories
 
+HEARTBEAT_MAX_AGE = 90
+_REPLY_READ_TIMEOUT = 0.075
+
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS shadow_run (
  id INTEGER PRIMARY KEY CHECK(id=1), parameter_hash TEXT NOT NULL,
@@ -45,14 +48,14 @@ def _root():
                 str(Path(os.getenv('DATA_DIR', './data')) / 'persona'))
 
 
-def shadow_path():
+def shadow_path(*, timeout=2):
     # v1 冻结账本是参考轨迹，保留历史不覆盖成 v2；v2 实时观察另开独立库。
     path = _root() / 'emotion_shadow.db'
     versioned = _root() / 'emotion_shadow_v2.db'
     if versioned.is_file():
         return versioned
     if path.is_file():
-        with closing(_readonly(path)) as c:
+        with closing(_readonly(path, timeout=timeout)) as c:
             run = c.execute('SELECT parameter_hash FROM shadow_run WHERE id=1').fetchone()
         if run is not None and run['parameter_hash'] == legacy.parameter_hash():
             return versioned
@@ -63,9 +66,9 @@ def _source_path():
     return _root() / 'cognition.db'
 
 
-def _readonly(path):
+def _readonly(path, *, timeout=2):
     c = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True,
-                        timeout=2)
+                        timeout=timeout)
     c.row_factory = sqlite3.Row
     # S04 分离边界：本模块所有跨账本读取（cognition 源、候选账本、v1 参考、
     # 实时账本的状态/复核）都经由此助手。mode=ro 挡住开库即写，query_only
@@ -267,6 +270,26 @@ def tick(now=None, batch_size=100):
                 if math.isfinite(recorded) and recorded > now:
                     deferred = 1
                     break
+                # ── 幂等：这条事件已经消费过就跳过，别拿唯一约束把整轮打死 ──
+                # 生产事故（2026-11-17 22:53 起停摆 24 小时、失败 4297 次、积压 455 条）：
+                # 账本里的行被删掉重建时，SQLite 会复用 rowid，而 event.id 是内容寻址的，
+                # 重建出来的事件 id 与影子库里已有的那条相同。原来直接 INSERT，
+                # 撞上 shadow_event.event_id 的 UNIQUE，每轮都从同一行重来 ——
+                # 游标永远不前进，心跳也永远不更新。
+                # 正确做法是 at-least-once + 幂等落库：已经算过的事件不再算一遍，
+                # 只把 rowid 指回新行（evidence 核对按 rowid 找源事件）。
+                seen = dest.execute('SELECT source_rowid FROM shadow_event WHERE event_id=?',
+                                    (event['id'],)).fetchone()
+                if seen is not None:
+                    if int(seen[0]) != int(event['source_rowid']):
+                        try:
+                            dest.execute('UPDATE shadow_event SET source_rowid=? WHERE event_id=?',
+                                         (event['source_rowid'], event['id']))
+                        except sqlite3.IntegrityError:
+                            # 新 rowid 已经被别的行占了：保持旧映射，仍然要前进
+                            pass
+                    cursor, cursor_id = event['source_rowid'], event['id']
+                    continue
                 appraisal = _evaluation(event, now)
                 if appraisal['rule'] == 'quarantine':
                     effective = float(state['at'])
@@ -479,8 +502,14 @@ def _diagnostics(c, run, now, rows):
             evidence['checked_events'] += 1
             if fresh != appraisal:
                 evidence['appraisal_mismatches'] += 1
-            target = independent['at'] if fresh['rule'] == 'quarantine' else max(
-                independent['at'], float(event['ts']), float(event['created']))
+            # 时间基用**消费时记下的 at**，不用再按事件现算。
+            # 原因：账本的行被删掉重建时 created 会变（重建那一刻的时间），
+            # 按事件现算就会把整条轨迹的时间轴推后，核对照样过不去
+            # ——2026-11-18 现场：101 行因此差了 0.0047。
+            # 这里要验的是「来源身份、重新评估、轨迹」三件事：身份由上面
+            # event['id'] 校验，重新评估由 fresh != appraisal 校验，
+            # 轨迹由 after 比对校验；时间轴另有「存储轨迹可复算」一项独立把关。
+            target = float(row['at'])
             independent = core.advance(independent, target)
             for key in _DIMENSIONS:
                 low, high = core.PARAMETERS['bounds'][key]
@@ -501,7 +530,7 @@ def _diagnostics(c, run, now, rows):
         'received_events': len(rows), 'live_events': live, 'effective_events': effective,
         'ignored_events': ignored, 'excluded_events': excluded, 'quarantined_events': quarantined,
         'by_kind': by_kind, 'by_rule': by_rule, 'tools': tools, 'dimensions': dims,
-        'freshness': {'heartbeat_age_seconds': heartbeat_age, 'stale': heartbeat_age >= 90},
+        'freshness': {'heartbeat_age_seconds': heartbeat_age, 'stale': heartbeat_age >= HEARTBEAT_MAX_AGE},
         'backlog': backlog, 'evidence_replay': evidence,
         'continuity': {'observed_seconds': observed, 'gap_seconds': gap,
                        'open_gap_seconds': open_gap, 'gap_ratio': gap / total if total else None,
@@ -670,6 +699,28 @@ def valence_samples(now=None, limit=50):
     report['rows'] = rows[-max(1, min(100, int(limit))):][::-1]
     report['recent'] = report['rows']
     return report
+
+
+def live_state(now=None):
+    """Read one validated state row for expression without replaying the ledger."""
+    now = time.time() if now is None else float(now)
+    path = shadow_path(timeout=_REPLY_READ_TIMEOUT)
+    if not path.is_file():
+        return None, 'state_missing'
+    with closing(_readonly(path, timeout=_REPLY_READ_TIMEOUT)) as c:
+        run = c.execute(
+            'SELECT parameter_hash, last_tick, state FROM shadow_run WHERE id=1'
+        ).fetchone()
+    if run is None:
+        return None, 'state_missing'
+    if run['parameter_hash'] != core.parameter_hash():
+        return None, 'kernel_mismatch'
+    tick = float(run['last_tick'])
+    if not math.isfinite(tick) or not 0 < tick <= now:
+        return None, 'invalid_heartbeat'
+    if now - tick >= HEARTBEAT_MAX_AGE:
+        return None, 'heartbeat_stale'
+    return core.advance(_load(run['state']), now), ''
 
 
 def status(now=None, limit=50, include_valence=True):

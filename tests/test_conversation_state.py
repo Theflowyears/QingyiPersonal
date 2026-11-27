@@ -29,6 +29,14 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(cs.normalize_session("group:7"), "group:7")
         self.assertEqual(cs.normalize_session("private-user-9"), "private:9")
 
+    def test_reply_target_uses_the_selected_speaker_and_sequence(self):
+        rows = [row(1, "a", "好啊"), row(2, "b", "好啊"), row(3, "a", "好啊")]
+        state = cs.for_group_reply("7", rows, "好啊", speaker_id="a", speaker_nick="A", seq=1)
+        self.assertEqual(state["turn"]["event_id"], "evt1")
+        self.assertEqual(state["turn"]["speaker_id"], "a")
+        state = cs.for_group_reply("7", rows[:2], "好啊", speaker_id="a", speaker_nick="A")
+        self.assertEqual(state["turn"]["event_id"], "evt1")
+
     def test_projection_keeps_speaker_addressee_and_source_separate(self):
         turn = row(2, "9", "你刚才说热", reply=1, target="BOT")
         old = row(1, "BOT", "今天热得离谱", bot=True, target="9")
@@ -203,7 +211,8 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
         blob="\n".join(str(m.get("content")) for m in seen[0])
         self.assertIn("嫌热是清漪先前的表达",blob)
         self.assertIn("主动召回测试材料",blob)
-        self.assertIn("event=evt1",blob)
+        self.assertIn("今天热得离谱",blob)
+        self.assertNotIn("[event=evt1",blob)
 
 
 class SemanticBridgeTests(unittest.IsolatedAsyncioTestCase):

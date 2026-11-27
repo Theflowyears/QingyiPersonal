@@ -130,8 +130,8 @@ class ObservationIntegrityTests(unittest.TestCase):
     def test_read_snapshot_does_not_load_history_before_the_observation_start(self):
         statements = []
         readonly = sh._readonly
-        def traced(path):
-            connection = readonly(path)
+        def traced(path, **options):
+            connection = readonly(path, **options)
             connection.set_trace_callback(statements.append)
             return connection
         self.add('msg')

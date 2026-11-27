@@ -41,6 +41,19 @@ class ShadowTests(unittest.TestCase):
         self.assertFalse(info['running'])
         self.assertFalse(Path(self.s.shadow_path()).exists())
 
+    def test_expression_reader_uses_fresh_validated_state_without_replaying_history(self):
+        self.assertEqual(self.s.live_state(now=1000), (None, 'state_missing'))
+        self.s.tick(now=1000)
+        with patch.object(self.s, 'status', side_effect=AssertionError('full replay')):
+            state, reason = self.s.live_state(now=1001)
+            self.assertEqual(state['at'], 1001)
+            self.assertEqual(reason, '')
+            self.assertEqual(self.s.live_state(now=1090), (None, 'heartbeat_stale'))
+            self.assertEqual(self.s.live_state(now=999), (None, 'invalid_heartbeat'))
+        with closing(sqlite3.connect(self.s.shadow_path())) as c, c:
+            c.execute("UPDATE shadow_run SET parameter_hash='other'")
+        self.assertEqual(self.s.live_state(now=1002), (None, 'kernel_mismatch'))
+
     def test_first_tick_skips_historical_rows_and_starts_observation_clock(self):
         self.add_event('old', ts=50)
         result = self.s.tick(now=1000)

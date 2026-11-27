@@ -83,6 +83,22 @@ class RecordTests(unittest.TestCase):
                                           selected, [])
         self.assertFalse(manifest["selected"][0]["present"])
 
+    def test_last_reads_across_previous_days_without_creating_dir(self):
+        self.assertEqual([], memory_manifest.last(5))
+        m_dir = os.path.join(self.tmp, "memory", "manifests")
+        self.assertFalse(os.path.exists(m_dir))
+        os.makedirs(m_dir, exist_ok=True)
+        with open(os.path.join(m_dir, "2026-11-24.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": 1, "selected": [{"id": "old1"}]}) + "\n")
+            f.write("{broken json\n")
+        with open(os.path.join(m_dir, "2026-11-25.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": 2, "selected": [{"id": "old2"}]}) + "\n")
+            f.write(json.dumps({"ts": 3, "selected": [{"id": "old3"}]}) + "\n")
+        got = memory_manifest.last(3)
+        self.assertEqual([1, 2, 3], [x["ts"] for x in got])
+        self.assertEqual([2, 3], [x["ts"] for x in memory_manifest.last(2)])
+        self.assertEqual([], memory_manifest.last(0))
+
 
 class MemoryDepthComposeTests(unittest.TestCase):
     def setUp(self):
@@ -110,6 +126,22 @@ class MemoryDepthComposeTests(unittest.TestCase):
         self.assertEqual(2, len(manifest.get("selected") or []))
         self.assertEqual(["duplicate_text"],
                          [row["reason"] for row in manifest.get("dropped") or []])
+
+    def test_live_scopes_keep_only_their_bound_conversation(self):
+        archive = {"facts": ["主人私聊里提到的未公开地址"], "experiences": ["另一个人的私事"]}
+        rows = [{"session": "group:7", "user": "群里的天气"},
+                {"session": "private:28", "user": "只有这个私聊能看到的话"}]
+        with patch.object(memory_depth, "_persona", return_value=archive), \
+             patch("persona_growth.read_new_journal", return_value=rows):
+            group = memory_depth.build("最近怎么样", depth="middle", session_key="group-7")
+            dm = memory_depth.build("你还记得吗", depth="deep", session_key="private-user-28")
+            identity = memory_depth._deep_block_raw(include_legacy_facts=False)
+        self.assertIn("群里的天气", group)
+        self.assertNotIn("只有这个私聊", group)
+        self.assertIn("只有这个私聊", dm)
+        for text in (group, dm, identity):
+            self.assertNotIn("未公开地址", text)
+            self.assertNotIn("另一个人的私事", text)
 
     def test_build_drops_whole_block_over_budget(self):
         manifest = {}

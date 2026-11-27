@@ -15,6 +15,18 @@ _TYPES={"00":"concept","01":"race","02":"event","03":"organization","04":"operat
 _AMBIGUOUS={"主人","博士","罗德岛","感染"}
 
 
+def _ambiguous_names():
+    names=set(_AMBIGUOUS)
+    for item in os.getenv("WORLDBOOK_AMBIGUOUS_NAMES","").split(","):
+        cleaned=item.strip()
+        if cleaned:
+            names.add(cleaned)
+    master=os.getenv("MASTER_DISPLAY_NAME","").strip()
+    if master:
+        names.add(master)
+    return names
+
+
 def _hash(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 
@@ -119,7 +131,7 @@ class WorldbookStore:
                 continue
             names=[row["canonical_name"]]+row.get("aliases",[])
             exact=any(name and name in query for name in names)
-            if row["canonical_name"] in _AMBIGUOUS and not domain:
+            if row["canonical_name"] in _ambiguous_names() and not domain:
                 continue
             overlap=len(tokens & text_tokens.tokens(row["canonical_name"]+" "+" ".join(row.get("aliases",[]))+" "+row["content"]))
             if not exact and overlap<2:

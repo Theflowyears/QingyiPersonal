@@ -123,12 +123,12 @@ def _evaluate_worker():
             check("零预算不注入","",mr.recall(dict(ctx,retrieval_budget=0))["text"])
             check("候选上限如实报告",True,"candidate_budget" in out["provenance"])
             import worldbook_store as wb
-            data={"version":1,"type":"lorebook","data":{"entries":[{"id":"lily","name":"铃兰","keywords":["铃兰"],"content":"铃兰是明日方舟干员。"}]}}
+            data={"version":1,"type":"lorebook","data":{"entries":[{"id":"lily","name":"主人","keywords":["主人"],"content":"主人是明日方舟干员。"}]}}
             release=wb.build_release([("04_干员.json",data)],"evaluation")
             store=wb.WorldbookStore();store.save_release(release);store.activate_revision(release["revision"])
-            check("现实称呼不误认干员",[],store.search("铃兰今天开心吗"))
-            check("明确作品语境可检索",1,len(store.search("明日方舟 铃兰")))
-            check("知识不冒充亲历",True,"社区设定参考" in wb.render_context(store.search("明日方舟 铃兰")))
+            check("现实称呼不误认干员",[],store.search("主人今天开心吗"))
+            check("明确作品语境可检索",1,len(store.search("明日方舟 主人")))
+            check("知识不冒充亲历",True,"社区设定参考" in wb.render_context(store.search("明日方舟 主人")))
         finally:
             for key,value in zip(("DATA_DIR","PERSONA_DATA_DIR"),old):
                 if value is None:os.environ.pop(key,None)
@@ -176,6 +176,33 @@ def evaluate():
     report['binding']=binding_digest()
     safe_store.atomic_write_json(str(_report_path()), report)
     return report
+
+
+def confirm_release(*, by="owner", note=""):
+    """在当前代码指纹下核验最近能力回放全绿后，写入发布身份确认账本。"""
+    signer = str(by or "").strip()
+    if not signer:
+        raise ValueError("confirm_release requires a non-empty signer")
+    digest = binding_digest()
+    report = _evaluation()
+    if not (
+        report
+        and report.get("failed") == 0
+        and int(report.get("total") or 0) > 0
+        and report.get("binding") == digest
+    ):
+        raise ValueError("evaluation_not_current_or_failed")
+    payload = {
+        "binding": digest,
+        "verified": True,
+        "by": signer,
+        "note": str(note)[:300],
+        "at": time.time(),
+    }
+    dest = _root() / "ops" / "capability_release.json"
+    if not safe_store.atomic_write_json(str(dest), payload):
+        raise OSError("capability_release could not be saved")
+    return payload
 
 
 if __name__ == '__main__':

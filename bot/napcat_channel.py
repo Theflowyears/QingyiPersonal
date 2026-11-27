@@ -4,24 +4,39 @@ NapCat 主动接口辅助：通过已登录的 OneBot WebSocket 取 QQ 图片、
 QQ CDN 链接（multimedia.nt.qq.com.cn / gchat.qpic.cn 等）外部服务器抓不到，必须让
 已登录的 NapCat 用 get_image 去取，返回 base64 再交给视觉模型。
 """
-import json
-import uuid
 import asyncio
+import json
+import time
+import uuid
 from typing import Optional
 
 
 class OneBotChannel:
-    """持有活跃 ws + send_lock，提供请求-响应式调用（靠 echo 匹配回包）。"""
+    """持有活跃 ws + send_lock，提供请求-响应式调用（靠 echo 匹配回包）与协议探活指标。"""
 
     def __init__(self):
         self.ws = None
         self.lock = None          # 复用 bridge 的 send_lock
         self._pending = {}        # echo -> Future
         self._loop = None
+        self.connected_since = 0.0
+        self.last_rx_ts = 0.0
+        self.last_tx_ts = 0.0
+        self.reconnect_count = 0
+        self.backend_name = "OneBot v11"
+        self.endpoint = ""
 
-    def bind(self, ws, send_lock=None):
+    def bind(self, ws, send_lock=None, backend_name=None, endpoint=None):
+        now = time.time()
         self.ws = ws
         self.lock = send_lock
+        self.connected_since = now
+        self.last_rx_ts = now
+        self.last_tx_ts = now
+        if backend_name:
+            self.backend_name = str(backend_name)
+        if endpoint:
+            self.endpoint = str(endpoint)
         try:
             self._loop = asyncio.get_event_loop()
         except RuntimeError:
@@ -36,9 +51,32 @@ class OneBotChannel:
                     fut.set_result(None)
             self._pending.clear()
 
+    def mark_rx(self):
+        self.last_rx_ts = time.time()
+
     @property
     def connected(self) -> bool:
         return self.ws is not None
+
+    def metrics(self) -> dict:
+        now = time.time()
+        return {
+            "connected": self.connected,
+            "backend_name": self.backend_name,
+            "endpoint": self.endpoint,
+            "connected_since": self.connected_since,
+            "uptime_seconds": round(max(0.0, now - self.connected_since), 1) if (self.connected and self.connected_since) else 0.0,
+            "last_rx_age_sec": round(max(0.0, now - self.last_rx_ts), 1) if self.last_rx_ts else None,
+            "last_tx_age_sec": round(max(0.0, now - self.last_tx_ts), 1) if self.last_tx_ts else None,
+            "reconnect_count": int(self.reconnect_count or 0),
+        }
+
+    async def check_liveness(self, timeout=8.0) -> bool:
+        """Send standard OneBot v11 get_login_info to detect half-open/stalled sockets."""
+        if self.ws is None:
+            return False
+        resp = await self.call("get_login_info", {}, timeout=timeout)
+        return isinstance(resp, dict) and resp.get("status") == "ok"
 
     async def call(self, action, params=None, timeout=15.0):
         """发送一个 action 并等待同 echo 的回包 dict；失败返回 None。"""
@@ -49,6 +87,7 @@ class OneBotChannel:
         fut = (self._loop or asyncio.get_event_loop()).create_future()
         self._pending[echo] = fut
         try:
+            self.last_tx_ts = time.time()
             if self.lock:
                 async with self.lock:
                     await self.ws.send(json.dumps(payload, ensure_ascii=False))
@@ -65,6 +104,7 @@ class OneBotChannel:
 
     def feed(self, msg) -> bool:
         """由接收循环调用：若该帧是某命令的回包，唤醒等待者并返回 True（不当普通事件处理）。"""
+        self.last_rx_ts = time.time()
         echo = msg.get("echo") if isinstance(msg, dict) else None
         if echo and echo in self._pending:
             fut = self._pending.pop(echo)

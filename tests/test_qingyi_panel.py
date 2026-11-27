@@ -53,7 +53,7 @@ class QingyiApiTests(unittest.TestCase):
     def test_overview_requires_admin(self):
         self.assertEqual(401, self.client.get('/admin/api/bot/qingyi/overview').status_code)
 
-    def test_stage3_signoff_never_enables_expression_and_gates_grant(self):
+    def test_reviewed_signoff_requires_readiness_and_can_always_be_revoked(self):
         self.login()
         h = {'X-CSRF-Token': 'test-token'}
         got = self.client.get('/admin/api/bot/qingyi/stage3-signoff').get_json()
@@ -69,6 +69,24 @@ class QingyiApiTests(unittest.TestCase):
         self.assertEqual(200, r2.status_code)
         self.assertFalse(r2.get_json()['expression_control'])
         self.assertFalse(r2.get_json()['signoff']['granted'])
+
+    def test_direct_signoff_is_separate_from_stage_acceptance(self):
+        h = {'X-CSRF-Token': 'test-token'}
+        path = '/admin/api/bot/qingyi/stage3-signoff'
+        request = {'granted': True, 'mode': 'direct'}
+        self.assertEqual(401, self.client.post(path, json=request, headers=h).status_code)
+        self.login()
+        self.assertEqual(400, self.client.post(path, json={'granted': 'false'}, headers=h).status_code)
+        with patch('phase_audit.audit_readiness') as audit, \
+             patch('emotion_shadow.live_state', return_value=(None, 'state_missing')):
+            granted = self.client.post(path, json=request, headers=h).get_json()
+            self.assertTrue(granted['active'])
+            self.assertFalse(granted['expression_control'])
+            self.assertEqual('neutral', granted['source'])
+            self.assertEqual('direct', self.client.get(path).get_json()['mode'])
+            revoked = self.client.post(path, json={**request, 'granted': False}, headers=h).get_json()
+            self.assertFalse(revoked['active'])
+            audit.assert_not_called()
 
     def test_stage3_signoff_requires_csrf(self):
         self.login()

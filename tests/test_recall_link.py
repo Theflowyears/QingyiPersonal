@@ -48,17 +48,25 @@ class IdentityLayerTests(unittest.TestCase):
                 os.environ[k] = v
         shutil.rmtree(self.dir)
 
-    def test_identity_block_carries_the_archive(self):
+    def test_shared_identity_keeps_traits_and_excludes_unscoped_facts(self):
         self.ps.add("facts", "主人家在重庆")
         self.ps.add("likes", "被摸头")
         self.ps.add("experiences", "陪主人熬到两点")
         d = self.pg.load()
         d["self_view"] = "觉得自己记性差但很会等人"
         self.pg.save(d)
+        path = self.md._snap_path()
+        import self_model
+        with open(path, "w", encoding="utf-8") as fp:
+            json.dump({"day": time.strftime("%Y-%m-%d"),
+                       "cognition_token": self_model.cognition_cache_token(),
+                       "text": "主人家在重庆"}, fp)
         block = self.md.identity_block()
         self.assertIn("被摸头", block)
-        self.assertIn("重庆", block)
+        self.assertNotIn("重庆", block)
+        self.assertNotIn("熬到两点", block)
         self.assertIn("很会等人", block)
+        self.assertIn("主人家在重庆", self.pg.load()["facts"])
 
     def test_same_day_same_bytes_even_if_archive_changed(self):
         # 这是能不能进 system[0] 的唯一前提：当天字节稳定

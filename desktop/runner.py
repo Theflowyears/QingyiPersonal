@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -122,33 +124,29 @@ class Runner:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def read(self) -> list[dict]:
-        if not self.ledger_path.exists():
-            return []
-        rows = []
-        for ln in self.ledger_path.read_text(encoding="utf-8").splitlines():
-            try:
-                rows.append(json.loads(ln))
-            except ValueError:
-                continue
-        return rows
+        return list(_ledger_rows(self.ledger_path))
 
     def recover_stale(self) -> list[str]:
         """上次进程没了，账本里还开着的单一律补一条中断记录。"""
         rows = self.read()
-        closed = {r.get("id") for r in rows if r.get("event") in TERMINAL}
+        closed = {r["id"] for r in rows
+                  if r.get("event") in TERMINAL and isinstance(r.get("id"), str)}
         fixed = []
-        for r in rows:
-            if r.get("event") == "run_started" and r.get("id") not in closed:
-                self._append({"event": "run_interrupted", "id": r.get("id"), "at": _now(),
+        for row in rows:
+            run_id = row.get("id")
+            if row.get("event") == "run_started" and isinstance(run_id, str) and run_id and run_id not in closed:
+                self._append({"event": "run_interrupted", "id": run_id, "at": _now(),
                               "why": "进程在跑单中途没了，这单没有完成证据"})
-                fixed.append(str(r.get("id")))
+                closed.add(run_id)
+                fixed.append(run_id)
         if fixed:
             self.log("[账本] 补标中断：" + "、".join(fixed))
         return fixed
 
     # ---------- 跑 ----------
     def start(self, intents, conn, fp: str) -> Run:
-        self.run = Run(rid=time.strftime("%Y%m%d-%H%M%S"), started=_now(), fp=fp)
+        run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:12]}"
+        self.run = Run(rid=run_id, started=_now(), fp=fp)
         self._by_task = {}
         for i in intents:
             c = ChainProgress(i.task)
@@ -298,14 +296,20 @@ class Runner:
 TERMINAL_STATES = ("done", "fault", "stopped", "interrupted")
 
 
+def _ledger_rows(path):
+    try:
+        stream = Path(path).open(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    with stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
 def recent_ledger(path: str | Path, limit: int = 30) -> list[dict]:
-    p = Path(path)
-    if not p.exists():
-        return []
-    rows = []
-    for ln in p.read_text(encoding="utf-8").splitlines():
-        try:
-            rows.append(json.loads(ln))
-        except ValueError:
-            continue
-    return list(reversed(rows[-limit:]))
+    return list(reversed(deque(_ledger_rows(path), maxlen=max(0, int(limit)))))

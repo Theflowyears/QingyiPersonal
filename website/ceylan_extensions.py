@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+from admin_skin import asset_version
 
 from flask import abort, jsonify, render_template_string, request, session
 from project_config import SITE_DISPLAY_NAME, BOT_DISPLAY_NAME, BOT_NODE_LABEL
@@ -154,7 +155,8 @@ def install(app, base):
         return render_template_string(base['CONSOLE_BASE'].replace('__BODY__', body).replace('__SCRIPT__', ''),
             title='跨设备粘贴板', eyebrow='CLIPBOARD', subtitle='从手机粘贴，在电脑继续。', active=active,
             now_label=datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%m-%d %H:%M'), icons=base['CONSOLE_ICONS'],
-            site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME, bot_node_label=BOT_NODE_LABEL, **context)
+            site_name=SITE_DISPLAY_NAME, bot_name=BOT_DISPLAY_NAME, bot_node_label=BOT_NODE_LABEL,
+            asset_version=asset_version(), **context)
     base['render_console'] = render_console
     base['CONSOLE_ICONS']['clipboard'] = base['CONSOLE_ICONS']['export']
     shell = base['CONSOLE_BASE']

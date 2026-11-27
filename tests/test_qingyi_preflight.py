@@ -91,9 +91,52 @@ class PreflightTests(unittest.TestCase):
         checks = {row['id']: row for row in isolated['checks']}
         self.assertEqual('pass', checks['stage0_contracts']['status'])
         tasks = {row['id']: row for row in isolated['tasks']}
-        for task_id in ('A05', 'A06', 'A07', 'A08'):
+        for task_id in ('A05', 'A06', 'A07', 'A08', 'C06', 'U02', 'U04', 'U05', 'U06'):
             self.assertEqual('pass', tasks[task_id]['engineering'], task_id)
             self.assertEqual('implemented', tasks[task_id]['implementation'], task_id)
+        for ui_id in ('U02', 'U04', 'U05', 'U06'):
+            self.assertTrue(tasks[ui_id]['release_ready'], ui_id)
+
+    def test_projection_reads_ops_approvals_and_review_signoffs_readonly(self):
+        before = qingyi_preflight.run_preflight(self.root, profile='evidence', now=123.0)
+        before_tasks = {row['id']: row for row in before['tasks']}
+        self.assertEqual('manual_review', before_tasks['V02']['authorization'])
+        self.assertEqual('not_observed', before_tasks['V02']['organic'])
+        self.assertEqual('manual_review', before_tasks['S05']['authorization'])
+        self.assertFalse(before_tasks['V02']['release_ready'])
+
+        ops_dir = self.root.parent / 'ops'
+        ops_dir.mkdir(parents=True, exist_ok=True)
+        identity = qingyi_preflight.report_identity(self.root)
+        (ops_dir / 'state.json').write_text(json.dumps({
+            'approvals': {
+                'V02': {'decision': 'approve', 'by': 'owner'},
+                'S05': {'decision': 'approve', 'by': 'owner'},
+                'C03': {'decision': 'approve', 'by': 'owner'},
+            }
+        }), encoding='utf-8')
+        (ops_dir / 'review_signoffs.json').write_text(json.dumps({
+            'V02': {
+                'decision': 'pass',
+                'data_identity_digest': identity['data_identity_digest'],
+                'packet_sha256': 'a' * 64,
+                'by': 'owner',
+            },
+            'C03': {
+                'decision': 'pass',
+                'data_identity_digest': 'wrong_digest',
+                'packet_sha256': 'b' * 64,
+                'by': 'owner',
+            },
+        }), encoding='utf-8')
+        after = qingyi_preflight.run_preflight(self.root, profile='evidence', now=123.0)
+        after_tasks = {row['id']: row for row in after['tasks']}
+        self.assertEqual('pass', after_tasks['V02']['authorization'])
+        self.assertEqual('pass', after_tasks['V02']['organic'])
+        self.assertEqual('pass', after_tasks['S05']['authorization'])
+        self.assertEqual('not_observed', after_tasks['C03']['organic'])
+        self.assertFalse(after['authorization']['stage3'])
+        self.assertFalse(after['authorization']['expression_control'])
 
     def test_report_never_exports_chat_payload_or_qq(self):
         with closing(sqlite3.connect(str(self.root / 'cognition.db'))) as c:

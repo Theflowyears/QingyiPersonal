@@ -6,1121 +6,45 @@ import json
 import re
 import time
 import hmac
-import importlib
 import secrets
 from pathlib import Path
-from flask import render_template_string, jsonify, request, session, send_file, Response
+from flask import jsonify, request, session, send_file, Response
 
 
-DASHBOARD_TEMPLATE_PATH = Path(__file__).parent / "console.html"
+from admin_skin import ASSET_TYPES, STATIC_DIR, dashboard_page
 
 
 def install(app, namespace):
     """Install dashboard routes into the Flask app."""
     
+    from ceylan_dashboard_models import install as install_models
+    from ceylan_dashboard_style import install as install_style
+    from ceylan_dashboard_tools import install as install_tools
+    from ceylan_dashboard_stickers import install as install_stickers
+
+    install_models(app)
+    install_style(app)
+    install_tools(app)
+    install_stickers(app)
+
     @app.route("/admin/dashboard")
     def dashboard():
         if not session.get("ceylan_admin"):
             return app.redirect("/admin/login")
         
-        template = DASHBOARD_TEMPLATE_PATH.read_text(encoding="utf-8")
-        # 填静态资源版本号：文件改动后 URL 变化，浏览器不会用旧缓存
-        template = template.replace("{{ASSET_VER}}", _asset_version())
-        return template
-    
+        return dashboard_page()
+
     @app.route("/")
     def index_redirect():
         """Redirect root to dashboard."""
         return app.redirect("/admin/dashboard")
-    
-    @app.route("/admin/api/bot/personality", methods=["GET", "POST"])
-    def api_personality():
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        
-        persona_file = Path(os.getenv("DATA_DIR", "./data")) / "persona.json"
-        
-        if request.method == "GET":
-            # Load current personality
-            defaults = {
-                "name": os.getenv("BOT_PERSONA_NAME", "小助手"),
-                "persona": os.getenv("BOT_PERSONA", "你是群聊里的 AI 助手。说话自然、友善、简洁，不暴露内部实现。"),
-                "trigger_words": os.getenv("BOT_TRIGGER_WORDS", "小助手,助手"),
-            }
-            if persona_file.exists():
-                try:
-                    saved = json.loads(persona_file.read_text(encoding="utf-8"))
-                    defaults.update(saved)
-                except Exception:
-                    pass
-            return jsonify(defaults)
-        
-        # POST - save personality
-        data = request.get_json(silent=True) or {}
-        persona_file.parent.mkdir(parents=True, exist_ok=True)
-        persona_file.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8"
-        )
 
-        # persona.json 历史上没人读，光写这里等于没保存。
-        # 触发词要同时写进 persona_policy.json（bot 热加载）和 config.env（重启生效），
-        # 否则面板显示和实际生效永远是两回事。
-        try:
-            raw = data.get("trigger_words")
-            words = []
-            if isinstance(raw, str):
-                words = [x.strip() for x in raw.replace("，", ",").split(",")]
-            elif isinstance(raw, (list, tuple)):
-                for x in raw:
-                    words.extend(str(x).replace("，", ",").split(","))
-                words = [x.strip() for x in words]
-            words = [w for w in words if w][:12]
-
-            if words:
-                pol = Path(os.getenv("DATA_DIR", "./data")) / "persona_policy.json"
-                cur = {}
-                if pol.exists():
-                    try:
-                        cur = json.loads(pol.read_text(encoding="utf-8"))
-                    except Exception:
-                        cur = {}
-                cur["triggers"] = words
-                if data.get("name"):
-                    cur["display_name"] = str(data["name"])[:60]
-                pol.parent.mkdir(parents=True, exist_ok=True)
-                pol.write_text(json.dumps(cur, ensure_ascii=False, indent=2),
-                               encoding="utf-8")
-
-                # config.env：走 config_store（原子替换 + 代次可回滚 + 归一重复键）。
-                # 以前这里自己 re.sub(count=1) 只改第一处，而 launcher 逐行赋值
-                # 是「后出现的赢」—— 同一个键写过两次的话，面板改完重启就被盖回去。
-                try:
-                    import config_store as _cs
-                    _cs.set_values({"BOT_TRIGGER_WORDS": ",".join(words)},
-                                   reason="面板改触发词")
-                except Exception as _ce:
-                    print("[面板] 写 config.env 失败 " + str(_ce)[:60], flush=True)
-                print("[面板] 触发词已保存: " + ",".join(words), flush=True)
-
-                # 本进程立刻生效
-                try:
-                    import sys as _sys
-                    _bd = str(Path(__file__).parent.parent / "bot")
-                    if _bd not in _sys.path:
-                        _sys.path.insert(0, _bd)
-                    import project_config as _pcx
-                    _pcx.refresh_from_policy()
-                except Exception:
-                    pass
-        except Exception as _e:
-            print("[面板] 触发词保存失败 " + str(_e)[:80], flush=True)
-            return jsonify({"ok": False, "error": "触发词保存失败: " + str(_e)[:80]}), 500
-
-        return jsonify({"ok": True, "message": "性格设定已保存"})
-    
-    @app.route("/admin/api/bot/models-config", methods=["GET", "POST"])
-    def api_models_config():
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        
-        models_file = Path(os.getenv("DATA_DIR", "./data")) / "models_config.json"
-        
-        if request.method == "GET":
-            # Return current model configuration from env
-            models = []
-            try:
-                import sys as _s2
-                _bd = str(Path(__file__).parent.parent / "bot")
-                if _bd not in _s2.path:
-                    _s2.path.insert(0, _bd)
-                import llm_router as _lr
-            except Exception as _ae:
-                _lr = None
-                adapt = {"error": str(_ae)[:80]}
-            else:
-                try:
-                    adapt = _lr.adapt_state()
-                except Exception as _ae:
-                    adapt = {"error": str(_ae)[:80]}
-
-            # 九类模型：文本 / 视觉 / 视频 / 摘要 / 生图 / 语音
-            ROLE_SPECS = [
-                ("text", "LLM_TEXT_", "文本对话 · 首选", "qwen3.8-flash"),
-                ("vision", "LLM_VISION_", "视觉识别", "qwen3.8-flash"),
-                ("video", "LLM_VIDEO_", "视频理解 · Omni", "qwen3.8-omni-flash"),
-                ("summary", "LLM_SUMMARY_", "记忆摘要", "qwen3.8-flash"),
-                ("deep", "LLM_DEEP_", "深度模型 · 长文", "gpt-6.1-sol"),
-                ("sonnet", "LLM_SOL_", "深度模型 · SONNET", "claude-sonnet-5-5"),
-                ("flare", "FLARE_", "图像生成 · 首选", "gpt-image-2.5-flare"),
-                ("image", "QWENIMG_", "图像生成 · 兜底·Qwen", "qwen-image-3.0"),
-                ("tts", "TTS_", "语音合成", "qwen3-tts-flash"),
-            ]
-            for role, prefix, label, default_model in ROLE_SPECS:
-                base_url = os.getenv(f"{prefix}BASE_URL", "") or os.getenv(f"{prefix}URL", "")
-                model = os.getenv(f"{prefix}MODEL", default_model)
-                name = os.getenv(f"{prefix}NAME", label)
-                key = os.getenv(f"{prefix}API_KEY", "") or os.getenv("LLM_TEXT_API_KEY", "")
-                maxtok = int(os.getenv(f"{prefix}MAX_TOKENS", "2048"))
-                timeout = int(os.getenv(f"{prefix}TIMEOUT", "120"))
-                effort = os.getenv(f"{prefix}REASONING_EFFORT", "").strip()
-                if role == "video":
-                    # 没配 LLM_VIDEO_* 时，真正生效的是「视觉通道 + omni」；
-                    # 面板必须显示实际那一份，不能显示空白让人以为没配。
-                    try:
-                        vm = _lr.get_video_model() if _lr else None
-                    except Exception:
-                        vm = None
-                    if vm is not None:
-                        base_url = vm.base_url or base_url
-                        model = vm.model or model
-                        key = vm.api_key or key
-                        maxtok = int(vm.max_tokens or maxtok)
-                        timeout = int(vm.timeout or timeout)
-                        effort = vm.reasoning_effort or effort
-                    else:
-                        key = ""
-                configured = bool(model and key)
-                models.append({
-                    "role": role,
-                    "label": label,
-                    "name": name,
-                    "base_url": base_url,
-                    "model": model,
-                    "configured": configured,
-                    "max_tokens": maxtok,
-                    "timeout": timeout,
-                    "reasoning_effort": effort,
-                })
-
-            # Also load saved overrides
-            if models_file.exists():
-                try:
-                    saved = json.loads(models_file.read_text(encoding="utf-8"))
-                    for m in models:
-                        # video 的生效值已经由 llm_router 算过（含视觉通道兜底），
-                        # 再用原始覆盖层糊一遍会把地址/Key 变回空白。
-                        if m["role"] == "video":
-                            if m["role"] in saved:
-                                m["has_saved_key"] = bool(saved[m["role"]].get("api_key"))
-                            continue
-                        if m["role"] in saved:
-                            override = saved[m["role"]]
-                            m.update({k: v for k, v in override.items() if k != "api_key"})
-                            m["has_saved_key"] = bool(override.get("api_key"))
-                except Exception:
-                    pass
-            
-            # 生成通道：直连模型 or 云端智能体
-            providers = {"image": "builtin", "tts": "builtin", "tts_sing": "builtin"}
-            agent_cfg = {}
-            if models_file.exists():
-                try:
-                    saved_all = json.loads(models_file.read_text(encoding="utf-8"))
-                    for k in ("image", "tts", "tts_sing"):
-                        v = str(((saved_all.get("providers") or {}).get(k)) or "").strip().lower()
-                        if v in ("builtin", "agent"):
-                            providers[k] = v
-                    agent_cfg = saved_all.get("agent") or {}
-                except Exception:
-                    pass
-
-            agent_status = {
-                "enabled": True,
-                "agent_id": str(agent_cfg.get("agent_id") or os.getenv("QWEN_AGENT_ID", "")),
-                "base": str(agent_cfg.get("base") or os.getenv("QWEN_AGENT_BASE", "https://maas.qianwenaiapi.com/api/v1/agentstudio")),
-                "has_key": bool(agent_cfg.get("api_key") or os.getenv("QWEN_AGENT_API_KEY") or os.getenv("LLM_TEXT_API_KEY")),
-            }
-            agent_status["ready"] = bool(agent_status["agent_id"] and agent_status["has_key"])
-            return jsonify({"models": models, "providers": providers, "agent": agent_status, "adapt": adapt})
-        
-        # POST - save model config
-        data = request.get_json(silent=True) or {}
-
-        # 生成通道切换 / Agent 配置
-        if str(data.get("action", "")).strip() == "providers":
-            cur = {}
-            if models_file.exists():
-                try:
-                    cur = json.loads(models_file.read_text(encoding="utf-8"))
-                except Exception:
-                    cur = {}
-            prov = cur.get("providers") or {}
-            for k in ("image", "tts", "tts_sing"):
-                v = str((data.get("providers") or {}).get(k, prov.get(k, "builtin"))).strip().lower()
-                prov[k] = v if v in ("builtin", "agent") else "builtin"
-            cur["providers"] = prov
-
-            ag = dict(cur.get("agent") or {})
-            incoming = data.get("agent") or {}
-            for field in ("agent_id", "base"):
-                if field in incoming:
-                    ag[field] = str(incoming.get(field) or "").strip()
-            if incoming.get("api_key"):
-                ag["api_key"] = str(incoming["api_key"]).strip()
-            cur["agent"] = ag
-
-            try:
-                models_file.parent.mkdir(parents=True, exist_ok=True)
-                models_file.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-            except Exception as e:
-                return jsonify({"error": "保存失败: " + str(e)[:80]}), 500
-            return jsonify({"ok": True, "providers": prov})
-
-        role = str(data.get("role", "text")).strip().lower()
-        if role not in ("text", "vision", "video", "summary", "image", "tts"):
-            return jsonify({"error": "未知模型类型: " + role}), 400
-        
-        existing = {}
-        if models_file.exists():
-            try:
-                existing = json.loads(models_file.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        
-        effort = str(data.get("reasoning_effort", "") or "").strip().lower()
-        if effort not in ("low", "medium", "high", "none", "minimal"):
-            effort = ""  # Default
-        existing[role] = {
-            "name": data.get("name", ""),
-            "base_url": data.get("base_url", ""),
-            "model": data.get("model", "qwen3.8-flash"),
-            "max_tokens": data.get("max_tokens", 2048),
-            "timeout": data.get("timeout", 120),
-            "reasoning_effort": effort,
-        }
-        # Only save API key if provided
-        if data.get("api_key"):
-            existing[role]["api_key"] = data["api_key"]
-        
-        models_file.parent.mkdir(parents=True, exist_ok=True)
-        models_file.write_text(
-            json.dumps(existing, ensure_ascii=False, indent=2),
-            encoding="utf-8"
-        )
-        return jsonify({"ok": True, "message": f"{role} 模型配置已保存"})
-    
-    @app.route("/admin/api/bot/emojis", methods=["GET"])
-    def api_emojis():
-        """内置表情 + 她自己的斗图库。
-
-        原先这里只返回内置表情，斗图库（真的会发出去的那批图）在面板上完全看不见。
-        现在一并返回，免得「表情库」点进去只有一堆小黄脸。
-        """
-        out = {"emojis": [], "stickers": [], "stats": {}}
-        try:
-            import sys
-            bot_dir = Path(__file__).parent.parent / "bot"
-            if str(bot_dir) not in sys.path:
-                sys.path.insert(0, str(bot_dir))
-            import msg_enhance
-            out["emojis"] = msg_enhance.get_emoji_list()
-        except Exception as e:
-            out["error"] = str(e)
-        try:
-            import sticker_store as _ss
-            out["stickers"] = _ss.all_stickers(300)
-            out["stats"] = _ss.stats()
-        except Exception as e:
-            out["sticker_error"] = str(e)
-        return jsonify(out)
-    
 
     # --------------------------------------------------------
     # 文风指纹面板 API
     # Web 与 Bot 是两个进程，设定写入 data/style_policy.json，
     # Bot 侧构建提示词前读取该文件，实现跨进程热更新。
     # --------------------------------------------------------
-
-    def _style_policy_path():
-        return Path(os.getenv("DATA_DIR", "./data")) / "style_policy.json"
-
-
-    def _load_prompt_snapshot():
-        """读 bot 落的真实提示词快照。读不到就返回空 dict，不猜。"""
-        p = Path(os.getenv("DATA_DIR", "./data")) / "prompt_snapshot.json"
-        if not p.exists():
-            return {}
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    def _render_prompt_snapshot(snap):
-        """拼成可读的一整份提示词（按真实顺序：system 在前，user 在后）。
-
-        中间会有一条「……（中间省略 N 条）……」，那是真的省略 —— 别当成她看到过的东西。
-        """
-        parts = []
-        msgs = snap.get("messages") or []
-        total = snap.get("count")
-        if total and int(total) > len(msgs):
-            parts.append("（这一轮共 %d 条消息，下面只展开开头与结尾；"
-                         "省略的部分她确实看到过，但这里没存）" % int(total))
-        for i, m in enumerate(msgs):
-            body = str((m or {}).get("text") or "")
-            parts.append("── [%d] %s（%s 字）" % (
-                i + 1, str((m or {}).get("role") or "?"),
-                (m or {}).get("chars", len(body))))
-            parts.append(body)
-        return "\n".join(parts)
-
-    def _load_style_policy():
-        p = _style_policy_path()
-        if p.exists():
-            try:
-                return json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        return {}
-
-
-    def _save_style_policy(patch):
-        p = _style_policy_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        cur = _load_style_policy()
-        cur.update({k: v for k, v in patch.items() if v is not None})
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(p)
-        return cur
-
-
-    def _import_style_engine():
-        import sys
-        bot_dir = str(Path(__file__).parent.parent / "bot")
-        if bot_dir not in sys.path:
-            sys.path.insert(0, bot_dir)
-        import style_engine
-        importlib.reload(style_engine)
-        return style_engine
-
-
-    @app.route("/admin/api/bot/style", methods=["GET", "POST"])
-    def api_style():
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-
-        policy = _load_style_policy()
-
-        if request.method == "POST":
-            data = request.get_json(silent=True) or {}
-            patch = {}
-            if "enabled" in data:
-                patch["enabled"] = bool(data["enabled"])
-            if "default_book" in data:
-                patch["default_book"] = str(data["default_book"]).strip().upper()
-            if "long_threshold" in data:
-                try:
-                    v = int(data["long_threshold"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "long_threshold 必须是整数"}), 400
-                patch["long_threshold"] = max(0, min(1000, v))
-            if "samples_per_call" in data:
-                try:
-                    v = int(data["samples_per_call"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "samples_per_call 必须是整数"}), 400
-                patch["samples_per_call"] = max(0, min(6, v))
-            if "flirt_enabled" in data:
-                patch["flirt_enabled"] = bool(data["flirt_enabled"])
-            if "flirt_max_lines" in data:
-                try:
-                    v = int(data["flirt_max_lines"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "flirt_max_lines 必须是整数"}), 400
-                patch["flirt_max_lines"] = max(1, min(12, v))
-            if "flirt_gap" in data:
-                try:
-                    v = float(data["flirt_gap"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "flirt_gap 必须是数字"}), 400
-                patch["flirt_gap"] = round(max(0.1, min(5.0, v)), 2)
-            _save_style_policy(patch)
-            return jsonify({"ok": True, "policy": patch, "message": "已保存"})
-
-        try:
-            se = _import_style_engine()
-        except Exception as e:
-            return jsonify({"error": "无法导入 style_engine: " + str(e)}), 500
-
-        st = se.style_status()
-        st.update({
-            "enabled": policy.get("enabled", st["enabled"]),
-            "default_book": policy.get("default_book", st["default_book"]),
-            "long_threshold": policy.get("long_threshold", st["long_threshold"]),
-            "samples_per_call": policy.get("samples_per_call", st["samples_per_call"]),
-        })
-        # 书名要跟着 default_book 走，否则切了书还显示旧名字
-        _bk = st["default_book"]
-        try:
-            st["default_book_name"] = se.BOOK_NAMES.get(_bk, _bk)
-        except Exception:
-            st["default_book_name"] = _bk
-        st["books"] = [
-            {"key": k, "name": v, "attrs": list(se.BOOK_PROFILES[k].keys())}
-            for k, v in se.BOOK_NAMES.items()
-        ]
-        # 暧昧模块参数：面板可调，存 style_policy.json，bot 侧热读取
-        st["flirt_enabled"] = policy.get("flirt_enabled", True)
-        st["flirt_max_lines"] = policy.get("flirt_max_lines", 12)
-        st["flirt_gap"] = policy.get("flirt_gap", 0.9)
-        return jsonify(st)
-
-
-    def _toolkit():
-        import sys
-        bot_dir = str(Path(__file__).parent.parent / "bot")
-        if bot_dir not in sys.path:
-            sys.path.insert(0, bot_dir)
-        import toolkit
-        return toolkit
-
-    @app.route("/admin/api/bot/tools", methods=["GET"])
-    def api_tools():
-        """工具清单 + 调用记录，给她做的活留个账。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        try:
-            tk = _toolkit()
-        except Exception as e:
-            return jsonify({"error": "无法加载 toolkit: " + str(e)}), 500
-
-        agent_ok = False
-        try:
-            import qwen_agent as _qa
-            agent_ok = _qa.configured()
-        except Exception:
-            pass
-
-        # 分流策略说明：面板上要看得懂什么样的问题走哪条路
-        routing = {
-            "cloud_when": ["明确点名塔罗/周易/运势", "主人开口", "私聊", "被 @ 点名"],
-            "local_when": ["群里其他人泛问「帮我算算」"],
-            "ack_enabled": True,
-            "ack_samples": [
-                "唔……我摇一摇，等一下",
-                "行，让我算算",
-                "别催，正抽着呢",
-                "让我起个卦……稍等",
-            ],
-            "ack_note": "云端要 40~60 秒，所以先抛一句把人接住，算完再正经回。",
-        }
-
-        return jsonify({
-            "tools": tk.all_tools(),
-            "stats": tk.stats(),
-            "calls": tk.recent_calls(40),
-            "agent_ready": agent_ok,
-            "routing": routing,
-        })
-
-    @app.route("/admin/api/bot/tools/test", methods=["POST"])
-    def api_tool_test():
-        """手动试一个工具，面板上能直接看效果。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        data = request.get_json(silent=True) or {}
-        key = str(data.get("tool") or "").strip()
-        q = str(data.get("query") or "").strip() or "帮我看一下"
-        try:
-            tk = _toolkit()
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
-        if key not in tk.TOOLS:
-            return jsonify({"error": "没有这个工具: " + key}), 400
-
-        import asyncio
-        loop = asyncio.new_event_loop()
-        try:
-            res = loop.run_until_complete(tk.run_agent_tool(
-                key, q, session='verify:panel', evidence_origin='verification'))
-        except Exception as e:
-            return jsonify({"ok": False, "error": type(e).__name__ + ": " + str(e)[:120]}), 500
-        finally:
-            loop.close()
-        return jsonify(res)
-
-    def _asr_module():
-        import sys
-        bot_dir = str(Path(__file__).parent.parent / "bot")
-        if bot_dir not in sys.path:
-            sys.path.insert(0, bot_dir)
-        import asr
-        return asr
-
-    @app.route("/admin/api/bot/asr/model", methods=["POST"])
-    def api_asr_model():
-        """改 ASR 的模型 ID / 端点 / 密钥。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        data = request.get_json(silent=True) or {}
-        cfg_path = Path(os.getenv("DATA_DIR", "./data")) / "models_config.json"
-        try:
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-        except Exception:
-            cfg = {}
-        asr = dict(cfg.get("asr") or {})
-        if "model" in data:
-            asr["model"] = str(data["model"]).strip()[:80]
-        if "base_url" in data:
-            asr["base_url"] = str(data["base_url"]).strip()[:200]
-        if data.get("api_key"):
-            asr["api_key"] = str(data["api_key"]).strip()[:200]
-        cfg["asr"] = asr
-        try:
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
-            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
-        except Exception as e:
-            return jsonify({"error": "写入失败: " + str(e)}), 500
-        return jsonify({"ok": True, "asr": {k: ("***" if k == "api_key" and v else v)
-                                             for k, v in asr.items()}})
-
-
-    @app.route("/admin/api/bot/asr", methods=["GET", "POST"])
-    def api_asr():
-        """语音识别模型状态 + 语音回应策略。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-
-        policy_path = Path(os.getenv("DATA_DIR", "./data")) / "voice_policy.json"
-
-        def _load_policy():
-            try:
-                if policy_path.is_file():
-                    return json.loads(policy_path.read_text(encoding="utf-8")) or {}
-            except Exception:
-                pass
-            return {}
-
-        if request.method == "POST":
-            data = request.get_json(silent=True) or {}
-            cur = _load_policy()
-            if "voice_reply_chance" in data:
-                try:
-                    v = int(data["voice_reply_chance"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "voice_reply_chance 必须是整数"}), 400
-                cur["voice_reply_chance"] = max(0, min(100, v))
-            if "ignore_meaningless" in data:
-                cur["ignore_meaningless"] = bool(data["ignore_meaningless"])
-            if "asr_enabled" in data:
-                cur["asr_enabled"] = bool(data["asr_enabled"])
-            try:
-                policy_path.parent.mkdir(parents=True, exist_ok=True)
-                policy_path.write_text(json.dumps(cur, ensure_ascii=False, indent=1),
-                                       encoding="utf-8")
-            except Exception as e:
-                return jsonify({"error": "写入失败: " + str(e)}), 500
-            return jsonify({"ok": True, "policy": cur})
-
-        st = {"enabled": False, "model": "fun-asr-flash-8k-realtime",
-              "url": "", "has_key": False, "ready": False}
-        try:
-            st = _asr_module().status()
-        except Exception as e:
-            st["error"] = "无法加载 asr: " + str(e)
-
-        cur = _load_policy()
-        st["policy"] = {
-            "voice_reply_chance": int(cur.get("voice_reply_chance", 50)),
-            "ignore_meaningless": bool(cur.get("ignore_meaningless", True)),
-            "asr_enabled": bool(cur.get("asr_enabled", True)),
-        }
-        st["rules"] = [
-            "任何语音条都先转成文字",
-            "识别出无意义文本（嗯啊、噪声、空白）就完全不回应",
-            "有内容时按概率：文字回复 / 语音回复",
-        ]
-        return jsonify(st)
-
-
-    @app.route("/admin/api/bot/cost", methods=["GET", "POST"])
-    def api_cost():
-        """Token 与缓存统计：看得见省了多少。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        try:
-            import sys
-            bot_dir = str(Path(__file__).parent.parent / "bot")
-            if bot_dir not in sys.path:
-                sys.path.insert(0, bot_dir)
-            import llm_router
-        except Exception as e:
-            return jsonify({"error": "无法加载 llm_router: " + str(e)}), 500
-
-        if request.method == "POST" and (request.get_json(silent=True) or {}).get("reset"):
-            llm_router.reset_usage()
-            return jsonify({"ok": True})
-
-        st = llm_router.usage_stats()
-        # 附上当前关键配置，面板上一目了然
-        import image_gen
-        st["image"] = {
-            "model": image_gen.IMAGE_GEN_MODEL,
-            "size": image_gen.IMAGE_GEN_SIZE,
-            "extend": image_gen.IMAGE_GEN_EXTEND,
-        }
-        return jsonify(st)
-
-
-    @app.route("/admin/api/bot/draws", methods=["GET"])
-    def api_draws():
-        """画图流程：挂起任务 + 最近记录，看得见她查了什么。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        try:
-            import sys
-            bot_dir = str(Path(__file__).parent.parent / "bot")
-            if bot_dir not in sys.path:
-                sys.path.insert(0, bot_dir)
-            import draw_flow
-        except Exception as e:
-            return jsonify({"error": "无法加载 draw_flow: " + str(e)}), 500
-
-        return jsonify({
-            "pending": draw_flow.pending_list(),
-            "stats": draw_flow.draw_stats(),
-            "recent": draw_flow.recent_draws(20),
-            "flow": [
-                "认出要画什么（人物/场景）",
-                "强制检索：明日方舟走 PRTS，其余走网络搜图",
-                "对参考图做详细外观提取，多图综合成可还原的描述",
-                "先把查到的东西简短回给用户（可以据此喊停）",
-                "生图；期间用户说「错了/别画了」就立刻终止并认错",
-            ],
-        })
-
-
-    @app.route("/admin/api/bot/human", methods=["GET", "POST"])
-    def api_human():
-        """人味调节：话痨程度等。写 data/human_policy.json，bot 即时热读。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-
-        path = Path(os.getenv("DATA_DIR", "./data")) / "human_policy.json"
-
-        def _load():
-            try:
-                if path.is_file():
-                    return json.loads(path.read_text(encoding="utf-8")) or {}
-            except Exception:
-                pass
-            return {}
-
-        if request.method == "POST":
-            data = request.get_json(silent=True) or {}
-            cur = _load()
-            if "talk_level" in data:
-                try:
-                    v = int(data["talk_level"])
-                except (TypeError, ValueError):
-                    return jsonify({"error": "talk_level 必须是整数"}), 400
-                cur["talk_level"] = max(1, min(5, v))
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
-            except Exception as e:
-                return jsonify({"error": "写入失败: " + str(e)}), 500
-            return jsonify({"ok": True, "policy": cur})
-
-        cur = _load()
-        return jsonify({
-            "talk_level": int(cur.get("talk_level") or 3),
-            "levels": [
-                {"v": 1, "name": "冷淡", "desc": "60% 只说几个字 / 24% 整句 / 6% 长篇 / 10% 不回"},
-                {"v": 2, "name": "话少", "desc": "52% 短句 / 29% 整句 / 9% 长篇 / 10% 不回"},
-                {"v": 3, "name": "正常", "desc": "45% 短句 / 33% 整句 / 12% 长篇 / 10% 不回（推荐）"},
-                {"v": 4, "name": "健谈", "desc": "35% 短句 / 40% 整句 / 17% 长篇 / 8% 不回"},
-                {"v": 5, "name": "话痨", "desc": "25% 短句 / 45% 整句 / 24% 长篇 / 6% 不回"},
-            ],
-        })
-
-
-    @app.route("/admin/api/bot/style/reload", methods=["POST"])
-    def api_style_reload():
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        try:
-            se = _import_style_engine()
-            se._pool.load(force=True)
-            return jsonify({"ok": True, "sample_total": se._pool.total})
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
-
-
-    @app.route("/admin/api/bot/style/preview", methods=["POST"])
-    def api_style_preview():
-        """先看真实提示词，再退回文风块。
-
-        「提示词预览」以前的回答是现场重新拼一段文风块 —— 那是我们以为她会
-        看到的，不是她真的看到的。bot 侧现在每轮落一份最终 messages 的快照
-        （`data/prompt_snapshot.json`，0600），这里优先把它端出来。
-        没有快照（重启后她还没说过话）就明说没有，再给文风块当兜底。
-        """
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        data = request.get_json(silent=True) or {}
-        mode = "long" if data.get("mode") == "long" else "chat"
-        kind = "dm" if str(data.get("scope") or "") == "dm" else "group"
-        snap = _load_prompt_snapshot().get(kind)
-        if isinstance(snap, dict) and snap.get("messages"):
-            return jsonify({"ok": True, "source": "real", "kind": kind,
-                            "ts": snap.get("ts"), "mode": snap.get("mode"),
-                            "total_chars": snap.get("total_chars"),
-                            "prompt": _render_prompt_snapshot(snap),
-                            "block": snap.get("messages")})
-        policy = _load_style_policy()
-        try:
-            se = _import_style_engine()
-            if not policy.get("enabled", True):
-                return jsonify({"block": "", "length": 0, "mode": mode,
-                                "source": "style_block",
-                                "note": "文风块已关闭，且还没有真实提示词快照"})
-            block = se.build_style_block(
-                book=policy.get("default_book"),
-                mode=mode,
-                include_samples=int(policy.get("samples_per_call", se.SAMPLES_PER_CALL)) > 0,
-            )
-            return jsonify({"block": block, "length": len(block), "mode": mode,
-                            "source": "style_block",
-                            "note": "这是文风块，不是她真的看到的提示词；"
-                                    "她在该场景说过一次话之后就会有真实快照"})
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
-
-
-    @app.route("/admin/api/bot/persona-mode", methods=["GET", "POST"])
-    def api_persona_mode():
-        """人设切换：whale(内置示例人格) / generic(通用助手)。写入 data/persona_policy.json 供 bot 读取。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        policy_path = Path(os.getenv("DATA_DIR", "./data")) / "persona_policy.json"
-
-        if request.method == "POST":
-            data = request.get_json(silent=True) or {}
-            mode = str(data.get("mode", "")).strip().lower()
-            if mode not in ("whale", "generic"):
-                return jsonify({"error": "mode must be whale or generic"}), 400
-            patch = {"mode": mode}
-            if "custom_persona" in data:
-                patch["custom_persona"] = str(data["custom_persona"])[:2000]
-            if "display_name" in data:
-                patch["display_name"] = str(data["display_name"])[:60]
-
-            # 触发词：这是 bot 判「这句话是不是她自己说的」的依据，
-            # 以前面板根本不存它，所以改完永远变回去。现在两处都写：
-            #   ① persona_policy.json —— bot 会热加载（refresh_from_policy）
-            #   ② config.env —— 重启后仍然生效
-            if "trigger_words" in data:
-                raw = data["trigger_words"]
-                if isinstance(raw, str):
-                    words = [x.strip() for x in raw.replace("，", ",").split(",")]
-                elif isinstance(raw, (list, tuple)):
-                    words = []
-                    for x in raw:
-                        words.extend(str(x).replace("，", ",").split(","))
-                    words = [x.strip() for x in words]
-                else:
-                    words = []
-                words = [w for w in words if w][:12]
-                if words:
-                    patch["triggers"] = words
-                    try:
-                        import config_store as _cs
-                        _cs.set_values({"BOT_TRIGGER_WORDS": ",".join(words)},
-                                       reason="面板保存人设")
-                    except Exception as _ee:
-                        print("[面板] 写 config.env 失败 " + str(_ee)[:60], flush=True)
-
-            policy_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = policy_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(patch, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(policy_path)
-
-            # 立刻让本进程生效（不用等 bot 那边轮询）
-            try:
-                import sys as _sys
-                _bd = str(Path(__file__).parent.parent / "bot")
-                if _bd not in _sys.path:
-                    _sys.path.insert(0, _bd)
-                import project_config as _pcw
-                _pcw.refresh_from_policy()
-            except Exception:
-                pass
-
-            return jsonify({"ok": True, "mode": mode, "triggers": patch.get("triggers", [])})
-
-        cur = {"mode": os.getenv("BOT_PERSONA_MODE", "whale").strip().lower() or "whale"}
-        if policy_path.exists():
-            try:
-                cur.update(json.loads(policy_path.read_text(encoding="utf-8")))
-            except Exception:
-                pass
-
-        # 触发词有三个历史来源，按优先级统一：
-        #   ① persona_policy.json（面板保存的，最权威）
-        #   ② persona.json（旧版面板写的，虽然没人读但别丢用户的改动）
-        #   ③ whale_persona.PERSONA_META（代码里硬编码的兜底）
-        # 以前只认 ③，所以面板里改完一刷新就"变回去"了。
-        _trig = None
-        if "triggers" in cur and cur["triggers"]:
-            _trig = cur["triggers"]
-        if _trig is None:
-            try:
-                _pj = Path(os.getenv("DATA_DIR", "./data")) / "persona.json"
-                if _pj.exists():
-                    _saved = json.loads(_pj.read_text(encoding="utf-8"))
-                    if _saved.get("trigger_words"):
-                        _trig = _saved["trigger_words"]
-            except Exception:
-                pass
-        meta = []
-        try:
-            import sys
-            bot_dir = str(Path(__file__).parent.parent / "bot")
-            if bot_dir not in sys.path:
-                sys.path.insert(0, bot_dir)
-            import whale_persona
-            m = whale_persona.PERSONA_META
-            meta.append(m)
-            cur.setdefault("display_name", m.get("display_name", ""))
-            if _trig:
-                cur["triggers"] = _trig
-            else:
-                cur.setdefault("triggers", m.get("trigger_words", []))
-        except Exception:
-            pass
-        cur["meta"] = meta
-        return jsonify(cur)
-
-
-    @app.route("/admin/api/bot/effective-config")
-    def api_effective_config():
-        """回读机器人当前真正生效的配置，供面板确认设置是否已生效。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        data_dir = Path(os.getenv("DATA_DIR", "./data"))
-        result = {}
-
-        pp = data_dir / "persona_policy.json"
-        persona = {"mode": os.getenv("BOT_PERSONA_MODE", "whale"), "source": "env-default"}
-        if pp.exists():
-            try:
-                loaded = json.loads(pp.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    persona.update(loaded)
-                    persona["source"] = "panel-saved"
-                    persona["has_custom"] = bool(str(loaded.get("custom_persona", "")).strip())
-            except Exception as e:
-                persona["error"] = str(e)[:120]
-        result["persona"] = persona
-
-        stp = data_dir / "control-v4" / "state.json"
-        settings = {"available": False}
-        if stp.exists():
-            try:
-                st = json.loads(stp.read_text(encoding="utf-8"))
-                age = time.time() - float(st.get("sampled", 0))
-                settings = {
-                    "available": True,
-                    "age_sec": round(age, 1),
-                    "fresh": 0 <= age < 90,
-                    "reply_tokens": (st.get("settings") or {}).get("reply_tokens"),
-                    "reply_chars": (st.get("settings") or {}).get("reply_chars"),
-                    "bubbles": (st.get("settings") or {}).get("bubbles"),
-                    "delay_ms": (st.get("settings") or {}).get("delay_ms"),
-                    "style_note": (st.get("settings") or {}).get("style_note", ""),
-                }
-            except Exception as e:
-                settings = {"available": False, "error": str(e)[:120]}
-        result["settings"] = settings
-
-        sp = data_dir / "style_policy.json"
-        style = {"enabled": True}
-        if sp.exists():
-            try:
-                style.update(json.loads(sp.read_text(encoding="utf-8")))
-                style["source"] = "panel-saved"
-            except Exception:
-                pass
-        result["style"] = style
-
-        # 提供控制面 CSRF，让 dashboard 能直接提交 settings（同 session）
-        if not session.get("bot_control_csrf"):
-            session["bot_control_csrf"] = secrets.token_urlsafe(32)
-        result["control_csrf"] = session.get("bot_control_csrf")
-
-        # 顶层也放一份在线状态，方便前端直接读（settings 里那份保留兼容）
-        result["fresh"] = bool(settings.get("fresh"))
-        result["age_sec"] = settings.get("age_sec")
-
-        result["server_time"] = time.time()
-        return jsonify(result)
-
-
-    @app.route("/admin/api/bot/qq-faces", methods=["GET"])
-    def api_qq_faces():
-        """返回用户 QQ 收藏的表情包（fetch_custom_face），供表情库面板展示。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        return jsonify({"urls": _qq_face_cache_payload(), "note": "QQ 收藏表情（斗图用）"})
-
-    @app.route("/admin/api/bot/sticker/<sid>/meaning", methods=["POST"])
-    def api_sticker_meaning(sid):
-        """主人校准她对某一张表情包的理解：写进去的那条就是她现在用的那条。
-
-        为什么不让在网格里直接改：库里几百张，一格一个输入框既点不准，
-        也分不清「这张图是什么意思」和「她这时候该不该发」。悬浮窗一次只看一张。
-        空含义也是一次人工判断（「这张没有固定意思」），比留着一个错的总结强。
-        """
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        token = str(session.get("bot_control_csrf") or "")
-        if not token or not hmac.compare_digest(token,
-                                                request.headers.get("X-CSRF-Token", "")):
-            return jsonify({"error": "安全校验失败，请刷新页面"}), 403
-        body = request.get_json(silent=True) or {}
-        meaning = str(body.get("meaning") or "").strip()[:80]
-        if len(str(body.get("meaning") or "")) > 80:
-            return jsonify({"error": "这条总结请控制在 80 字内"}), 400
-        try:
-            import sticker_store as _ss
-        except Exception as e:
-            return jsonify({"error": "模块加载失败: " + str(e)[:100]}), 500
-        if not _ss.sticker_path(sid):
-            return jsonify({"error": "库里没有这张（可能刚被删掉，请刷新）"}), 404
-        # 空串 = 主人判定「这张没有固定含义」，也要落住，不能被机器再猜一遍填回去
-        ok = _ss.set_meaning(sid, meaning, source="human")
-        if not ok:
-            return jsonify({"error": "没写进去：这张已不在库里"}), 404
-        return jsonify({"ok": True, "id": sid, "meaning": meaning,
-                        "meaning_src": "human", "stats": _ss.stats()})
-
-    @app.route("/admin/api/bot/sticker/<sid>/delete", methods=["POST"])
-    def api_sticker_delete(sid):
-        """人工筛选：把她自动收进来但你不想要的那张剔掉。
-
-        文件不直接抹掉，先移进 data/stickers_trash（上限 TRASH_KEEP）。
-        点错一张常用的梗图，成本应该是能捞回来。
-        """
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        token = str(session.get("bot_control_csrf") or "")
-        if not token or not hmac.compare_digest(token,
-                                                request.headers.get("X-CSRF-Token", "")):
-            return jsonify({"error": "安全校验失败，请刷新页面"}), 403
-        try:
-            import sticker_store as _ss
-        except Exception as e:
-            return jsonify({"error": "模块加载失败: " + str(e)[:100]}), 500
-        got = _ss.delete_sticker(sid)
-        if not got.get("ok"):
-            return jsonify({"error": got.get("reason") or "库里没有这张",
-                            "stats": _ss.stats()}), 404
-        return jsonify({"ok": True, "id": sid, "trashed": got.get("trashed") or "",
-                        "stats": _ss.stats()})
-
-    @app.route("/admin/api/bot/sticker/<sid>", methods=["GET"])
-    def api_sticker_img(sid):
-        """取一张斗图的图片。只认索引里的 id，且路径必须在库目录内。"""
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-
-        def _botmod(name):
-            import sys as _sys
-            from pathlib import Path as _P
-            _bot = str(_P(__file__).resolve().parent.parent / "bot")
-            if _bot not in _sys.path:
-                _sys.path.insert(0, _bot)
-            return __import__(name)
-
-        try:
-            ss = _botmod("sticker_store")
-            p = ss.sticker_path(sid)
-        except Exception:
-            p = ""
-        if not p:
-            return jsonify({"error": "not found"}), 404
-        return send_file(p, conditional=True)
-
-    @app.route("/media/qv/<token>")
-    def api_quick_video(token):
-        """给视频理解模型取一次临时媒体。
-
-        链接是 HMAC 签名、带 TTL、不可猜；只服务 media_public 登记过的文件，
-        不做目录浏览。模型端取完就过期，不能当公开视频站用。
-        """
-        try:
-            import sys as _sys
-            from pathlib import Path as _P
-            _bot = str(_P(__file__).resolve().parent.parent / "bot")
-            if _bot not in _sys.path:
-                _sys.path.insert(0, _bot)
-            import media_public
-            path = media_public.resolve(token)
-        except Exception:
-            path = ""
-        if not path or not Path(path).is_file():
-            return jsonify({"error": "not found"}), 404
-        return send_file(path, conditional=True, mimetype="video/mp4")
-
-    def _sticker_store():
-        try:
-            import sys as _sys
-            from pathlib import Path as _P
-            _bot = str(_P(__file__).resolve().parent.parent / "bot")
-            if _bot not in _sys.path:
-                _sys.path.insert(0, _bot)
-            import sticker_store
-            return sticker_store
-        except Exception:
-            return None
-
-    @app.route("/admin/api/bot/qq-face")
-    def api_qq_face_img():
-        """收藏表情走服务端代理。
-
-        p.qpic.cn 认 Referer，浏览器带着面板的地址直连就是坏图；
-        而且面板经 https 隧道访问，图取不到就只会显示一排破图标。
-        只按序号取，序号来自 bot 同步的列表，不接受任意 URL。
-        """
-        if not session.get("ceylan_admin"):
-            return jsonify({"error": "unauthorized"}), 401
-        ss = _sticker_store()
-        if ss is None:
-            return jsonify({"error": "模块加载失败"}), 500
-        try:
-            idx = int(request.args.get("i") or "")
-        except (TypeError, ValueError):
-            return jsonify({"error": "index 无效"}), 400
-        urls = ss.qq_face_urls()
-        if idx < 0 or idx >= len(urls):
-            return jsonify({"error": "out_of_range"}), 404
-        import asyncio
-        try:
-            body, info = asyncio.run(ss.fetch_qq_face(urls[idx]))
-        except RuntimeError:
-            body, info = None, "事件循环不可用"
-        if not body:
-            return jsonify({"error": info or "取不到"}), 502
-        from flask import Response as _Resp
-        resp = _Resp(body, mimetype=info)
-        resp.headers["Cache-Control"] = "private, max-age=3600"
-        return resp
-
-    def _qq_face_cache_payload():
-        # 从 bot 写的缓存文件读，避免 web 侧另开 WS 连接
-        p = Path(os.getenv("DATA_DIR", "./data")) / "qq_faces.json"
-        if p.exists():
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-                if 0 <= time.time() - float(d.get("ts", 0)) < 900:
-                    return d.get("urls") or []
-            except Exception:
-                pass
-        return []
 
 
     def _whisper():
@@ -1313,68 +237,58 @@ def install(app, namespace):
         except Exception as exc:
             return jsonify({"ok": False, "error": type(exc).__name__}), 503
 
+    def _expression_gate():
+        import sys
+        bot_dir = str(Path(__file__).resolve().parent.parent / "bot")
+        if bot_dir not in sys.path:
+            sys.path.insert(0, bot_dir)
+        import expression_gate
+        return expression_gate
+
+    def _expression_control_payload():
+        status = _expression_gate().gate_status()
+        return {"ok": True, "expression_control": False, **status}
+
     @app.route("/admin/api/bot/qingyi/stage3-signoff", methods=["POST"])
     def api_qingyi_stage3_signoff():
-        """主人本人对灰度接管签字。只记人工授权凭证，不翻 expression_control。
-
-        授予前必须工程+自然全过（phase25 review_ready）；不满足就拒绝。
-        表达接管链路 C06 未接线，静态锁恒 False，签字不会改变她对外表达。
-        """
+        """Authenticated, revocable authority for the reply tone projection."""
         if not _qingyi_admin():
             return jsonify({"error": "unauthorized"}), 401
         if not _qingyi_csrf_ok():
             return jsonify({"error": "csrf"}), 403
         body = request.get_json(silent=True)
-        if not isinstance(body, dict) or set(body) - {"granted", "note"}:
+        if (not isinstance(body, dict) or set(body) - {"granted", "note", "mode"}
+                or type(body.get("granted")) is not bool
+                or not isinstance(body.get("note", ""), str)
+                or body.get("mode", "reviewed") not in ("reviewed", "direct")):
             return jsonify({"ok": False, "error": "invalid_request"}), 400
-        granted = bool(body.get("granted"))
-        import sys
-        bot_dir = str(Path(__file__).resolve().parent.parent / "bot")
-        if bot_dir not in sys.path:
-            sys.path.insert(0, bot_dir)
-        import ops_channel
-        ready, blockers = False, ["audit_unavailable"]
+        granted, mode = body["granted"], body.get("mode", "reviewed")
         try:
-            import phase_audit
-            rep = phase_audit.audit_readiness()
-            ready = (rep.get("phase25") or {}).get("status") == "review_ready"
-            blockers = (rep.get("phase25") or {}).get("blockers") or []
-        except Exception:
-            pass
-        if granted and not ready:
-            return jsonify({"ok": False, "ready": False, "expression_control": False,
-                            "message": "工程/自然门未全过，暂不能签字授权",
-                            "blockers": blockers}), 400
-        try:
-            ok, message = ops_channel.record_stage3_signoff(
-                granted, by="panel-owner", note=str(body.get("note") or "")[:300])
-            return jsonify({"ok": ok, "message": message, "ready": ready,
-                            "expression_control": False,
-                            "signoff": ops_channel.stage3_signoff()})
+            gate = _expression_gate()
+            if granted and mode == "reviewed":
+                ready, blockers = gate.review_status()
+                if not ready:
+                    return jsonify({**_expression_control_payload(), "ok": False,
+                                    "ready": False, "message": "阶段验收未通过",
+                                    "blockers": blockers}), 400
+            import ops_channel
+            ops_channel.set_expression_authorization(
+                granted, mode, by="panel-owner", note=body.get("note", ""))
+            app.logger.info("Expression authorization mode=%s granted=%s actor=panel-owner",
+                            mode, granted)
+            return jsonify({**_expression_control_payload(),
+                            "message": "已授权情感表达接管" if granted else "已撤回情感表达接管"})
         except Exception as exc:
-            return jsonify({"ok": False, "error": type(exc).__name__,
-                            "expression_control": False}), 503
+            return jsonify({"ok": False, "error": type(exc).__name__}), 503
 
     @app.route("/admin/api/bot/qingyi/stage3-signoff", methods=["GET"])
     def api_qingyi_stage3_signoff_get():
         if not _qingyi_admin():
             return jsonify({"error": "unauthorized"}), 401
-        import sys
-        bot_dir = str(Path(__file__).resolve().parent.parent / "bot")
-        if bot_dir not in sys.path:
-            sys.path.insert(0, bot_dir)
-        import ops_channel
-        ready, blockers = False, ["audit_unavailable"]
         try:
-            import phase_audit
-            rep = phase_audit.audit_readiness()
-            ready = (rep.get("phase25") or {}).get("status") == "review_ready"
-            blockers = (rep.get("phase25") or {}).get("blockers") or []
-        except Exception:
-            pass
-        return jsonify({"ok": True, "ready": ready, "blockers": blockers,
-                        "expression_control": False,
-                        "signoff": ops_channel.stage3_signoff()})
+            return jsonify(_expression_control_payload())
+        except Exception as exc:
+            return jsonify({"ok": False, "error": type(exc).__name__}), 503
 
     def _evidence_module():
         import sys
@@ -1490,18 +404,10 @@ def install(app, namespace):
         return annotation_queue
 
     def _qingyi_takeover():
-        try:
-            import sys
-            bot_dir = str(Path(__file__).resolve().parent.parent / "bot")
-            if bot_dir not in sys.path:
-                sys.path.insert(0, bot_dir)
-            import expression_gate
-            g = expression_gate.gate_status()
-            return {"active": bool(g.get("active")),
-                    "granted": bool(g.get("signoff_granted")),
-                    "ready": bool(g.get("ready"))}
-        except Exception:
-            return {"active": False, "granted": False, "ready": False}
+        status = _expression_gate().gate_status()
+        return {"active": status["active"], "granted": status["signoff_granted"],
+                "ready": status["ready"], "mode": status["mode"],
+                "source": status["source"], "reasons": status["reasons"]}
 
     @app.route("/admin/api/bot/annotate/queue", methods=["GET"])
     def api_annotate_queue():
@@ -1665,9 +571,44 @@ def install(app, namespace):
                             "validation": report.get("validation", {"ok": False, "reason": "report_invalid"})}
             else:
                 progress = roadmap.summary(projection={"tasks": {}})
+
+            # ── 当前进度 / 历史报告分开 ──
+            # 旧实现把「本轮算好的 progress」和「旧 report」一起返回，前端读的是
+            # d.report.tasks（旧对象），于是刚测出来的状态被上一份报告盖回去，
+            # 面板就会一直显示过期进度。这里显式给一份 current_progress，
+            # 并把「为什么这份报告不能当当前状态」写出来。判据仍用原 _is_fresh，
+            # 不改 phase_audit 的任何结论。
+            _stale_reasons = []
+            if not report:
+                _stale_reasons.append("no_report")
+            else:
+                if report.get("catalog_version") != _qp.CATALOG_VERSION:
+                    _stale_reasons.append("catalog_changed")
+                if report.get("binding_digest") != identity["binding_digest"]:
+                    _stale_reasons.append("binding_mismatch")
+                if report.get("data_identity_digest") != identity["data_identity_digest"]:
+                    _stale_reasons.append("data_root_changed")
+            current_progress = {
+                "schema_version": 2,
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime()),
+                "stages": progress.get("stages", []),
+                "tasks": progress.get("tasks", []),
+                "validation": progress.get("validation", {}),
+                "freshness": {
+                    "engineering": "valid" if fresh else "stale",
+                    "organic": str((report or {}).get("scope_status") or "unknown"),
+                    "report": "fresh" if fresh else "stale",
+                },
+                "stale_reasons": _stale_reasons,
+            }
             return jsonify({
                 "ok": True,
                 "overview_reads_only": True,
+                "current_progress": current_progress,
+                "historical_reports": ([{"id": (latest or {}).get("run_id"),
+                                         "generated_at": (latest or {}).get("started_at"),
+                                         "stale_reasons": _stale_reasons}]
+                                       if latest else []),
                 "latest_job": latest,
                 "report": report,
                 "report_source": source,
@@ -1678,7 +619,7 @@ def install(app, namespace):
                 # 人工授权账本：面板据此显示「已批准/已否决」并决定按钮状态。
                 "approvals": {k: (v or {}).get("decision")
                               for k, v in (_qingyi_ops_state().get("approvals") or {}).items()},
-                # 接管真实状态（签字+前置全过=生效），不再用静态 authorization 冒充。
+                # 实际语气来源与独立的阶段验收并列呈现。
                 "takeover": _qingyi_takeover(),
                 **progress,
                 "authorization": {"stage3": False, "expression_control": False,
@@ -2091,43 +1032,13 @@ def install(app, namespace):
         except Exception as e:
             return jsonify({"error": str(e)[:150]}), 500
 
-    def _asset_version():
-        """用静态资源文件的 mtime 当版本号：文件一改 URL 就变，缓存不会读到旧内容。"""
-        try:
-            best = 0
-            d = Path(__file__).parent / "static"
-            for name in ("console.css", "console.js"):
-                f = d / name
-                if f.exists():
-                    best = max(best, int(f.stat().st_mtime))
-            return str(best or 1)
-        except Exception:
-            return "1"
-
     @app.route("/admin/assets/<name>", methods=["GET"])
     def admin_asset(name):
-        """控制台的 CSS/JS。
-
-        以前这两坨是内联在 console.html 里的（合计 95KB），
-        每次打开面板都要重新下载一遍。拆出来后浏览器能缓存，
-        日常访问只需拿 25KB 的 HTML。
-        """
-        if name not in ("console.css", "console.js"):
-            return ("not found", 404)
-        d = Path(__file__).parent / "static"
-        f = d / name
-        if not f.exists():
-            return ("not found", 404)
-        mime = "text/css; charset=utf-8" if name.endswith(".css") else \
-               "application/javascript; charset=utf-8"
-        body = f.read_text(encoding="utf-8")
-        # 用 app.make_response，避免依赖 flask.Response 是否被导入
-        resp = app.make_response(body)
-        resp.headers["Content-Type"] = mime
-        # 强缓存一天；URL 带 ?v=<mtime>，改了文件 URL 会变，不会读到旧版本
-        resp.headers["Cache-Control"] = "public, max-age=86400"
-        resp.headers["ETag"] = '"%s"' % _asset_version()
-        return resp
+        mime = ASSET_TYPES.get(name)
+        path = STATIC_DIR / name
+        if not mime or not path.is_file():
+            return "not found", 404
+        return send_file(path, mimetype=mime, max_age=86400, conditional=True)
 
     @app.after_request
     def _security_headers(resp):
@@ -2155,66 +1066,247 @@ def install(app, namespace):
             pass
         return resp
 
+    def _transport_mod():
+        try:
+            import sys as _sys
+            from pathlib import Path as _P
+            _bot = str(_P(__file__).resolve().parent.parent / "bot")
+            if _bot not in _sys.path:
+                _sys.path.insert(0, _bot)
+            import onebot_transport
+            return onebot_transport
+        except Exception:
+            return None
+
+    def _direct_chat_mod():
+        try:
+            import sys as _sys
+            from pathlib import Path as _P
+            _bot = str(_P(__file__).resolve().parent.parent / "bot")
+            if _bot not in _sys.path:
+                _sys.path.insert(0, _bot)
+            import direct_chat
+            return direct_chat
+        except Exception:
+            return None
+
+    def _read_bot_status_file():
+        data_dir = Path(os.getenv("DATA_DIR", "./data"))
+        st_file = Path(os.getenv("CEYLAN_BOT_STATUS_FILE", str(data_dir / "bot_status.json")))
+        try:
+            if st_file.is_file():
+                return json.loads(st_file.read_text(encoding="utf-8")) or {}
+        except Exception:
+            pass
+        return {}
+
+    def _collect_transport_status():
+        tmod = _transport_mod()
+        cfg = tmod.load_config() if tmod else {
+            "ws_url": "ws://127.0.0.1:3001", "redacted_url": "ws://127.0.0.1:3001",
+            "host": "127.0.0.1", "port": 3001, "backend_mode": "auto",
+            "backend_name": "OneBot v11", "qr_path": "", "qr_url": "",
+        }
+        port_ok = bool(tmod.tcp_endpoint_open(cfg["ws_url"], timeout=1.5)) if tmod else False
+        probe = {}
+        if port_ok and tmod:
+            probe = tmod.probe_onebot_ws(cfg["ws_url"], cfg.get("access_token"), timeout=3.0)
+        dc = _direct_chat_mod()
+        dc_snap = dc.snapshot(limit=1) if dc else {}
+        bot_st = _read_bot_status_file()
+        return {
+            "backend_mode": cfg["backend_mode"],
+            "backend_name": cfg["backend_name"],
+            "endpoint": cfg["redacted_url"],
+            "port_ok": port_ok,
+            "onebot_online": bool(probe.get("online")) if probe else bool(bot_st.get("online")),
+            "user_id": probe.get("user_id") or "",
+            "nickname": probe.get("nickname") or "",
+            "bot_transport": bot_st.get("transport") or {},
+            "direct_chat": {
+                "online": bool(dc_snap.get("brain_online")),
+                "pending": int(dc_snap.get("pending") or 0),
+                "heartbeat_age_sec": dc_snap.get("heartbeat_age_sec"),
+            },
+        }
+
+    @app.route("/admin/api/bot/transport/status", methods=["GET"])
+    def api_transport_status():
+        """OneBot 传输层 + 独立直连通道实时状态。"""
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        return jsonify({"ok": True, "data": _collect_transport_status()})
+
+    @app.route("/admin/api/bot/pipeline/telemetry", methods=["GET"])
+    def api_pipeline_telemetry():
+        """Dialogue V2 延迟、上下文体积与实时环境遥测（只读）。"""
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        data_dir = Path(os.getenv("DATA_DIR", "./data"))
+
+        def _load_json(filename: str) -> dict:
+            p = data_dir / filename
+            try:
+                if p.exists():
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    return raw if isinstance(raw, dict) else {}
+            except Exception:
+                pass
+            return {}
+
+        stats = _load_json("latency_stats.json")
+        today_key = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+        bucket = stats.get(today_key)
+        active_key = today_key
+        is_today = isinstance(bucket, dict)
+        if not is_today and stats:
+            keys = [k for k, v in stats.items() if isinstance(v, dict)]
+            if keys:
+                active_key = sorted(keys)[-1]
+                bucket = stats.get(active_key)
+        bucket = bucket if isinstance(bucket, dict) else {}
+        n_val = int(bucket.get("n") or 0)
+        avg_s = bucket.get("avg_s")
+        if avg_s is None and n_val > 0 and bucket.get("sum_s") is not None:
+            avg_s = round(float(bucket["sum_s"]) / n_val, 2)
+        stages_raw = bucket.get("stages_avg") if isinstance(bucket.get("stages_avg"), dict) else {}
+        latency = {
+            "day": active_key,
+            "is_today": is_today,
+            "n": n_val,
+            "avg_s": round(float(avg_s or 0.0), 2),
+            "max_s": round(float(bucket.get("max_s") or 0.0), 2),
+            "over": int(bucket.get("over") or 0),
+            "stages_avg": {
+                "pre": round(float(stages_raw.get("pre") or bucket.get("pre_s") or 0.0), 2),
+                "model": round(float(stages_raw.get("model") or bucket.get("model_s") or 0.0), 2),
+                "post": round(float(stages_raw.get("post") or bucket.get("post_s") or 0.0), 2),
+            },
+        }
+
+        snap = _load_json("prompt_snapshot.json")
+        def _snap_view(section: object) -> dict:
+            if not isinstance(section, dict):
+                return {"total_chars": 0, "messages_count": 0, "updated_at": ""}
+            return {
+                "total_chars": int(section.get("total_chars") or 0),
+                "messages_count": int(section.get("messages_count") or len(section.get("messages") or [])),
+                "updated_at": str(section.get("updated_at") or ""),
+            }
+
+        ambient = _load_json("life_ambient.json")
+        weather = ambient.get("weather") if isinstance(ambient.get("weather"), dict) else {}
+        return jsonify({
+            "ok": True,
+            "data": {
+                "latency": latency,
+                "prompt": {
+                    "group": _snap_view(snap.get("group")),
+                    "dm": _snap_view(snap.get("dm")),
+                },
+                "ambient": {
+                    "day": str(ambient.get("day") or ""),
+                    "city": str(ambient.get("city") or "香港"),
+                    "summary": str(weather.get("summary") or ""),
+                    "temp_c": weather.get("temp_c"),
+                },
+            },
+        })
+
     @app.route("/admin/api/bot/napcat/status", methods=["GET"])
     def api_napcat_status():
-        """NapCat 登录状态：在线 / 待扫码 / 容器没跑。"""
+        """OneBot / NapCat 登录状态：优先协议探活，仅在存在 napcat 容器时补充日志诊断。"""
         if not session.get("ceylan_admin"):
             return jsonify({"error": "unauthorized", "need_login": True}), 401
         import subprocess as _sp
-        out = {"state": "unknown", "port_ok": False, "online": False,
-               "has_qr": False, "qr_age": -1, "container": ""}
-        try:
-            r = _sp.run(["docker", "inspect", "napcat", "--format", "{{.State.Status}}"],
-                        capture_output=True, text=True, timeout=15)
-            out["container"] = (r.stdout or "").strip()
-        except Exception:
-            pass
-        # 3001 端口（OneBot WS）
-        try:
-            import socket as _sk
-            s1 = _sk.socket(); s1.settimeout(2)
-            s1.connect(("127.0.0.1", 3001)); s1.close()
-            out["port_ok"] = True
-        except Exception:
-            out["port_ok"] = False
-
-        # 日志判断：最近出现「二维码已保存」之后有没有「Adapter opened」
-        try:
-            r = _sp.run(["docker", "logs", "--tail", "60", "napcat"],
-                        capture_output=True, text=True, timeout=20)
-            txt = (r.stdout or "") + (r.stderr or "")
-            last_qr = txt.rfind("二维码已保存")
-            last_ok = max(txt.rfind("Adapter opened"), txt.rfind("适配器初始化完成"))
-            if last_qr > last_ok:
-                out["has_qr"] = True
-                out["state"] = "waiting_scan"
-            elif last_ok > 0:
+        tmod = _transport_mod()
+        cfg = tmod.load_config() if tmod else {
+            "ws_url": "ws://127.0.0.1:3001", "backend_mode": "auto", "backend_name": "OneBot v11"
+        }
+        mode = cfg.get("backend_mode", "auto")
+        out = {
+            "state": "unknown", "port_ok": False, "online": False,
+            "has_qr": False, "qr_age": -1, "container": "",
+            "backend_mode": mode, "backend_name": cfg.get("backend_name", "OneBot v11"),
+        }
+        out["port_ok"] = bool(tmod.tcp_endpoint_open(cfg["ws_url"], timeout=1.5)) if tmod else False
+        if out["port_ok"] and tmod:
+            probe = tmod.probe_onebot_ws(cfg["ws_url"], cfg.get("access_token"), timeout=3.0)
+            if probe.get("online"):
                 out["online"] = True
                 out["state"] = "online"
-            else:
-                out["state"] = "unknown"
-        except Exception:
-            pass
+                out["user_id"] = probe.get("user_id") or ""
+                out["nickname"] = probe.get("nickname") or ""
+
+        if mode != "onebot":
+            try:
+                r = _sp.run(["docker", "inspect", "napcat", "--format", "{{.State.Status}}"],
+                            capture_output=True, text=True, timeout=10)
+                out["container"] = (r.stdout or "").strip()
+            except Exception:
+                pass
+            if not out["online"] and out["container"]:
+                try:
+                    r = _sp.run(["docker", "logs", "--tail", "60", "napcat"],
+                                capture_output=True, text=True, timeout=15)
+                    txt = (r.stdout or "") + (r.stderr or "")
+                    last_qr = txt.rfind("二维码已保存")
+                    last_ok = max(txt.rfind("Adapter opened"), txt.rfind("适配器初始化完成"))
+                    if last_qr > last_ok:
+                        out["has_qr"] = True
+                        out["state"] = "waiting_scan"
+                    elif last_ok > 0:
+                        out["online"] = True
+                        out["state"] = "online"
+                except Exception:
+                    pass
+        else:
+            out["container"] = "external-onebot"
+            if not out["online"]:
+                out["state"] = "offline" if not out["port_ok"] else "waiting_scan"
+
         return jsonify({"ok": True, "data": out})
 
     @app.route("/admin/api/bot/napcat/qr", methods=["GET"])
     def api_napcat_qr():
-        """返回容器里最新的登录二维码 PNG。
-
-        容器内的 cache/ 没有挂载到宿主机（宿主机 /opt/napcat/cache 是旧文件），
-        所以每次现从容器拷，保证拿到的是当前有效的那张。
-        """
+        """返回最新登录二维码 PNG：优先通用 ONEBOT_QR_PATH/ONEBOT_QR_URL，否则回退 NapCat 容器。"""
         if not session.get("ceylan_admin"):
             return jsonify({"error": "unauthorized", "need_login": True}), 401
+        if session.get("ceylan_role") == "observer":
+            return jsonify({"error": "observer_readonly"}), 403
+        from flask import Response as _Resp
+        tmod = _transport_mod()
+        cfg = tmod.load_config() if tmod else {}
+        qr_path = str(cfg.get("qr_path") or "").strip()
+        if qr_path and os.path.isfile(qr_path):
+            with open(qr_path, "rb") as f:
+                data = f.read()
+            resp = _Resp(data, mimetype="image/png")
+            resp.headers["Cache-Control"] = "no-store, max-age=0"
+            return resp
+        qr_url = str(cfg.get("qr_url") or "").strip()
+        if qr_url:
+            from urllib.parse import urlparse as _up
+            parsed = _up(qr_url)
+            if parsed.scheme in ("http", "https") and (parsed.hostname or "") in ("127.0.0.1", "localhost", "::1"):
+                try:
+                    import urllib.request as _ur
+                    with _ur.urlopen(qr_url, timeout=8) as r:
+                        data = r.read(2 * 1024 * 1024)
+                    resp = _Resp(data, mimetype="image/png")
+                    resp.headers["Cache-Control"] = "no-store, max-age=0"
+                    return resp
+                except Exception as exc:
+                    return jsonify({"ok": False, "error": str(exc)[:120]}), 502
+
         import subprocess as _sp
-        import io as _io
         tmp = "/tmp/napcat_qr_%d.png" % int(__import__("time").time())
         try:
             r = _sp.run(["docker", "cp", "napcat:/app/napcat/cache/qrcode.png", tmp],
                         capture_output=True, text=True, timeout=25)
             if not os.path.isfile(tmp):
                 return jsonify({"ok": False,
-                                "error": "没拿到二维码（可能已登录或容器没跑）",
+                                "error": "没拿到二维码（可能已登录或协议端未运行）",
                                 "stderr": (r.stderr or "")[:120]}), 404
             with open(tmp, "rb") as f:
                 data = f.read()
@@ -2222,12 +1314,157 @@ def install(app, namespace):
                 os.unlink(tmp)
             except Exception:
                 pass
-            from flask import Response as _Resp
             resp = _Resp(data, mimetype="image/png")
             resp.headers["Cache-Control"] = "no-store, max-age=0"
             return resp
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)[:120]}), 500
+
+    # ---------- Independent Direct-Chat & PWA Channel ----------
+    @app.route("/admin/chat", methods=["GET"])
+    def admin_chat():
+        if not session.get("ceylan_admin"):
+            from flask import redirect as _redirect
+            return _redirect("/admin/login?next=/admin/chat")
+        from admin_skin import chat_page
+        return chat_page()
+
+    @app.route("/admin/manifest.webmanifest", methods=["GET"])
+    def admin_manifest():
+        from flask import Response as _Resp
+        bot_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "清漪"
+        manifest = {
+            "id": "/admin/chat",
+            "name": "%s · 直连通道" % bot_name,
+            "short_name": bot_name,
+            "description": "不依赖 QQ / NapCat 的独立安全直连对话桌面",
+            "start_url": "/admin/chat",
+            "scope": "/admin/",
+            "display": "standalone",
+            "orientation": "portrait-primary",
+            "background_color": "#030812",
+            "theme_color": "#030812",
+            "icons": [
+                {
+                    "src": "/admin/assets/chat-icon.svg",
+                    "sizes": "any",
+                    "type": "image/svg+xml",
+                    "purpose": "any maskable",
+                }
+            ],
+        }
+        return _Resp(
+            json.dumps(manifest, ensure_ascii=False),
+            mimetype="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.route("/admin/sw.js", methods=["GET"])
+    def admin_sw():
+        from flask import Response as _Resp
+        from admin_skin import asset_version as _av
+        ver = _av()
+        sw_code = """const CACHE_NAME = 'qingyi-chat-%s';
+const SHELL = ['/admin/assets/chat.css?v=%s', '/admin/assets/chat.js?v=%s', '/admin/assets/chat-icon.svg?v=%s'];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/admin/api/') || url.pathname === '/admin/chat') return;
+  if (url.pathname.startsWith('/admin/assets/')) {
+    e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  }
+});
+""" % (ver, ver, ver, ver)
+        resp = _Resp(sw_code, mimetype="application/javascript")
+        resp.headers["Service-Worker-Allowed"] = "/admin/"
+        resp.headers["Cache-Control"] = "no-cache, max-age=0"
+        return resp
+
+    @app.route("/admin/api/direct-chat/history", methods=["GET"])
+    def api_direct_chat_history():
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        dc = _direct_chat_mod()
+        if dc is None:
+            return jsonify({"error": "direct_chat module unavailable"}), 500
+        after_id = (request.args.get("after") or "").strip()
+        try:
+            limit = int(request.args.get("limit") or 80)
+        except Exception:
+            limit = 80
+        snap = dc.snapshot(limit=limit, after_id=after_id)
+        bot_st = _read_bot_status_file()
+        snap["onebot_online"] = bool(bot_st.get("online"))
+        snap["backend_name"] = (bot_st.get("transport") or {}).get("backend") or "OneBot v11"
+        snap["ok"] = True
+        return jsonify(snap)
+
+    @app.route("/admin/api/direct-chat/send", methods=["POST"])
+    def api_direct_chat_send():
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        if session.get("ceylan_role") == "observer":
+            return jsonify({"error": "observer_readonly"}), 403
+        dc = _direct_chat_mod()
+        if dc is None:
+            return jsonify({"error": "direct_chat module unavailable"}), 500
+        text = ""
+        image_marks = []
+        if request.content_type and "multipart/form-data" in request.content_type.lower():
+            text = str(request.form.get("text") or "").strip()
+            mod = _media()
+            files = request.files.getlist("image") or request.files.getlist("photo") or request.files.getlist("file")
+            if not files:
+                single = request.files.get("photo") or request.files.get("image") or request.files.get("file")
+                files = [single] if single else []
+            for f in files[:4]:
+                if not f or not getattr(f, "filename", ""):
+                    continue
+                if mod is None:
+                    return jsonify({"error": "media_upload 不可用"}), 500
+                try:
+                    body = f.read()
+                    saved = mod.save_upload(body, str(f.filename or ""))
+                    mark = mod.token(saved)
+                    if mark:
+                        image_marks.append(mark)
+                except Exception as exc:
+                    return jsonify({"error": "图片校验失败: " + str(exc)[:80]}), 400
+        else:
+            body = request.get_json(silent=True) or {}
+            text = str(body.get("text") or "").strip()
+            raw_marks = body.get("images") or []
+            if isinstance(raw_marks, list) and raw_marks:
+                mod = _media()
+                for m in raw_marks[:4]:
+                    if mod and mod.resolve(str(m)):
+                        image_marks.append(str(m))
+        if not text and not image_marks:
+            return jsonify({"error": "empty"}), 400
+        rec = dc.enqueue_user_message(text=text, images=image_marks)
+        if not rec:
+            return jsonify({"error": "empty"}), 400
+        return jsonify({"ok": True, "message": rec["message"], "request_id": rec["request_id"]})
+
+    @app.route("/admin/api/direct-chat/clear", methods=["POST"])
+    def api_direct_chat_clear():
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        if session.get("ceylan_role") == "observer":
+            return jsonify({"error": "observer_readonly"}), 403
+        dc = _direct_chat_mod()
+        if dc is None:
+            return jsonify({"error": "direct_chat module unavailable"}), 500
+        ok = dc.clear_history()
+        return jsonify({"ok": bool(ok)})
 
     @app.route("/admin/api/bot/tokens", methods=["GET"])
     def api_tokens():

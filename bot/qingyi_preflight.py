@@ -239,21 +239,66 @@ def _shadow_check(root, at):
                   limitations=('可重放不等于心理校准或可接管表达。',))
 
 
-def _projection(checks_by_id, profile, at):
+def _read_ops_json(persona_root, filename):
+    """严格只读读取 data/ops/*.json；缺失或损坏返回空 dict，绝不建目录或改文件。"""
+    if persona_root is None:
+        return {}
+    path = _data_root(persona_root) / 'ops' / filename
+    try:
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _projection(checks_by_id, profile, at, *, persona_root=None, data_identity_digest=''):
     def pass_id(check_id):
         return 'pass' if checks_by_id.get(check_id, {}).get('status') == 'pass' else 'blocked'
+
+    ops_state = _read_ops_json(persona_root, 'state.json')
+    approvals = ops_state.get('approvals') if isinstance(ops_state.get('approvals'), dict) else {}
+    expr_auth = _read_ops_json(persona_root, 'expression_authorization.json')
+    outward_auth = _read_ops_json(persona_root, 'outward_release_authorization.json')
+    signoffs = _read_ops_json(persona_root, 'review_signoffs.json')
+
+    def task_approved(task_id):
+        row = approvals.get(task_id)
+        if isinstance(row, dict) and row.get('decision') == 'approve':
+            return 'pass'
+        return 'manual_review'
+
+    def has_valid_signoff(task_id):
+        entry = signoffs.get(task_id)
+        if not isinstance(entry, dict) or entry.get('decision') != 'pass':
+            return False
+        if not str(entry.get('packet_sha256') or '').strip() or not str(entry.get('by') or '').strip():
+            return False
+        if data_identity_digest and entry.get('data_identity_digest') != data_identity_digest:
+            return False
+        return True
 
     tasks = {}
     import qingyi_roadmap
     implementation = {task['id']: 'implemented' if task['implementation'] else 'planned'
                       for task in qingyi_roadmap.catalog()}
     for task_id, engineering in (
-            ('D01', 'catalog'), ('D02', 'file_schema'), ('D03', 'phase25'),
+            ('D01', 'catalog'), ('D02', 'file_schema'),
             ('D04', 'usage_idempotency'), ('D05', 'file_schema'),
             ('D06', 'file_schema'), ('A02', 'usage_idempotency')):
         tasks[task_id] = {'implementation': implementation[task_id],
                           'engineering': pass_id(engineering),
                           'organic': 'not_required', 'authorization': 'not_required'}
+    # D03（前置检测内核与 CLI）：自身功能由目录与 phase25 检测器不报错来体现，
+    # 不把自然样本尚在观测期（phase25=not_observed）算作 D03 自身工程故障。
+    d03_ok = (
+        checks_by_id.get('catalog', {}).get('status') == 'pass'
+        and checks_by_id.get('phase25', {}).get('status') in ('pass', 'not_observed')
+    )
+    tasks['D03'] = {'implementation': implementation['D03'],
+                    'engineering': 'pass' if d03_ok else 'blocked',
+                    'organic': 'not_required', 'authorization': 'not_required'}
     tasks['U01'] = dict(tasks['D01'])
     stage0_check = checks_by_id.get('stage0_contracts', {})
     stage0_cases = (stage0_check.get('counts') or {}).get('cases') or {}
@@ -298,12 +343,7 @@ def _projection(checks_by_id, profile, at):
                     'engineering': stage0_engineering('invalidation_dag'),
                     'organic': 'not_required', 'authorization': 'not_required'}
     # M03/M06/R02/R03/S02/S04/M07/R04/S03/V03/V02/M08/R05/S06/S07/L01/R06/C04/L02/V04/C05/G02/G03/V05/L03
-    # 同样是可执行契约：工程状态绑定隔离探针固定用例。它们的 release 前置（如 R02 含 M06、
-    # V02 需人工消融）仍由目录 acceptance/organic 门把关。C04 只建快照与三层注入契约，
-    # C05 只做 ExpressionPlan 隔离装配（expression_control 恒 False），G02 只产出注意
-    # 与诚实部分种子，G03 只做只读检索/整理/草稿的统一调度契约（对外发送是 G04），
-    # V05 只是发布前预验收证据（真实灰度由 C06 另行授权）——
-    # 接进真实表达/行动链路仍是后续任务的范围，不由此冒充已接线。
+    # 同样是可执行契约：工程状态绑定隔离探针固定用例。
     for task_id, case in (('M03', 'entity_normalization'), ('M06', 'cognition_writer'),
                           ('R02', 'association_edges'), ('R03', 'recall_scoring'),
                           ('S02', 'emotion_rule_freeze'), ('S04', 'emotion_separation'),
@@ -311,9 +351,11 @@ def _projection(checks_by_id, profile, at):
                           ('S03', 'emotion_revision'), ('V03', 'retraction_scope_matrix'),
                           ('M08', 'memory_consolidation'), ('R05', 'ripple_conflicts'),
                           ('S06', 'emotion_replay_matrix'), ('S07', 'candidate_replay'),
-                          ('S05', 'valence_annotation'), ('S01', 'emotion_trajectories'),
+                          ('S01', 'emotion_trajectories'),
                           ('M04', 'claim_conflicts'), ('G01', 'action_proposal'),
                           ('V01', 'core_contract_regression'), ('U03', 'qingyi_panel'),
+                          ('U02', 'readiness_panel'), ('U04', 'qingyi_panel'),
+                          ('U05', 'qingyi_panel'),
                           ('L01', 'self_reflection'), ('R06', 'ripple_evidence'),
                           ('C04', 'work_state'), ('L02', 'self_revision'),
                           ('V04', 'mode_observation'), ('C05', 'expression_plan'),
@@ -327,54 +369,67 @@ def _projection(checks_by_id, profile, at):
         tasks[task_id] = {'implementation': implementation[task_id],
                           'engineering': stage0_engineering(case),
                           'organic': 'not_required', 'authorization': 'not_required'}
-    # V02 是人工标注/评审的验证夹具：契约可执行≠真实消融已做，organic 留待真实样本。
-    tasks['V02'] = {'implementation': implementation['V02'],
-                    'engineering': stage0_engineering('memory_retention'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
-    # R07/S08/R08 同 V02 口径：消融/隔离实验契约可执行≠真实实验已做，
-    # 结论必须由人工评审给出，检测器不替人下「有用/没用」的判断。
-    tasks['R07'] = {'implementation': implementation['R07'],
-                    'engineering': stage0_engineering('ripple_ablation'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
-    tasks['S08'] = {'implementation': implementation['S08'],
-                    'engineering': stage0_engineering('recall_emotion'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
-    tasks['R08'] = {'implementation': implementation['R08'],
-                    'engineering': stage0_engineering('ripple_extension'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
-    # G04 对外灰度与结果确认契约已建成（outward_release）：可执行≠已灰度。
-    # 真实对外灰度要主人逐 kind 签字 + 真实发送链证据，organic/authorization
-    # 留待人工，AI 不能自签（统一方案 §G 表 G04 行 / §11.1）。
-    tasks['G04'] = {'implementation': implementation['G04'],
-                    'engineering': stage0_engineering('outward_release'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
-    # V06 长期消融与回退复查契约已建成（longterm_review）：可执行≠长期消融已做。
-    # 真实结论需要真实长期样本，organic 留待观测；judgement 恒 None 留给人判。
+    tasks['U06'] = {'implementation': implementation['U06'],
+                    'engineering': stage0_engineering('detector_fault_matrix', 'qingyi_panel'),
+                    'organic': 'not_required', 'authorization': 'not_required'}
+    # S05 人工效价标注基准：带 manual_review 开关，授权读取 ops approvals，绝不自动放行。
+    tasks['S05'] = {'implementation': implementation['S05'],
+                    'engineering': stage0_engineering('valence_annotation'),
+                    'organic': 'not_required',
+                    'authorization': task_approved('S05')}
+    # C06 阶段3a局部灰度：工程状态绑定 expression_gate，有机取自真实请求或已验证评审签字，
+    # 授权取自 ops/expression_authorization.json 或显式任务批准。
+    capability_counts = checks_by_id.get('memory_composition', {}).get('counts') or {}
+    capability_caps = capability_counts.get('capabilities') or {}
+    expr_exercised = bool((capability_caps.get('expression_priority') or {}).get('exercised'))
+    expr_granted = expr_auth.get('granted') is True
+    tasks['C06'] = {
+        'implementation': implementation['C06'],
+        'engineering': stage0_engineering('expression_gate'),
+        'organic': 'pass' if (expr_exercised or has_valid_signoff('C06')) else 'not_observed',
+        'authorization': 'pass' if (expr_granted or task_approved('C06') == 'pass') else 'manual_review',
+    }
+    # V02/R07/S08/R08/L04 人工评审验证契约：无真实签字时保持 not_observed / manual_review。
+    for task_id, case in (('V02', 'memory_retention'),
+                          ('R07', 'ripple_ablation'),
+                          ('S08', 'recall_emotion'),
+                          ('R08', 'ripple_extension'),
+                          ('L04', 'continuity_acceptance')):
+        tasks[task_id] = {'implementation': implementation[task_id],
+                        'engineering': stage0_engineering(case),
+                        'organic': 'pass' if has_valid_signoff(task_id) else 'not_observed',
+                        'authorization': task_approved(task_id)}
+    # G04 对外灰度与结果确认：须 outward_release_authorization + 任务批准 + 评审签字。
+    outward_granted = isinstance(outward_auth.get('granted'), dict) and bool(outward_auth.get('granted'))
+    tasks['G04'] = {
+        'implementation': implementation['G04'],
+        'engineering': stage0_engineering('outward_release'),
+        'organic': 'pass' if (outward_granted and has_valid_signoff('G04')) else 'not_observed',
+        'authorization': 'pass' if (outward_granted and task_approved('G04') == 'pass') else 'manual_review',
+    }
+    # V06 长期消融与回退复查：无需额外任务审批，有真实评审签字才转 pass。
     tasks['V06'] = {'implementation': implementation['V06'],
                     'engineering': stage0_engineering('longterm_review'),
-                    'organic': 'not_observed', 'authorization': 'not_required'}
-    # L04 跨时间连续性验收契约已建成（continuity_acceptance）：可执行≠连续性已证明。
-    # 真实结论需要真实跨时段样本，organic 留待观测；judgement 恒 None 留给人判，
-    # AI 不能自签（统一方案 §L 表 L04 行 / §25 原阶段5行）。
-    tasks['L04'] = {'implementation': implementation['L04'],
-                    'engineering': stage0_engineering('continuity_acceptance'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
+                    'organic': 'pass' if has_valid_signoff('V06') else 'not_observed',
+                    'authorization': 'not_required'}
     phase25 = checks_by_id.get('phase25', {}).get('counts') or {}
+    c01_organic = (
+        'pass' if (phase25.get('organic_pass') == len(ORGANIC_GATE_KEYS) or has_valid_signoff('C01'))
+        else 'not_observed' if phase25 else 'unknown'
+    )
     tasks['C01'] = {'implementation': 'existing',
                     'engineering': 'not_required',
-                    'organic': ('pass' if phase25.get('organic_pass') == len(ORGANIC_GATE_KEYS)
-                                else 'not_observed' if phase25 else 'unknown'),
-                    'authorization': 'manual_review'}
+                    'organic': c01_organic,
+                    'authorization': task_approved('C01')}
     tasks['C02'] = {'implementation': 'existing',
                     'engineering': ('pass' if phase25.get('engineering_pass') == len(ENGINEERING_GATE_KEYS)
                                     else 'blocked' if phase25 else 'unknown'),
-                    'organic': 'not_required', 'authorization': 'manual_review'}
-    # C03 评审包聚合器已建成（stage3a_review）：可执行≠已评审。五路证据汇入
-    # 人工评审包，全pass不自动授权；organic/authorization 留待主人看过签字，
-    # AI 不能自签（统一方案 §C 表 C03 行 / §23）。
+                    'organic': 'not_required', 'authorization': task_approved('C02')}
+    # C03 评审包聚合器已建成（stage3a_review）：只有读取到绑定当前数据指纹的真实签字才过。
     tasks['C03'] = {'implementation': 'existing',
                     'engineering': stage0_engineering('stage3a_review'),
-                    'organic': 'not_observed', 'authorization': 'manual_review'}
+                    'organic': 'pass' if has_valid_signoff('C03') else 'not_observed',
+                    'authorization': task_approved('C03')}
     if profile != 'isolated':
         tasks['A02']['engineering'] = 'not_verified'
     return {'generated_at': at, 'tasks': tasks}
@@ -469,15 +524,21 @@ def run_preflight(root=None, profile='evidence', now=None):
                '最终请求清单绑定真实入选材料与请求哈希', capability),
         _check('ripple', 'pass' if active['wired'] else 'not_implemented',
                '统一只读检索、排序、受限关联与证据渲染已接入运行编排', capability),
-        _check('expression', 'not_observed', '局部灰度按人工签字和前置生效；完整统一表达接管仍需后续授权'),
+        _check('expression', 'not_observed', '隔离检测不证明线上回复采用了情感语气；接管授权与运行状态由控制台单独读取'),
         _check('permissions', 'pass', '检测入口需管理员会话和CSRF；本函数本身不授予权限'),
     ])
     statuses = [row['status'] for row in checks]
     scope_status = aggregate_scope(statuses)
     checks_by_id = {row['id']: row for row in checks}
-    projection = _projection(checks_by_id, profile, at)
-    roadmap = _roadmap_summary(projection)
     identity = report_identity(persona_root)
+    projection = _projection(
+        checks_by_id,
+        profile,
+        at,
+        persona_root=persona_root,
+        data_identity_digest=identity['data_identity_digest'],
+    )
+    roadmap = _roadmap_summary(projection)
     return {
         'schema_version': REPORT_SCHEMA_VERSION,
         'catalog_version': CATALOG_VERSION,

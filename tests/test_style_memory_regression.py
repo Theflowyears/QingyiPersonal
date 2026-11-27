@@ -29,6 +29,21 @@ class MemoryPromptBoundaryTests(unittest.TestCase):
                                  '用户偏好或强制表达指令', '不确定不写'):
                     self.assertIn(boundary, prompt)
 
+    def test_periodic_group_compaction_uses_incremental_force_false(self):
+        source = Path(bridge.__file__).read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        fn = next(node for node in tree.body
+                  if isinstance(node, ast.AsyncFunctionDef) and node.name == 'periodic_group_memory_compaction')
+        calls = [node for node in ast.walk(fn)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == 'compact_group_memory_once']
+        self.assertTrue(calls)
+        for call in calls:
+            force_kw = next((kw for kw in call.keywords if kw.arg == 'force'), None)
+            self.assertIsNotNone(force_kw)
+            self.assertIsInstance(force_kw.value, ast.Constant)
+            self.assertIs(force_kw.value.value, False)
+
 
 class OpeningTests(unittest.TestCase):
     def test_longest_lead(self):

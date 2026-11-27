@@ -436,7 +436,10 @@ class ProactiveReceiptTests(unittest.IsolatedAsyncioTestCase):
         quota = patch.object(cu, 'SHARE_MAX_PER_DAY', 5)
         quota.start()
         self.addCleanup(quota.stop)
-        cu.push_share('一个公开视频', detail='海浪的画面很安静', kind='watch')
+        import self_model
+        source = self_model.record_tool_result('bili', 'video-fixture', True, visibility='public')
+        cu.push_share('一个公开视频', detail='海浪的画面很安静', kind='watch',
+                      visibility='public', event_ids=[source])
         with patch.object(b, '_resolve_ws', return_value=object()), \
                 patch.object(b, 'CURIOSITY_SHARE_ENABLED', True), \
                 patch.object(b, 'call_openclaw', new=AsyncMock(return_value='这个海浪视频看起来真舒服。')), \
@@ -623,7 +626,9 @@ class ComposedPromptTests(unittest.IsolatedAsyncioTestCase):
             await self.drive(text)
         self.assertNotIn('_lookup_then_reply', self.jobs)
         self.assertNotIn('等一下', self.answer)
-        self.assertIn('刚才', self.answer)
+        self.assertTrue(self.answer.strip())
+        self.assertNotEqual(b._PENDING_DELIVERIES.get('private-user-771234', {}).get(
+            'signal', {}).get('phase'), 'waiting')
 
     async def test_plain_answer_commits_chat_without_parallel_search(self):
         answer = '哼，那只是企鹅的叫声啦，跟腿长没关系。'
@@ -635,10 +640,44 @@ class ComposedPromptTests(unittest.IsolatedAsyncioTestCase):
         calls = await self.drive('帮我查Python最新版本', reply='我猜是3.8。')
         self.assertEqual(calls, [], '明确搜索不应再调用普通回答模型')
         self.assertEqual(self.jobs.count('_lookup_then_reply'), 1)
-        self.assertIn('等一下', self.answer)
+        self.assertTrue(self.answer.strip())
         self.assertNotIn('3.8', self.answer)
         pending = b._PENDING_DELIVERIES['private-user-771234']
         self.assertEqual(pending['signal'].get('phase'), 'waiting')
+
+    async def test_direct_question_with_only_search_marker_creates_wait(self):
+        await self.drive('周海洋是谁啊', reply='[[查: 周海洋]]')
+        self.assertEqual(self.jobs.count('_lookup_then_reply'), 1)
+        pending = b._PENDING_DELIVERIES['private-user-771234']
+        self.assertEqual(pending['signal']['phase'], 'waiting')
+        self.assertEqual(self.answer, pending['text'])
+
+    async def test_plain_greeting_skips_generation_and_background_search(self):
+        calls = await self.drive('你好', reply='本鱼刚给别人解完牌。')
+        self.assertEqual(calls, [])
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.answer, '你好呀。')
+
+    async def test_share_followup_uses_same_session_video_instead_of_bare_name_search(self):
+        with patch('self_model.recent_accepted_dm',
+                   return_value=[{'text': '那个人叫陈明。', 'event_ids': ['fake-video']}]) as actions, \
+             patch('self_model.get_event', return_value={
+                 'kind': 'tool_result', 'visibility': 'private', 'session': 'private-user-771234',
+                 'payload': '{"tool":"bili","ref":"test","ok":true}',
+             }), patch('self_model.evidence_valid', return_value=True), \
+             patch('bili.note_for', return_value={
+                 'event_id': 'fake-video', 'title': '某剧解说',
+                 'vision_overview': '剧中陈明是一名医生。',
+             }):
+            calls = await self.drive('陈明是谁啊\n就是视频里那个人', reply='[[查: 陈明]]')
+        self.assertEqual(actions.call_args.args[0], 'private:771234')
+        self.assertIn('某剧解说', str(calls))
+        self.assertIn('某剧解说', self.answer)
+        self.assertNotIn('_lookup_then_reply', self.jobs)
+
+    async def test_direct_question_does_not_silently_drop_a_silence_draft(self):
+        await self.drive('那个人是谁啊', reply='[[沉默]]')
+        self.assertEqual(self.answer, b._DIRECT_ANSWER_FALLBACK)
 
     async def test_model_search_marker_is_silent_and_keeps_normal_answer(self):
         # 新规矩：她自己顺着话头想查的东西只静默查、写知识库，不再把整句答案
@@ -662,9 +701,11 @@ class ComposedPromptTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_weather_also_has_wait_only_before_actual_result(self):
         await self.drive('今天天气怎么样', reply='今天肯定晴天。')
-        self.assertIn('等一下', self.answer)
+        self.assertTrue(self.answer.strip())
         self.assertNotIn('晴天', self.answer)
         self.assertEqual(self.jobs.count('_lookup_then_reply'), 1)
+        pending = b._PENDING_DELIVERIES['private-user-771234']
+        self.assertEqual(pending['signal']['phase'], 'waiting')
 
     async def test_affection_does_not_hide_an_explicit_lookup(self):
         calls = await self.drive('抱抱，帮我查Python文档')

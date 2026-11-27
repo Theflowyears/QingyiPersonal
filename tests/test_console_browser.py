@@ -305,7 +305,7 @@ window.addEventListener('load', function(){
       throw new Error('删完悬浮窗还挂着');
     mark('stickerDeleteTwoStep');
 
-    // 模型矩阵：视频卡必须在，九张卡等高
+    // 模型矩阵：视频卡必须在，同一行的卡对齐；各行可按内容取高度。
     document.querySelector('[data-view="models"]').click();
     await waitFor(function(){
       return !!document.querySelector('#md-roles .role-card[data-role="video"]');
@@ -313,8 +313,16 @@ window.addEventListener('load', function(){
     var vc=document.querySelector('#md-roles .role-card[data-role="video"]');
     if(vc.textContent.indexOf('qwen3.8-omni-flash')<0)
       throw new Error('视频卡没显示实际模型：' + vc.textContent);
-    if(spread(hs('#md-roles .role-card'))>1)
-      throw new Error('模型卡高度不一致：' + hs('#md-roles .role-card').join(','));
+    var modelRows={};
+    var modelCards=document.querySelectorAll('#md-roles .role-card');
+    if(modelCards.length!==9) throw new Error('模型卡数量不正确：'+modelCards.length);
+    modelCards.forEach(function(card){
+      var rect=card.getBoundingClientRect(), row=Math.round(rect.top);
+      (modelRows[row]||(modelRows[row]=[])).push(rect.height);
+    });
+    Object.values(modelRows).forEach(function(heights){
+      if(spread(heights)>1) throw new Error('同一行的模型卡没对齐：'+heights.join(','));
+    });
     mark('modelVideo');
 
     document.querySelector('[data-view="visits"]').click();
@@ -832,6 +840,31 @@ window.addEventListener('load', async function(){
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=5)
+
+    def test_navigation_preserves_deep_links_and_history(self):
+        self.run_browser('navigation-history', r'''
+    var hero = document.querySelector('.overview-hero [data-open-view]');
+    assert(hero && hero.dataset.openView === 'qingyi', 'overview shortcut is missing');
+    var scanner = document.querySelector('.overview-hero .hud-sweep');
+    assert(scanner && scanner.getBoundingClientRect().width > 50, 'scanner is missing');
+    assert(!document.querySelector('.overview-hero img, .overview-hero [data-portrait]'), 'artwork remains in the hero');
+    hero.click();
+    await waitFor(function(){return location.hash === '#qingyi';}, 'shortcut did not update the URL');
+    assert(document.getElementById('qingyi-panel-takeover').classList.contains('on'), 'emotion control did not open');
+    assert(document.querySelector('[aria-current="page"]').dataset.view === 'qingyi', 'navigation selection disagrees');
+    click('models');
+    assert(location.hash === '#models', 'models URL is not shareable');
+    history.back();
+    await waitFor(function(){return document.getElementById('view-qingyi').classList.contains('on');},
+      'browser back failed to restore the previous page');
+    location.hash = 'memory';
+    await waitFor(function(){return document.getElementById('view-memory').classList.contains('on');},
+      'deep link did not activate the correct page');
+    assert(document.querySelectorAll('.nav-item[aria-current="page"]').length === 1, 'multiple pages are active');
+    assert(!performance.getEntriesByType('resource').some(function(entry){
+      return /\/(?:harbor-light|perlica-cutout|amiya|rosmontis|suzuran)\./.test(entry.name);
+    }), 'console still fetches character assets');
+''')
 
     def test_transient_html_502_recovers_without_a_second_click(self):
         # Removing safe GET retry leaves the real sticker grid empty.

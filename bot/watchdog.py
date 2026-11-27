@@ -214,21 +214,31 @@ def _probe_extra():
     return {}
 
 
+def _onebot_endpoint():
+    try:
+        import onebot_transport
+        cfg = onebot_transport.load_config()
+        return cfg["host"], int(cfg["port"]), cfg["backend_name"], cfg["backend_mode"]
+    except Exception:
+        return "127.0.0.1", 3001, "OneBot v11", "auto"
+
+
 def collect_issues(web=None):
     """返回 [(级别, 代码, 描述, 能否自愈)]"""
     issues = []
+    ob_host, ob_port, ob_name, ob_mode = _onebot_endpoint()
 
     if not _service_active("qqbot"):
         issues.append(("error", "qqbot_down", "qqbot 服务未运行", True))
     else:
-        if not _port_open(3001):
+        if not _port_open(ob_port, host=ob_host):
             issues.append(("warn", "napcat_down",
-                           "NapCat 的 3001 端口没监听（QQ 掉线或 NapCat 挂了）", False))
+                           "%s 的 %s:%d 端口没监听（QQ 掉线或协议端未启动）" % (ob_name, ob_host, ob_port), False))
         else:
             ok, _ = _bot_connected_recently()
             if not ok:
                 issues.append(("warn", "bot_disconnected",
-                               "bot 与 NapCat 的连接断了（正在重连）", False))
+                               "bot 与 %s 的连接断了（正在重连）" % ob_name, False))
 
     web = _web_health() if web is None else web
     if not web["local"]["ok"]:
@@ -489,6 +499,8 @@ def status():
     st = _load_state()
     web = _web_health()
     issues = collect_issues(web)
+    ob_host, ob_port, ob_name, ob_mode = _onebot_endpoint()
+    ob_label = "NapCat 3001" if (ob_mode == "napcat" or (ob_mode == "auto" and ob_port == 3001 and ob_host == "127.0.0.1")) else ("%s %d" % (ob_name, ob_port))
     return {
         "status": "ok" if not issues else "bad",
         "web": web,
@@ -496,8 +508,8 @@ def status():
                     "auto_fix": f} for l, c, d, f in issues],
         "checklist": [
             {"name": "qqbot 服务", "ok": _service_active("qqbot")},
-            {"name": "NapCat 3001", "ok": _port_open(3001)},
-            {"name": "bot ↔ NapCat", "ok": _bot_connected_recently()[0]},
+            {"name": ob_label, "ok": _port_open(ob_port, host=ob_host)},
+            {"name": "bot ↔ %s" % ("NapCat" if ob_mode == "napcat" else "OneBot"), "ok": _bot_connected_recently()[0]},
             {"name": "后台源站 HTTP", "ok": web["local"]["ok"]},
             {"name": "公网入口（服务器线路）", "ok": web["public"]["ok"]},
         ],

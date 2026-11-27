@@ -79,9 +79,12 @@ class MismatchTests(unittest.TestCase):
 class WiringLockTests(unittest.TestCase):
     def test_group_send_runs_cross_check(self):
         with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn("claim_check", src)
-        self.assertIn("cross_check(", src)
+            b_src = f.read()
+        with io.open(os.path.join(BOT, "reply_delivery.py"), encoding="utf-8") as f:
+            d_src = f.read()
+        self.assertIn("reply_delivery.prepare_outbound_text(", b_src)
+        self.assertIn("claim_check", d_src)
+        self.assertIn("cross_check(", d_src)
 
     def test_module_resolves_no_paths_at_import(self):
         # 纯函数模块：不落盘、不读环境，也就不存在路径冻结问题。

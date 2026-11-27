@@ -12,7 +12,17 @@ import time
 
 from ceylan_fun_core import DEFAULTS, revision, validate_command, validate_settings
 
-ROOT = Path(os.getenv('CEYLAN_FUN_DIR', './data/fun-v6'))
+_INIT_ROOT = Path(os.getenv('CEYLAN_FUN_DIR', './data/fun-v6'))
+ROOT = _INIT_ROOT
+
+
+def _root():
+    if ROOT != _INIT_ROOT:
+        return ROOT
+    env_dir = os.getenv('CEYLAN_FUN_DIR', '').strip()
+    if env_dir:
+        return Path(env_dir)
+    return Path(os.getenv('DATA_DIR', './data')) / 'fun-v6'
 SETTINGS = dict(DEFAULTS)
 LEDGER = {}
 STARTED = time.time()
@@ -120,13 +130,13 @@ def title():
 
 
 def save():
-    trim_state(); atomic(ROOT/'activity.json', STATE)
+    trim_state(); atomic(_root()/'activity.json', STATE)
 
 
 def load():
     global STATE
     try:
-        value = json.loads((ROOT/'activity.json').read_text(encoding='utf-8'))
+        value = json.loads((_root()/'activity.json').read_text(encoding='utf-8'))
         if isinstance(value, dict) and value.get('version') == 1:
             STATE = value
     except (OSError, ValueError, TypeError):
@@ -135,7 +145,7 @@ def load():
 
 def load_settings():
     try:
-        value = {**DEFAULTS, **json.loads((ROOT/'settings.json').read_text(encoding='utf-8'))}
+        value = {**DEFAULTS, **json.loads((_root()/'settings.json').read_text(encoding='utf-8'))}
         SETTINGS.update(validate_settings(value))
     except FileNotFoundError:
         pass
@@ -144,7 +154,8 @@ def load_settings():
 
 
 def process_commands():
-    inbox = ROOT/'inbox'; inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = _root()
+    inbox = root/'inbox'; inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
     for path in sorted(inbox.glob('*.json'))[:5]:
         result = {'time': time.time()}
         try:
@@ -157,9 +168,9 @@ def process_commands():
                 path.unlink(missing_ok=True); continue
             if command['revision'] != revision(SETTINGS):
                 raise ValueError('设置已变化，请刷新后重试')
-            backup = ROOT/'backups'/ident; backup.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if (ROOT/'settings.json').exists(): shutil.copy2(ROOT/'settings.json', backup/'settings.json')
-            atomic(ROOT/'settings.json', command['settings']); SETTINGS.update(command['settings'])
+            backup = root/'backups'/ident; backup.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if (root/'settings.json').exists(): shutil.copy2(root/'settings.json', backup/'settings.json')
+            atomic(root/'settings.json', command['settings']); SETTINGS.update(command['settings'])
             result.update(status='done', message='互动设置已生效', backup=str(backup))
         except ValueError as exc:
             result.update(status='failed', message=str(exc))
@@ -169,9 +180,9 @@ def process_commands():
             result.setdefault('id', path.stem)
         LEDGER[result['id']] = result
         while len(LEDGER) > 100: LEDGER.pop(next(iter(LEDGER)))
-        atomic(ROOT/'ledger.json', LEDGER)
+        atomic(root/'ledger.json', LEDGER)
         path.unlink(missing_ok=True)
-    backups = ROOT/'backups'
+    backups = root/'backups'
     if backups.exists():
         for old in sorted(backups.iterdir(), key=lambda p: p.stat().st_mtime)[:-20]: shutil.rmtree(old)
 
@@ -190,14 +201,14 @@ def snapshot(runtime):
             'days': days, 'groups': groups[:100], 'mood': mood(), 'title': title(),
             'quiet_active': quiet_active(), 'achievements': achievements(),
             'acks': list(LEDGER.values())[-50:]}
-    atomic(ROOT/'state.json', data)
+    atomic(_root()/'state.json', data)
 
 
 def install(ns, runtime):
     if ns.get('_fun_v6'): return
-    ns['_fun_v6'] = True; ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ns['_fun_v6'] = True; _root().mkdir(parents=True, exist_ok=True, mode=0o700)
     load(); load_settings()
-    try: LEDGER.update(json.loads((ROOT/'ledger.json').read_text(encoding='utf-8')))
+    try: LEDGER.update(json.loads((_root()/'ledger.json').read_text(encoding='utf-8')))
     except (OSError, ValueError, TypeError): pass
 
     group_handler = ns['handle_group_message']
