@@ -3641,9 +3641,9 @@
         return (arr||[]).map(function(x){ return '<span class="chip ' + cls + '">' + esc(x) + '</span>'; }).join('');
       };
       rbox.innerHTML =
-        '<div class="bar-lab"><span>走云端真工具（慢 40~60 秒）</span><b></b></div>' +
+        '<div class="bar-lab"><span>网络服务</span><b></b></div>' +
         '<div class="chips" style="margin-bottom:9px">' + chips(rt.cloud_when, '') + '</div>' +
-        '<div class="bar-lab"><span>走本地快算（立刻有）</span><b></b></div>' +
+        '<div class="bar-lab"><span>本地执行</span><b></b></div>' +
         '<div class="chips" style="margin-bottom:9px">' + chips(rt.local_when, '') + '</div>' +
         (rt.ack_note ? '<div class="hint">' + esc(rt.ack_note) +
            (rt.ack_samples && rt.ack_samples.length ? ' 比如「' + esc(rt.ack_samples[0]) + '」' : '') +
@@ -3653,25 +3653,25 @@
     var st = $('tool-status');
     if(st){
       st.innerHTML = d.agent_ready
-        ? '<span class="tag gr">云端智能体已连接</span> 6 个 skill 可调用'
-        : '<span class="tag rd">云端智能体未连接</span> 只能用本地工具';
+        ? '<span class="tag gr">云端智能体已连接</span>'
+        : '<span class="tag rd">云端智能体未连接</span>';
     }
 
     $('tool-grid').innerHTML = TOOL_LIST.map(function(t){
       var cls = t.scope === 'cloud' ? 'cloud' : 'local';
-      var skill = t.skill ? 'skill: ' + esc(t.skill) : '本地实现';
+      var skill = t.skill ? esc(t.skill) : t.scope === 'direct' ? '视频理解' : '本地实现';
       return '<div class="tool-card ' + cls + '">' +
         '<div class="tn">' + esc(t.name) + '</div>' +
         '<div class="ts">' + esc(skill) + '</div>' +
         '<div class="td">' + esc(t.desc || '') + '</div>' +
         '<div class="tf"><span class="tag ' + (t.scope === 'cloud' ? 'gr' : '') + '">' +
-        (t.scope === 'cloud' ? '云' : '本地') + '</span></div></div>';
+        (t.scope === 'cloud' ? '智能体' : t.scope === 'direct' ? '直连模型' : '本地') + '</span></div></div>';
     }).join('') || '<div class="empty">没有工具</div>';
 
-    // 试跑下拉：只列云端（本地工具靠聊天触发）
+    // 试跑仅显示有执行入口的工具
     var pick = $('tool-pick');
     if(pick){
-      pick.innerHTML = TOOL_LIST.filter(function(t){ return t.scope === 'cloud'; })
+      pick.innerHTML = TOOL_LIST.filter(function(t){ return t.testable === true || t.testable == null && t.scope === 'cloud'; })
         .map(function(t){ return '<option value="' + esc(t.key) + '">' + esc(t.name) + '</option>'; })
         .join('');
     }
@@ -4542,13 +4542,13 @@
     }finally{ refreshingConnection = false; }
   }
 
-  /* ---------- Command Deck Enhancements (Theme, Drawer, Spotlight, Ctrl+K, Canvas) ---------- */
+  /* ---------- Workspace interactions ---------- */
   (function initCommandDeck(){
     // 1. Theme switcher (abyss -> aurora -> daylight)
     var THEMES = [
-      { id:'abyss', label:'深海' },
-      { id:'aurora', label:'极光' },
-      { id:'daylight', label:'晴昼' }
+      { id:'abyss', label:'靛夜' },
+      { id:'aurora', label:'暮紫' },
+      { id:'daylight', label:'晶蓝' }
     ];
     function applyTheme(id){
       var found = THEMES.filter(function(t){ return t.id === id; })[0] || THEMES[0];
@@ -4639,7 +4639,7 @@
       { title:'清漪 · 人工标注 / 自然样本 / 人工评审', sub:'子面板 · 人工样本库', keys:'annotate organic review qingyi 标注 评审', run:function(){ switchView('qingyi', true); switchQingyiTab('review'); } },
       { title:'操作 · 刷新当前页面', sub:'快捷键动作', keys:'refresh 刷新', run:function(){ if($('btn-refresh')) $('btn-refresh').click(); } },
       { title:'操作 · 打开独立 PWA 直连通道', sub:'不经过 QQ / NapCat，24×7 在线对话', keys:'chat pwa direct 直连 清漪', run:function(){ location.href = '/admin/chat'; } },
-      { title:'操作 · 切换视觉主题', sub:'深海 / 极光 / 晴昼', keys:'theme 主题 配色', run:function(){ if($('btn-theme')) $('btn-theme').click(); } },
+      { title:'操作 · 切换视觉主题', sub:'晶蓝 / 暮紫 / 靛夜', keys:'theme 主题 配色', run:function(){ if($('btn-theme')) $('btn-theme').click(); } },
       { title:'操作 · 打开 QQ 扫码弹层', sub:'NapCat 登录态检查', keys:'qr qq 扫码', run:function(){ if($('btn-qr')) $('btn-qr').click(); } }
     ];
 
@@ -4698,58 +4698,5 @@
       else if(e.key === 'Enter'){ e.preventDefault(); runCommandAt(cmdIdx); }
     });
 
-    // 6. Abyssal Bioluminescent Particle Canvas
-    var canvas = $('abyss-bg');
-    if(canvas && window.matchMedia && !window.matchMedia('(prefers-reduced-motion: reduce)').matches){
-      var ctx = canvas.getContext('2d');
-      if(ctx){
-        var w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2), nodes = [], mx = -999, my = -999;
-        function resizeCanvas(){
-          w = window.innerWidth; h = window.innerHeight;
-          canvas.width = w * dpr; canvas.height = h * dpr;
-          canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        }
-        resizeCanvas();
-        window.addEventListener('resize', resizeCanvas);
-        window.addEventListener('pointermove', function(e){ mx = e.clientX; my = e.clientY; }, { passive:true });
-        for(var i = 0; i < 34; i++){
-          nodes.push({
-            x: Math.random() * w, y: Math.random() * h,
-            vx: (Math.random() - 0.5) * 0.24, vy: (Math.random() - 0.5) * 0.24,
-            r: Math.random() * 1.6 + 0.6, a: Math.random() * 0.35 + 0.14
-          });
-        }
-        function tickCanvas(){
-          if(!document.hidden){
-            ctx.clearRect(0, 0, w, h);
-            var isAurora = document.documentElement.getAttribute('data-theme') === 'aurora';
-            var rgb = isAurora ? '192,132,252' : '56,232,255';
-            for(var i = 0; i < nodes.length; i++){
-              var n = nodes[i];
-              n.x += n.vx; n.y += n.vy;
-              if(n.x < 0) n.x = w; else if(n.x > w) n.x = 0;
-              if(n.y < 0) n.y = h; else if(n.y > h) n.y = 0;
-              var dx = mx - n.x, dy = my - n.y, dist = Math.hypot(dx, dy);
-              if(dist < 140 && dist > 1){ n.x -= dx * 0.0022; n.y -= dy * 0.0022; }
-              ctx.beginPath();
-              ctx.arc(n.x, n.y, n.r, 0, 6.283);
-              ctx.fillStyle = 'rgba(' + rgb + ',' + n.a + ')';
-              ctx.fill();
-              for(var j = i + 1; j < nodes.length; j++){
-                var m = nodes[j], ld = Math.hypot(n.x - m.x, n.y - m.y);
-                if(ld < 118){
-                  ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(m.x, m.y);
-                  ctx.strokeStyle = 'rgba(' + rgb + ',' + (0.08 * (1 - ld / 118)) + ')';
-                  ctx.lineWidth = 0.65; ctx.stroke();
-                }
-              }
-            }
-          }
-          requestAnimationFrame(tickCanvas);
-        }
-        requestAnimationFrame(tickCanvas);
-      }
-    }
   })();
 })();

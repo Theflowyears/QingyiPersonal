@@ -4,28 +4,28 @@ import time
 
 import reply_latency
 
-_QUIET_SECONDS = 0.6
-_MAX_BATCH_WAIT = 1.8
+_QUIET_SECONDS = 0.35
+_MAX_BATCH_WAIT = 1.25
 
 
 async def _wait_for_batch(inbox):
-    deadline = time.monotonic() + _MAX_BATCH_WAIT
+    deadline = inbox["first_arrival"] + _MAX_BATCH_WAIT
     while True:
-        version = inbox["version"]
-        remaining = deadline - time.monotonic()
+        remaining = min(deadline, inbox["last_arrival"] + _QUIET_SECONDS) - time.monotonic()
         if remaining <= 0:
             return
-        await asyncio.sleep(min(_QUIET_SECONDS, remaining))
-        if version == inbox["version"]:
-            return
+        await asyncio.sleep(remaining)
 
 
 async def enqueue(inboxes, uid, ws, event, handle):
-    box = inboxes.setdefault(uid, {"events": [], "version": 0, "task": None, "ws": ws,
+    box = inboxes.setdefault(uid, {"events": [], "task": None, "ws": ws,
                                  "unanswered": "", "unanswered_ids": [], "unanswered_at": None})
     box["ws"] = ws
+    arrival = time.monotonic()
+    if not box["events"]:
+        box["first_arrival"] = arrival
     box["events"].append(event)
-    box["version"] += 1
+    box["last_arrival"] = arrival
     async def drain():
         try:
             while box["events"]:
@@ -45,9 +45,8 @@ async def enqueue(inboxes, uid, ws, event, handle):
                 box["unanswered_ids"] = []
                 box["unanswered_at"] = None
                 for ev in batch:
-                    parts = ev.get("message") or ev.get("raw_message") or []
-                    if isinstance(parts, str):
-                        parts = [{"type": "text", "data": {"text": parts}}]
+                    from onebot_transport import message_segments
+                    parts = message_segments(ev)
                     if combined["message"]:
                         combined["message"].append({"type": "text", "data": {"text": "\n"}})
                     combined["message"].extend(parts)

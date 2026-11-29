@@ -631,7 +631,7 @@ async def _generate_impl(prompt, late_cb=None):
         print("[绘图] qwen-image 未成：%s，继续降级" % str(_i2)[:80], flush=True)
 
     # ② 次选：云端智能体
-    if _provider("image") == "agent" or FLARE_ENABLED:
+    if _provider("image") == "agent":
         try:
             import qwen_agent
             _ar = await qwen_agent.run(

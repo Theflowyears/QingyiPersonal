@@ -364,6 +364,11 @@ async def run_bridge(ns):
     except Exception as _sme:
         print('[数据库] 索引预热跳过 ' + type(_sme).__name__, flush=True)
 
+    if os.getenv("ONEBOT_ENABLED", "1").strip() == "0":
+        print("[OneBot] 仅启用直连私聊", flush=True)
+        await asyncio.Event().wait()
+        return
+
     import onebot_transport
 
     async def _onebot_liveness_guard(ws, cfg):

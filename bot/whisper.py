@@ -11,71 +11,68 @@
 import json
 import os
 import secrets
+import threading
 import time
+from functools import wraps
 
-_ROOT = os.getenv("DATA_DIR", "./data")
-_FILE = os.path.join(_ROOT, "persona", "whisper.json")
+import safe_store
+
+_FILE = None
 CHAT_LIMIT = 200
 WISH_LIMIT = 60
 IMAGE_LIMIT = int(os.getenv("WHISPER_IMAGE_LIMIT", "40"))
 
-_cache = {"data": None, "ts": 0.0}
-_TTL = 0.0   # 控制台和 bot 是两个进程，缓存短一点避免互相覆盖
+_state = threading.local()
+
+
+def _path():
+    return _FILE or os.path.join(os.getenv("DATA_DIR", "./data"), "persona", "whisper.json")
+
+
+def _transaction(method):
+    @wraps(method)
+    def mutate(*args, **kwargs):
+        if getattr(_state, "locked", False):
+            return method(*args, **kwargs)
+        with safe_store.file_transaction(_path()):
+            _state.locked = True
+            try:
+                return method(*args, **kwargs)
+            finally:
+                _state.locked = False
+    return mutate
 
 
 def _empty():
-    return {"wishes": [], "chat": [], "requests": [], "memories": [],
+    return {"wishes": [], "chat": [], "requests": [], "memories": [], "failed": [],
             "images": []}
 
 
+@_transaction
 def _load(force=False):
-    now = time.time()
-    if not force and _cache["data"] is not None and (now - _cache["ts"]) < _TTL:
-        return _cache["data"]
     data = _empty()
+    path = _path()
     try:
-        if os.path.isfile(_FILE):
-            with open(_FILE, encoding="utf-8") as f:
-                got = json.load(f) or {}
-            if isinstance(got, dict):
-                for k in ("wishes", "chat", "requests", "memories", "images"):
-                    if isinstance(got.get(k), list):
-                        data[k] = got[k]
-    except Exception as e:
-        print("[悄悄话] 读取失败 " + str(e)[:70], flush=True)
-        import safe_store
-        safe_store.preserve_corrupt(_FILE)
-    _cache["data"] = data
-    _cache["ts"] = now
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        if not isinstance(got, dict):
+            raise ValueError("Invalid whisper store")
+        # Preserve extensions during a read/modify/write, including across rollback.
+        return {**got, **{k: got[k] if isinstance(got.get(k), list) else [] for k in data}}
+    except FileNotFoundError:
+        pass
+    except (ValueError, UnicodeError) as exc:
+        print("[悄悄话] 读取失败 " + type(exc).__name__, flush=True)
+        if not safe_store.preserve_corrupt(path) and os.path.exists(path):
+            raise OSError("Whisper data could not be preserved") from exc
     return data
 
 
+@_transaction
 def _save(data):
-    os.makedirs(os.path.dirname(_FILE), exist_ok=True)
-    # Windows 上 os.replace 撞上别人正在读同一个文件会报 WinError 5，
-    # 这里退让几次再重试，别让一次偶发锁写把整条悄悄话丢掉。
-    for attempt in range(6):
-        tmp = _FILE + ".%d.tmp" % attempt
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, _FILE)
-            _cache["data"] = data
-            _cache["ts"] = time.time()
-            return True
-        except Exception as e:
-            try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-            except Exception:
-                pass
-            if attempt >= 5:
-                print("[悄悄话] 保存失败 " + str(e)[:70], flush=True)
-                return False
-            time.sleep(0.12 * (attempt + 1))
-    return False
+    if not safe_store.atomic_write_json(_path(), data):
+        raise OSError("Whisper data could not be saved")
+    return True
 
 
 def snapshot():
@@ -90,6 +87,7 @@ def snapshot():
         "memories": list(d.get("memories") or [])[-20:],
         "chat": list(d.get("chat") or [])[-CHAT_LIMIT:],
         "pending": len(d.get("requests") or []),
+        "failed": len(d.get("failed") or []),
         # 面板要能看见「发出去的图她看了没」，不然主人不知道要不要再发
         "images": list(d.get("images") or [])[-IMAGE_LIMIT:],
     }
@@ -97,6 +95,7 @@ def snapshot():
 
 # 说明：father/daughter 是历史协议标签（数据落盘字段），不代表内置关系；
 # 实际相处方式完全由部署方的人格配置决定。
+@_transaction
 def add_wish(text, kind="want", by="daughter", image=""):
     """写一条愿望。image 只存 uploads 内的相对标记，且必须由调用方验证过。"""
     text = str(text or "").strip()[:300]
@@ -121,22 +120,30 @@ def add_wish(text, kind="want", by="daughter", image=""):
     return rec
 
 
+def _wish(data, wish_id):
+    return next((w for w in data["wishes"] if str(w.get("id")) == str(wish_id)), None)
+
+
+def _append_reply(wish, role, text):
+    wish.setdefault("replies", []).append({"role": role, "text": text[:600], "ts": time.time()})
+    if role == "father" and wish.get("status") != "done":
+        wish["status"] = "answered"
+
+
+@_transaction
 def reply_wish(wish_id, role, text):
     text = str(text or "").strip()[:600]
     if not text:
         return False
     d = _load()
-    for w in d.get("wishes") or []:
-        if str(w.get("id")) == str(wish_id):
-            w.setdefault("replies", []).append(
-                {"role": role, "text": text, "ts": time.time()})
-            if role == "father":
-                w["status"] = "answered"
-            _save(d)
-            return True
-    return False
+    wish = _wish(d, wish_id)
+    if wish is None:
+        return False
+    _append_reply(wish, role, text)
+    return _save(d)
 
 
+@_transaction
 def close_wish(wish_id):
     d = _load()
     for w in d.get("wishes") or []:
@@ -147,24 +154,50 @@ def close_wish(wish_id):
     return False
 
 
+def _append_chat(data, role, text):
+    data["chat"].append({"role": role, "text": text[:800], "ts": time.time()})
+    data["chat"] = data["chat"][-CHAT_LIMIT:]
+
+
+@_transaction
 def add_chat(role, text):
     text = str(text or "").strip()[:800]
     if not text:
         return False
     d = _load()
-    d["chat"].append({"role": role, "text": text, "ts": time.time()})
-    d["chat"] = d["chat"][-CHAT_LIMIT:]
-    _save(d)
-    return True
+    _append_chat(d, role, text)
+    return _save(d)
 
 
-def push_request(kind, text, wish_id=""):
+@_transaction
+def add_exchange(question, answer):
     d = _load()
+    for role, text in (("father", question), ("daughter", answer)):
+        if text:
+            _append_chat(d, role, text)
+    return _save(d)
+
+
+@_transaction
+def queue_request(kind, text, wish_id=""):
+    """Commit the visible admin message and its pending reply together."""
+    text = str(text or "").strip()[:800]
+    if not text or kind not in ("chat", "wish"):
+        raise ValueError("Invalid whisper request")
+    d = _load()
+    wish = _wish(d, wish_id) if kind == "wish" else None
+    if kind == "wish" and wish is None:
+        return None
+    if wish is None:
+        _append_chat(d, "father", text)
+    else:
+        text = text[:600]
+        _append_reply(wish, "father", text)
     rec = {
         "id": secrets.token_hex(4),
         "kind": kind,
         "wish_id": str(wish_id or ""),
-        "text": str(text or "")[:800],
+        "text": text,
         "ts": time.time(),
     }
     d["requests"].append(rec)
@@ -172,20 +205,55 @@ def push_request(kind, text, wish_id=""):
     return rec["id"]
 
 
-def take_requests(limit=3):
-    d = _load(force=True)
-    reqs = list(d.get("requests") or [])[:limit]
-    if not reqs:
-        return []
-    d["requests"] = list(d.get("requests") or [])[limit:]
-    _save(d)
-    return reqs
+def pending_requests(limit=3):
+    data = _load()
+    ready = []
+    now = time.time()
+    for rec in data["requests"]:
+        if float(rec.get("retry_at") or 0) > now:
+            break
+        wish = _wish(data, rec.get("wish_id")) if rec.get("kind") == "wish" else None
+        ready.append({**rec, "wish_text": str((wish or {}).get("text") or "")[:300]})
+        if len(ready) >= limit:
+            break
+    return ready
+
+
+@_transaction
+def finish_request(request_id, answer="", *, terminal=False):
+    """Commit a reply and dequeue its request atomically, or schedule a retry."""
+    data = _load()
+    rec = next((r for r in data["requests"] if r.get("id") == request_id), None)
+    if rec is None:
+        return "missing"
+    wish = _wish(data, rec.get("wish_id")) if rec.get("kind") == "wish" else None
+    if rec.get("kind") == "wish" and wish is None:
+        answer, terminal = "", True
+    answer = str(answer or "").strip()
+    attempts = int(rec.get("attempts") or 0) + 1
+    if answer:
+        if wish is None:
+            _append_chat(data, "daughter", answer)
+        else:
+            _append_reply(wish, "daughter", answer)
+        status = "replied"
+    elif terminal or attempts >= 3:
+        data["failed"] = (data["failed"] + [{**rec, "attempts": attempts, "failed_at": time.time()}])[-60:]
+        status = "failed"
+    else:
+        rec.update(attempts=attempts, retry_at=time.time() + 3 * attempts)
+        status = "retry"
+    if status != "retry":
+        data["requests"].remove(rec)
+    _save(data)
+    return status
 
 
 def open_wishes():
     return [w for w in (_load().get("wishes") or []) if w.get("status") == "open"]
 
 
+@_transaction
 def add_image(path, by="father", caption=""):
     """主人从面板发进来的一张图，排队等她自己看完。
 
@@ -214,35 +282,29 @@ def add_image(path, by="father", caption=""):
     return rec
 
 
-def take_images(limit=2):
-    """取走还没看的图（顺手标上 seen，避免重复处理）。"""
-    data = _load(force=True)
-    out = []
-    for rec in (data.get("images") or []):
-        if rec.get("seen"):
-            continue
-        rec["seen"] = True
-        out.append(rec)
-        if len(out) >= max(1, int(limit)):
-            break
-    if out:
-        _save(data)
-    return out
+def pending_images(limit=2):
+    """Read items that still need a verified visual note."""
+    return [rec for rec in _load()["images"]
+            if not rec.get("seen") and rec.get("status") != "failed"][:limit]
 
 
+@_transaction
 def note_done(image_id, note_key=""):
     """把看图结果写回队列条目，面板能看到「她已经看过了」。"""
     data = _load(force=True)
     for rec in (data.get("images") or []):
         if str(rec.get("id") or "") == str(image_id or ""):
-            rec["note_key"] = str(note_key or "")[:24]
-            rec["status"] = "seen"
-            rec["seen_at"] = time.time()
+            if note_key:
+                rec.update(note_key=str(note_key)[:24], status="seen", seen=True, seen_at=time.time())
+            else:
+                attempts = int(rec.get("attempts") or 0) + 1
+                rec.update(attempts=attempts, status="failed" if attempts >= 3 else "pending", seen=False)
             _save(data)
-            return True
+            return rec["status"]
     return False
 
 
+@_transaction
 def archive_finished():
     """把已经了却的愿望归档，并落成一条记忆。返回新归档的条目。
 
@@ -285,14 +347,12 @@ def archive_finished():
     return done
 
 
-_AVATAR_FILE = os.path.join(_ROOT, "memory", "self_avatar.json")
-
-
 def self_avatar():
     """她自己长什么样（QQ 头像的样子），让她知道自己是什么形象。"""
     try:
-        if os.path.isfile(_AVATAR_FILE):
-            with open(_AVATAR_FILE, encoding="utf-8") as f:
+        avatar_file = os.path.join(os.getenv("DATA_DIR", "./data"), "memory", "self_avatar.json")
+        if os.path.isfile(avatar_file):
+            with open(avatar_file, encoding="utf-8") as f:
                 d = json.load(f) or {}
             desc = str(d.get("desc") or "").strip()
             if desc:

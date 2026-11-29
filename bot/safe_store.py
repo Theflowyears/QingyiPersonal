@@ -6,6 +6,7 @@
 写盘又不 fsync，断电可能只留个空壳。这里把「损坏先留底」和「原子落盘」
 收成一处，测一次就管住五个库。留底用带时间戳的后缀，绝不覆盖上一次的留底。
 """
+from contextlib import contextmanager
 import json
 import os
 import time
@@ -13,6 +14,23 @@ import tempfile
 import threading
 
 _REPLACE_LOCK = threading.Lock()
+
+
+@contextmanager
+def file_transaction(path):
+    """Serialize a read/modify/write across processes using a stable sidecar."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd = os.open(os.fspath(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def preserve_corrupt(path):

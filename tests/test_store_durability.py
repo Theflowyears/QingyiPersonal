@@ -102,7 +102,6 @@ class WhisperDurability(DurabilityBase):
         import whisper as wh
         path = os.path.join(self.dir, "whisper.json")
         with patch.object(wh, "_FILE", path):
-            wh._cache["data"] = None
             self._write_corrupt(path)
             wh._load(force=True)
             car = self._assert_preserved(path)

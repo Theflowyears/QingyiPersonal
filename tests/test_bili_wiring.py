@@ -157,8 +157,8 @@ class CollectTests(Harness):
 
 
 class DrainTests(Harness):
-    def test_video_becomes_note_and_knowledge(self):
-        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "group"})
+    def test_autonomous_video_becomes_note_and_knowledge(self):
+        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "自主"})
         n = run(b._bili_drain(bili))
         self.assertEqual(n, 1)
         self.assertEqual(self.calls["meta"], [META["bvid"]])
@@ -173,7 +173,7 @@ class DrainTests(Harness):
     def test_knowledge_entry_carries_no_made_up_content(self):
         # 没字幕时，入库那条必须写着「字幕未取到」，
         # 不然下一次检索把它当证据注入，她就以为自己在视频里看到了什么
-        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "group"})
+        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "自主"})
         run(b._bili_drain(bili))
         summary = self.calls["kb"][0][2]
         self.assertIn("字幕未取到", summary)
@@ -279,7 +279,7 @@ class DrainTests(Harness):
         # 模型挂了 → call_openclaw 回兜底句 → 反应必须是空，
         # 不然「吾一时失语，未得佳答」会被当成她的想法永久存进知识库
         self.reply = "吾一时失语，未得佳答。"
-        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "group"})
+        b._BILI_QUEUE.append({"kind": "bvid", "ref": META["bvid"], "scene": "自主"})
         run(b._bili_drain(bili))
         self.assertEqual(self.calls["exp"], [], "兜底句被当成她的经历存了")
         self.assertEqual(bili.note_for(META["bvid"])["reaction"], "")

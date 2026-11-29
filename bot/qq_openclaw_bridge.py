@@ -461,9 +461,9 @@ def _recent_human_texts(group_id=None, user_key=""):
             if r == "user"]
 
 
-async def _novel_answer(answer, text, previous, messages, image_urls=False, long_output=False):
+async def _novel_answer(answer, text, previous, messages, image_urls=False, long_output=False, call_model=None):
     return await reply_review.novel_answer(
-        answer, text, previous, messages, call_model=call_openclaw, long_output=long_output
+        answer, text, previous, messages, call_model=call_model or call_openclaw, long_output=long_output
     )
 
 
@@ -1725,12 +1725,15 @@ def _home_city_name():
 def _pick_city(text, default=None):
     """从问句里认出要问哪个地方的天气。"""
     t = str(text or "")
-    for c in _CITIES:
-        if c in t:
-            return c
-    for k, v in _CITY_ALIAS.items():
-        if k in t:
-            return v
+    names = {**dict.fromkeys(_CITIES), **_CITY_ALIAS}
+    present = [(t.index(name), -len(name), alias or name) for name, alias in names.items() if name in t]
+    if present:
+        return min(present)[2]
+    city = re.search(r"^(?:(?:请|麻烦|帮我|给我)?(?:查询|查一下|查下|查|看看)?)\s*"
+                     r"([\u4e00-\u9fff]{2,9}?)(?:市|县|区)?(?:这边|那边)?(?:今天|明天|后天|明早|现在)?(?:的)?"
+                     r"(?:天气|气温|下雨)", t.strip())
+    if city and city[1] not in {"今天", "明天", "后天", "现在", "这边", "那边", "这里", "你那", "会不会"}:
+        return city[1]
     # 「这儿/这边/家里/你那」这类，就按她的居住地（香港）
     return _home_city_name() if default is None else default
 
@@ -1747,15 +1750,6 @@ _ACK_POOL = (
     "这事儿得认真算，给我几十秒",
 )
 
-# 明确点名要这些的，一律走云端（人家要的就是真的）
-_EXPLICIT_CLOUD = re.compile(
-    r"塔罗|牌阵|周易|易经|起.{0,2}卦|卦象|运势"
-    # 「算下今天抽卡能不能出六星」「所以你算出来我今天能单抽出六星了吗」
-    # 这类口语问卜以前进不了云端链路，被当成普通聊天 —— 她只能随口接一句。
-    r"|(算|卜|占)[^。！？]{0,10}(抽卡|单抽|十连|出货|运势|运气)"
-    r"|(抽卡|单抽|十连)[^。！？]{0,8}(能不能|会不会|出不出|可以出)")
-
-
 def _is_master(speaker_id):
     try:
         return str(speaker_id) in {str(x) for x in MASTER_QQ_IDS}
@@ -1764,37 +1758,14 @@ def _is_master(speaker_id):
 
 
 def _tool_plan(text, speaker_id="", group_id=None, mentioned=False):
-    """决定这轮要不要云端工具、先说什么。
-
-    分流原则：
-      - 私聊 / 主人 / 被点名 → 云端真工具（慢一点没关系，人家是要真东西）
-      - 群里其他人     → 明确点名塔罗周易才走云端，泛问走本地快速起卦
-    """
-    t = str(text or "")
-    try:
-        import toolkit as _tk
-        tool = _tk.pick_agent_tool(t)
-    except Exception:
-        tool = ""
-    if not tool:
-        return {"cloud": False, "tool": "", "ack": "", "reason": "不是工具类请求"}
-
-    explicit = bool(_EXPLICIT_CLOUD.search(t))
-    master = _is_master(speaker_id)
-    private = not group_id
-
-    if explicit or master or private or mentioned:
-        why = ("明确点名" if explicit else
-               "主人" if master else
-               "私聊" if private else "被点名")
-        return {
-            "cloud": True,
-            "tool": tool,
-            "ack": random.choice(_ACK_POOL),
-            "reason": why,
-        }
-
-    return {"cloud": False, "tool": tool, "ack": "", "reason": "群里泛问，走本地快算"}
+    """Classify configured tools without treating a local result as an agent call."""
+    import toolkit
+    tool = toolkit.pick_agent_tool(text)
+    cfg = toolkit.TOOLS.get(tool) or {}
+    cloud = bool(cfg and cfg.get("kind") == "agent" and
+                 (not group_id or _is_master(speaker_id) or mentioned))
+    return {"cloud": cloud, "tool": tool, "ack": random.choice(_ACK_POOL) if cloud else "",
+            "reason": "云端工作流" if cloud else "本地执行" if cfg else "普通对话"}
 
 
 def _classify_intent(text, speaker_is_master=False):
@@ -1804,21 +1775,25 @@ def _classify_intent(text, speaker_is_master=False):
     if not t or local_state_query(t):
         return "chat", {}
 
-    if _explicit_lookup(t) and not _I_WEATHER.search(t):
-        return "request", {}
-
+    explain = re.search(r"是什么|什么意思|怎么学|怎么玩|怎么用|谁发明|介绍一下|是什么意思", t)
     try:
         import toolkit
-        if toolkit.pick_agent_tool(t) in ("tarot", "zhouyi", "fortune"):
+        target = toolkit.pick_agent_tool(t)
+        draw = (target == "fortune" or re.search(r"抽|算|占卜|起卦|算卦|解牌|摇一摇|牌阵", t)
+                or re.fullmatch(r"/?(?:塔罗|周易|运势|tarot|zhouyi)", t, re.I))
+        if target in ("tarot", "zhouyi", "fortune") and draw and not explain:
             return "divine", {}
     except ImportError:
         pass
+
+    if _explicit_lookup(t) and not _I_WEATHER.search(t):
+        return "request", {}
 
     if not network_forbidden(text) and _I_WEATHER.search(t) and (_is_question(t) or _explicit_lookup(t)
             or re.search(r"(?:报|看看|看下|查|问).{0,6}(?:天气|气温)|带伞|穿什么", t)):
         return "weather", {"city": _pick_city(t)}
 
-    if _I_DIVINE.search(t):
+    if not explain and re.search(r"占卜|起.{0,2}卦|算.{0,2}卦", t):
         return "divine", {}
 
     if _I_SUMMARY.search(t):
@@ -1973,59 +1948,8 @@ async def _fetch_weather(city, *, session="", visibility="private"):
 
 
 async def _fetch_weather_impl(city):
-    """查这个城市的真实天气。先走 wttr.in，不行再退回搜索。"""
-    import httpx
-    from urllib.parse import quote as _q
-    try:
-        url = "https://wttr.in/%s?format=j1" % _q(str(city))
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True) as c:
-            r = await c.get(url, headers={"User-Agent": "curl/8.0"})
-        if r.status_code == 200:
-            d = r.json() or {}
-            cur = (d.get("current_condition") or [{}])[0]
-            days = d.get("weather") or []
-            today = days[0] if days else {}
-            tmrw = days[1] if len(days) > 1 else {}
-            desc_en = ""
-            try:
-                desc_en = (cur.get("weatherDesc") or [{}])[0].get("value") or ""
-            except Exception:
-                pass
-            hourly = today.get("hourly") or []
-            rain_chance = 0
-            try:
-                for h in hourly:
-                    rain_chance = max(rain_chance, int(h.get("chanceofrain") or 0))
-            except Exception:
-                pass
-            return {
-                "city": city,
-                "now_temp": cur.get("temp_C"),
-                "feels": cur.get("FeelsLikeC"),
-                "desc": _wtext(desc_en),
-                "humidity": cur.get("humidity"),
-                "wind": cur.get("windspeedKmph"),
-                "today_min": today.get("mintempC"),
-                "today_max": today.get("maxtempC"),
-                "rain_chance": rain_chance,
-                "tomorrow_min": tmrw.get("mintempC"),
-                "tomorrow_max": tmrw.get("maxtempC"),
-                "source": "wttr.in",
-            }
-    except Exception as e:
-        print("[天气] wttr.in 失败 " + type(e).__name__, flush=True)
-
-    # 退回搜索
-    try:
-        import web_search as _ws
-        now = time.localtime()
-        q = "%s 今天 天气 气温 %s" % (city, time.strftime("%Y-%m-%d", now))
-        r = await _ws.search(q, limit=4)
-        if r.get("ok") and r.get("results"):
-            return {"city": city, "raw": r["results"][:3], "source": "search"}
-    except Exception as e:
-        print("[天气] 搜索也失败 " + type(e).__name__, flush=True)
-    return None
+    from local_weather import get
+    return await get(city)
 
 
 def _weather_prompt(city, got):
@@ -2638,10 +2562,8 @@ def _record_whisper_exchange(user_key, user_text, bot_text, group_id=None, speak
         import whisper
         u = str(user_text or "").strip()
         b = str(bot_text or "").strip()
-        if u:
-            whisper.add_chat("father", u[:600])
-        if b:
-            whisper.add_chat("daughter", b[:600])
+        if u or b:
+            whisper.add_exchange(u[:600], b[:600])
     except Exception as _we:
         print("[悄悄话] 记录失败 " + type(_we).__name__, flush=True)
 
@@ -2825,75 +2747,59 @@ async def _note_ready(ref, scene, session, wait=_NOTE_WAIT_SECONDS):
 
 async def _image_reply_material(text, image_urls, scene="private", session="",
                                 wait=_NOTE_WAIT_SECONDS):
-    """这一轮的看图材料：表情包给「含义卡」，照片/截图给像素。
-
-    主人的原话（生产实测 23:46~23:49）：「读图是为了分析图片的含义和可能包含的
-    情感，然后做出对背后含义的回复，而不是让你描述图片本身的情况！」笔记一直是对的
-    （`mood=平静中带疯狂`、`meme_guess=内心崩溃表面淡定`），坏在这一轮照样把原图
-    塞进请求 —— 于是她回的是「吃西瓜还带角，看着就热」。原图不进请求，
-    解说画面这条路就物理上断了；顺带省掉一次视觉往返和最大 7.2MB 的 base64
-    （带图那轮以前走 `call_mimo_vision`，超时 300 秒，是首气泡最贵的一段）。
-
-    只在「每张图都看得懂、且都是符号图」时才丢像素；有一张看不懂就全部照旧带上 ——
-    宁可她解说一句画面，也不能让她对着不存在的图编。
-
-    「看不懂」不等于「没看过」：笔记还没落定时当场看一次（有界），
-    因为「入库即看图」是后台任务，回复往往跑在它前面；主人在私聊发的第一张表情
-    就是被这个先后顺序坑掉的 —— 那一轮永远只有原图，她就回去解说画面。
-    """
-    urls = [str(u) for u in (image_urls or []) if u]
+    """优先复用表情含义。实拍、未知图片和明确问到细节的图片保留原图。"""
+    urls = list(dict.fromkeys(u for u in (image_urls or []) if isinstance(u, str) and u))
     if not urls:
         return [], ""
     if image_reference_intent(text):
-        return urls, ""          # 「这图里写的什么」是要看内容，含义卡答不了
-    try:
-        import vision_notes as vn
-        import sticker_store as _sk
-        cards = []
-        left = max(0.05, float(wait))
-        for ref in urls:
-            t0 = time.time()
-            note = await _note_ready(ref, scene, session, left)
-            left = max(0.05, left - (time.time() - t0))
-            # 主人校准过的含义优先：那才是「这张图是什么梗」的准信，
-            # 当场再猜一次只会把画面重新描述一遍（他会看到「根据描述回话」）。
-            cal = {}
-            try:
-                cal = _sk.meaning_for_src(ref)
-                if not cal and note:
-                    sid = str(note.get("calibrated_id") or "")
-                    if sid:
-                        cal = _sk.meaning_for_id(sid)
-                    elif note.get("sha"):
-                        cal = _sk.meaning_for_sha(note.get("sha"))
-            except Exception:
-                cal = {}
-            meaning = str(cal.get("meaning") or "").strip()
-            trusted = (cal.get("src") in ("human", "chat")
-                       or (cal.get("src") == "vision" and vn.meaning_like(meaning)))
-            if meaning and trusted:
-                card = vn.calibrated_card(meaning)
-                print("[看图回复] 用校准含义接 %s" % str(cal.get("id") or "")[:8], flush=True)
-            else:
-                if note is None:
-                    note = await _look_now(ref, session, scene, left)
-                    left = max(0.05, left - (time.time() - t0))
-                card = vn.meme_card(note) if note else ""
-            if not card:
-                return urls, ""
-            mem_key = (str(session or ""),
-                       str((note or {}).get("sha") or "") or vn.key_of(ref))
-            last = _IMAGE_REPLY_LAST.get(mem_key)
-            if last:
-                card += ("\n（同一个表情你上次回过：「" + str(last)[:60] +
-                         "」。这次别重复那句，换个说法接住它的意思。）")
-            if len(cards) < 2:
-                cards.append(card)
-    except Exception as e:
-        print("[看图回复] 取笔记失败 %s，照旧带原图" % type(e).__name__, flush=True)
         return urls, ""
-    print("[看图回复] 表情包只给含义，不传像素 x%d" % len(urls), flush=True)
-    return [], "\n".join(cards)
+
+    import vision_notes as vn
+    import sticker_store as stickers
+    deadline = time.monotonic() + max(0.0, float(wait))
+
+    def calibrated(hit):
+        meaning = str(hit.get("meaning") or "").strip()
+        source = hit.get("src")
+        if meaning and (source in ("human", "chat") or
+                        (source == "vision" and vn.meaning_like(meaning))):
+            return vn.calibrated_card(meaning)
+        return ""
+
+    async def resolve(ref, wait_for_note):
+        note = None
+        declared = isinstance(ref, vn.StickerRef)
+        try:
+            card = calibrated(stickers.meaning_for_src(ref))
+            if not card:
+                note = (await _note_ready(ref, scene, session, max(0, deadline - time.monotonic()))
+                        if wait_for_note else vn.note_for(ref, scene=scene, session=session))
+                if note:
+                    sid = str(note.get("calibrated_id") or "")
+                    match = stickers.meaning_for_id(sid) if sid else stickers.meaning_for_sha(note.get("sha"))
+                    card = calibrated(match)
+                elif wait_for_note:
+                    note = await _look_now(ref, session, scene, deadline - time.monotonic())
+                card = card or (vn.meme_card(note, declared=declared) if note else "")
+        except Exception as exc:
+            print("[看图回复] 材料不可用 " + type(exc).__name__, flush=True)
+            return ref, "", declared
+        if not card:
+            return ref, "", declared or vn._is_symbol_image(note)
+        key = (str(session or ""), str((note or {}).get("sha") or "") or vn.key_of(ref))
+        previous = _IMAGE_REPLY_LAST.get(key)
+        if previous:
+            card += "\n（上次回过：「" + str(previous)[:60] + "」。别重复，换个说法接住意思。）"
+        return ref, card, True
+
+    inspected = urls[:max(6, MAX_CONTEXT_IMAGES)]
+    resolved = await asyncio.gather(*(resolve(ref, n < MAX_CONTEXT_IMAGES) for n, ref in enumerate(inspected)))
+    pixels = [ref for ref, card, _ in resolved if not card] + urls[len(inspected):]
+    cards = list(dict.fromkeys(card for _, card, _ in resolved if card))
+    # Varying references can still convey the same sentiment. Select distinct evidence,
+    # keeping the most recent clear emotion within the prompt budget.
+    recent = "\n".join(cards[-3:])
+    return pixels, recent + vn.sticker_summary(text, sum(symbol for _, _, symbol in resolved), recent)
 
 
 async def _look_now(ref, session, scene, budget):
@@ -2928,6 +2834,8 @@ def _img_reaction_hint(text=""):
         "不是交一份画面作业。不要描述画面、不要列图里有什么、不要说「这图里的」，"
         "也不要每张图都拿自己的长相作比较、固定用「这眼神……」这种开头。\n"
         "表情可能只是在回应上一句，不是请你点评图片；同一张图重发不是新话题。"
+        "当前只有图片时，先根据这批图片确实表现的信息作答，只在对方提到或画面有依据时延续旧话题。"
+        "分开判断是哭、委屈、撒娇还是笑哭；不确定就问，图片情绪不等于对方经历。"
         "照片和截图里确实有对方要给你看的内容，那种按问题回答；"
         "认不准角色或文字就说明哪处不确定。"
         "看不到图里有什么时，就照对方给的含义说，别装作看见了细节。"
@@ -3179,7 +3087,7 @@ def _shared_video_context(text, session):
                 payload = json.loads(source["payload"])
                 if payload.get("tool") != "bili" or payload.get("ok") is not True:
                     continue
-                note = bili.note_for(payload.get("ref"))
+                note = bili.note_for(payload.get("ref"), event_id=ref)
                 if not note or note.get("event_id") != ref:
                     continue
                 title = str(note.get("title") or "").strip()
@@ -3675,8 +3583,9 @@ class _ParseResult(tuple):
 
 
 def extract_tool_attachments(event):
+    from onebot_transport import message_segments
     out = []
-    for segment in event.get('message') or []:
+    for segment in message_segments(event):
         if not isinstance(segment, dict) or segment.get('type') not in ('video', 'file'):
             continue
         data = segment.get('data') or {}
@@ -3689,51 +3598,35 @@ def extract_tool_attachments(event):
 
 def parse_message(event):
     self_id = str(event.get("self_id", ""))
-    msg = event.get("message", [])
-    raw = event.get("raw_message", "")
-
+    from onebot_transport import message_segments
+    msg = message_segments(event)
     at_me = False
     texts = []
     image_urls = []
     voice_recs = []
 
-    if isinstance(msg, str):
-        at_code = f"[CQ:at,qq={self_id}]"
-        at_me = at_code in msg or at_code in raw
-
-        # 兼容 CQ 码格式里的图片 URL
-        for m in re.finditer(r"\\[CQ:image,[^\\]]*url=([^,\\]]+)", msg):
-            url = m.group(1).strip()
-            if url:
-                image_urls.append(url)
-
-        text = raw.replace(at_code, "").strip()
-
-        if image_urls and "[图片]" not in text:
-            text = (text + " [图片]").strip()
-
-        # CQ 码里的语音
-        for _m2 in re.finditer(r"[CQ:record,[^\]]*file=([^,\]]+)", msg):
-            _f = _m2.group(1).strip()
-            if _f:
-                voice_recs.append({"file": _f})
-        return _ParseResult((at_me, text, image_urls, voice_recs))
-
     for seg in msg:
         typ = seg.get("type")
         data = seg.get("data", {})
 
-        if typ == "at" and str(data.get("qq", "")) == self_id:
+        if typ == "at" and self_id and str(data.get("qq", "")) == self_id:
             at_me = True
 
         if typ == "text":
-            texts.append(data.get("text", ""))
+            texts.append(str(data.get("text") or ""))
 
-        if typ == "image":
+        if typ in ("image", "mface"):
             url = extract_image_url_from_segment(data)
+            label = str(data.get("summary") or "").strip()
+            sticker = (typ == "mface" or bool(data.get("emoji_id") or data.get("emoji_package_id"))
+                       or str(data.get("sub_type") or "") == "1"
+                       or label in ("[动画表情]", "[表情]", "[表情包]"))
             if url:
+                if sticker:
+                    from vision_notes import StickerRef
+                    url = StickerRef(url)
                 image_urls.append(url)
-            texts.append("[图片]")
+            texts.append("[表情]" if sticker else "[图片]")
 
         if typ == "face":
             texts.append("[表情]")
@@ -3763,23 +3656,26 @@ def parse_message(event):
         if typ == "file":
             texts.append("[文件]")
 
-        if typ == "mface":
-            texts.append("[表情]")
-
     text = "".join(texts).strip()
     return _ParseResult((at_me, text, image_urls, voice_recs))
 
 
 
-async def _quoted_text(quoted_id):
+async def _quoted_text(quoted_id, *, group_id=None):
     """取被引用那条消息的正文。取不到返回空串。"""
     try:
         import napcat_channel
+        if group_id is not None:
+            for row in reversed(group_message_cache.get(str(group_id), ())):
+                if row.get("message_id") is not None and str(row["message_id"]) == str(quoted_id):
+                    return str(row.get("text") or "").strip()[:160]
         if quoted_id is None or not napcat_channel.channel.connected:
             return ""
         resp = await napcat_channel.channel.call(
-            "get_msg", {"message_id": int(quoted_id)}, timeout=12.0)
+            "get_msg", {"message_id": int(quoted_id)}, timeout=0.6 if group_id is not None else 12.0)
         d = (resp or {}).get("data") or {}
+        if group_id is not None and str(d.get("group_id") or "") != str(group_id):
+            return ""
         segs = d.get("message") or []
         if isinstance(segs, str):
             return segs.strip()[:160]
@@ -3801,7 +3697,8 @@ def extract_quoted_message_id(event):
 
     兼容 reply 段与 source/quote 字段两种形态。返回 int 或 None。
     """
-    msg = event.get("message", [])
+    from onebot_transport import message_segments
+    msg = message_segments(event)
     if isinstance(msg, list):
         for seg in msg:
             if isinstance(seg, dict) and seg.get("type") == "reply":
@@ -4533,16 +4430,22 @@ def _note_at_ingest(image_urls, session, sensitive=False):
 async def _note_images_async(urls, session="", sensitive=False):
     import vision_notes as vn
     scene = "private" if sensitive else "group"
-    for url in list(urls or []):
+    async def ensure(url):
         if not isinstance(url, str) or not url:
-            continue
+            return
+        try:
+            import sticker_store
+            if sticker_store.meaning_for_src(url).get("src") in ("human", "chat"):
+                return
+        except Exception as exc:
+            print("[看图笔记] 表情库查询失败 " + type(exc).__name__, flush=True)
         key = (str(session), vn.key_of(url))
         if vn.note_for(url, session=session, scene=scene):
-            continue
+            return
         task = _VISION_INFLIGHT.get(key)
         if task:
             await asyncio.shield(task)
-            continue
+            return
         if len(_VISION_INFLIGHT) >= 8:
             print("[看图笔记] 等待队列已满，本轮跳过", flush=True)
             return
@@ -4574,6 +4477,7 @@ async def _note_images_async(urls, session="", sensitive=False):
         finally:
             if task.done():
                 _VISION_INFLIGHT.pop(key, None)
+    await asyncio.gather(*(ensure(url) for url in list(urls or [])[:MAX_IMAGES_PER_MESSAGE]))
 
 
 _VISION_HOUR = {"hour": -1, "n": 0}
@@ -4631,6 +4535,7 @@ def _note_valence_candidate(event_id, kind, session, text, evidence, at=None):
 
 
 def record_group_message(event, text, image_urls=None):
+    from onebot_transport import message_segments
     group_id = str(event.get("group_id", ""))
     user_id = str(event.get("user_id", ""))
     self_id = str(event.get("self_id", ""))
@@ -4675,7 +4580,7 @@ def record_group_message(event, text, image_urls=None):
         "reply_to": reply_id,
         "reply_to_user": reply_user,
         "at_targets": [str((x.get("data") or {}).get("qq")) for x in
-                       (event.get("message") or []) if isinstance(x, dict) and x.get("type") == "at"],
+                       message_segments(event) if isinstance(x, dict) and x.get("type") == "at"],
         "self_id": self_id,
     })
 
@@ -5678,8 +5583,10 @@ async def _describe_image(reply, user_text, image_ref="", sensitive=False, *, se
                                           content_sha=sha)
                         print("[看图笔记] 同一张图已看过，复用笔记 %s" % (k or "")[:8], flush=True)
                         return _vn.short_meaning(old, 40) or "看过了"
+                sticker_hint = (" 本条 QQ 消息标记为贴纸，优先判断它的表情用途。"
+                                if isinstance(image_ref, _vn.StickerRef) else "")
                 vmsg = [{"role": "user", "content": [
-                    {"type": "text", "text": _vn.VISION_PROMPT},
+                    {"type": "text", "text": _vn.VISION_PROMPT + sticker_hint},
                     {"type": "image_url", "image_url": {"url": ref}},
                 ]}]
                 # 深度读图（结构化笔记）：视觉模型换成 GLM-5.3-Flash 后会先思考
@@ -5884,6 +5791,8 @@ async def _hold_bubble(group_id, speaker_id, lines, user_key=""):
     返回是否真发出去了 —— 调用方要靠它决定要不要记账，别在没发的时候
     假装「已经接住」，那样后面那条会被当成重复。
     """
+    if str(user_key).startswith(("whisper", "wish-")):
+        return False
     _tctx = _TURN_CONTEXT.get() or {}
     if _tctx.get("channel") == "direct_chat":
         try:
@@ -6163,7 +6072,6 @@ def clip_report(text):
 # 沉默在群里读起来是「她懒得理我」，而不是「后台挂了」。
 _OWED_FAIL_LINE = reply_policy.OWED_FAIL_LINES
 # 云端 agent 今天常见的坏法是「回一句过程就断」；短到这个程度基本可以断定被截了。
-_TOO_SHORT_TOOL_TEXT = 80
 
 
 async def _lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
@@ -6200,6 +6108,7 @@ async def _lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
     # 交汇报要叫名字，不叫群名片：他知道对方是阿丁/主人。
     who = _call_name(group_id, speaker_id, speaker_nick)
     hint = ""
+    local_answer = ""
     try:
         owed = bool((info or {}).get('committed')) or _lookup_is_owed(
             text, intent=intent,
@@ -6220,42 +6129,18 @@ async def _lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
             # 没查到就一个字都别提：上一句已经把人接住了，
             # 「刚翻了下也没翻出来」是把系统的中间状态发到群里。
             # —— 但这话只对「顺嘴一查」成立；点名问天气的，查不到也得说一声。
-            if _got:
-                hint = _weather_prompt(_city, _got)
+            from local_weather import render as _render_weather
+            if _got or owed:
+                local_answer = _render_weather(_city, _got, text)
             print("[天气] 后台查 %s -> %s" % (_city, "有" if _got else "无"), flush=True)
         elif intent == "divine":
-            _plan = _tool_plan(text, speaker_id=speaker_id, group_id=group_id)
-            if _plan.get("cloud"):
-                try:
-                    import toolkit as _tk
-                    _tname = _plan.get("tool") or "zhouyi"
-                    _tres = await _tk.run_agent_tool(_tname, text,
-                        session='group:' + str(group_id) if group_id else str(user_key),
-                        visibility='group' if group_id else 'private')
-                    _body = str(_tres.get("text") or "").strip()
-                    # 生产实测（11-08 一整天）：技能包下载失败时，agent 常常只回一句
-                    # 「我改用随机源自己抽」就断了（56 秒换 61 个字），牌面留在它下一个回合里。
-                    # 后台这条路没人在等，多问一次比交一句「没抽成」值钱得多 —— 只重试一次。
-                    if _tres.get("ok") and 0 < len(_body) < _TOO_SHORT_TOOL_TEXT:
-                        print("[交货] %s 只回了 %d 字，像半句话，再要一次完整的"
-                              % (_tname, len(_body)), flush=True)
-                        _tres = await _tk.run_agent_tool(
-                            _tname, text + "\n（上一条只说了打算怎么抽，牌名和解读都没给。"
-                                    "这次在同一条回复里把牌名、正逆位和解读全部说完。）",
-                            session='group:' + str(group_id) if group_id else str(user_key),
-                            visibility='group' if group_id else 'private')
-                        _body = str(_tres.get("text") or "").strip()
-                    # ok=True 但正文为空 = 工具没回东西。以前照样拼进 hint，
-                    # 她拿一份空的牌面去「汇报」，说出来的就是套话。
-                    if _tres.get("ok") and _body:
-                        hint = _tk.build_block(_tname, _tres, text)
-                        print("[交货] %s 拿到 %d 字（%s）" % (_tname, len(_body),
-                                                            _plan.get("reason")), flush=True)
-                    else:
-                        print("[交货] %s 没产出：%s" % (_tname, _tres.get("error") or "空"),
-                              flush=True)
-                except Exception as _de:
-                    print("[占卜] 后台云端失败 " + type(_de).__name__, flush=True)
+            import toolkit
+            name = _tool_plan(text, speaker_id=speaker_id, group_id=group_id).get("tool") or "zhouyi"
+            result = await toolkit.run_agent_tool(name, text,
+                session="group:" + str(group_id) if group_id else str(user_key),
+                visibility="group" if group_id else "private")
+            if result.get("ok") and result.get("text"):
+                hint = toolkit.build_block(name, result, text)
         elif intent == "search":
             try:
                 import web_search
@@ -6341,7 +6226,7 @@ async def _lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
     # 她自己感兴趣的查询本来没人问，能接上话是锦上添花，接不上就继续水群。
     if silent:
         return
-    if not owed and not hint:
+    if not owed and not (hint or local_answer):
         return
     # 等本轮那句先落地再来判（正常都在 1 秒内就绪，这里只是兜住顺序）
     _already = ""
@@ -6368,7 +6253,9 @@ async def _lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
         (info or {}).get("direct_msg_id") or (said or {}).get("direct_msg_id") or ""
     )
     try:
-        if owed:
+        if local_answer:
+            ans = local_answer
+        elif owed:
             ans = await call_openclaw(
                 [{"role": "system", "content": get_system_prompt()},
                  {"role": "user", "content":
@@ -6562,16 +6449,18 @@ async def whisper_photo_worker():
     while True:
         try:
             import whisper as _wph
-            recs = _wph.take_images(limit=2)
+            import vision_notes as _vn
+            recs = await asyncio.to_thread(_wph.pending_images)
             for rec in (recs or []):
                 path = str(rec.get("path") or "")
-                if not path:
-                    continue
-                note = await _describe_image("", str(rec.get("caption") or ""),
-                                             image_ref=path, sensitive=True, session="whisper")
-                _wph.note_done(rec.get("id"), vision_note_key(path))
-                print("[悄悄话图] 看完 %s（%s）" % (
-                    os.path.basename(path)[:18], str(note or "")[:24]), flush=True)
+                stored = _vn.note_for(path, scene="private", session="whisper") if path else None
+                if path and not stored:
+                    await _describe_image("", str(rec.get("caption") or ""),
+                                          image_ref=path, sensitive=True, session="whisper")
+                    stored = _vn.note_for(path, scene="private", session="whisper")
+                status = await asyncio.to_thread(_wph.note_done, rec.get("id"),
+                                                 vision_note_key(path) if stored else "")
+                print("[悄悄话图] outcome=%s" % status, flush=True)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -7351,15 +7240,16 @@ _BILI_AUTO_BACKOFF = {"until": 0.0}  # 热门接口失败后退避，别每 60 �
 
 def _bili_queue_push(kind, ref, scene="", session="", meta=None):
     ref = str(ref or "").strip()
+    session = str(session or "")[:80]
     if not ref:
         return False
     for it in _BILI_QUEUE:
-        if it.get("ref") == ref:
+        if it.get("ref") == ref and it.get("session") == session:
             return False
     if len(_BILI_QUEUE) >= _BILI_QUEUE_MAX:
         return False        # 满了就放弃新的，别把队列养成内存泄漏
     _BILI_QUEUE.append({"kind": kind, "ref": ref, "scene": str(scene or "")[:12],
-                        "session": str(session or "")[:80],
+                        "session": session,
                         "run_id": uuid.uuid4().hex,
                         "meta": dict(meta or {})})
     return True
@@ -7452,7 +7342,7 @@ async def _bili_auto_seed(_bl):
               flush=True)
         return 0
     picked = _ba.choose(feed.get("items") or [], _bili_interests(),
-                        seen=_bl.seen_before, now=now)
+                        seen=lambda ref: _bl.seen_before(ref, session="autonomy"), now=now)
     if not picked:
         _BILI_AUTO_NOTE["ts"] = now
         _BILI_AUTO_BACKOFF["until"] = now + 1800
@@ -7509,7 +7399,7 @@ async def _bili_reaction(meta, sub, comments=None, vision=None):
     except Exception:
         _vision_hint = ""
     try:
-        out = await call_openclaw(
+        prompts = (
             # 带上她自己那套 system：只发 user 消息的话，模型默认拿一种
             # 「吾一时失语，未得佳答」的文绉绉腔调应付 —— 实测两条视频回的是同一句，
             # 而那句话会当成「她当时的想法」永远留在知识库里，比编内容更难发现。
@@ -7522,13 +7412,13 @@ async def _bili_reaction(meta, sub, comments=None, vision=None):
                  "别编没看到的情节、别把推测说成事实。\n" if _vision_hint else
                  "也可以说没看懂标题为什么这样起；只能根据上面这些说，"
                  "别编剧情、别说视频里讲了什么（你并不知道）。\n")
-              + "没什么可说的就只输出 [[无感]] —— 别说客套话，也别用「一时失语」这种话挡。"}],
-            max_tokens=120, timeout=45, chat_fast=True)
+              + "没什么可说的就只输出 [[无感]] —— 别说客套话，也别用「一时失语」这种话挡。"}])
+        out = await call_openclaw(prompts, max_tokens=120, timeout=45, chat_fast=True)
     except Exception as e:
         print("[B站] 反应生成失败 " + type(e).__name__, flush=True)
         return ""
     line = scrub_silence(strip_emoji(str(out or ""))).strip()
-    if "无感" in line or not _lane_answer_usable(line, 160):
+    if "无感" in line or not _lane_answer_usable(line, 160) or echoes_prompt(line, prompts):
         return ""
     return line
 
@@ -7575,7 +7465,7 @@ async def _bili_drain(_bl):
             if not ref:
                 print("[B站] 短链没跳出视频号，跳过", flush=True)
                 continue
-        if _bl.seen_before(ref):
+        if _bl.seen_before(ref, session=item.get("session") or ""):
             continue
         # 自主挑来的那条从热门列表里已经拿到了完整元数据；
         # 只有群里链接才需要再请求 view 接口。
@@ -7594,8 +7484,13 @@ async def _bili_drain(_bl):
                 print("[认知] 视频失败记账失败 " + type(exc).__name__, flush=True)
             print("[B站] %s 没取到：%s" % (ref, meta.get("reason")), flush=True)
             continue
-        sub = await _bl.fetch_subtitles(meta)
-        com = await _bl.fetch_comments(meta.get("aid"))
+        sub, com = await asyncio.gather(_bl.fetch_subtitles(meta),
+                                        _bl.fetch_comments(meta.get("aid")),
+                                        return_exceptions=True)
+        if isinstance(sub, Exception):
+            sub = {"ok": False, "reason": type(sub).__name__}
+        if isinstance(com, Exception):
+            com = {"ok": False, "reason": type(com).__name__}
         vision = None
         try:
             if os.getenv("BILI_VISION_ENABLED", "1").strip().lower() not in ("0", "off", "false"):
@@ -7615,8 +7510,12 @@ async def _bili_drain(_bl):
         note = _bl.save_note(meta, sub, reaction, item.get("scene") or "",
                              session=item.get("session") or "", run_id=item.get("run_id"),
                              comments=com, vision=vision)
+        if not note:
+            continue
         done += 1
-        if reaction:
+        public_origin = item.get("scene") == "自主"
+        origin = str(item.get("session") or "")
+        if reaction and note.get("event_id") and (public_origin or origin.startswith("private-user-")):
             # 刷到有意思的东西，是她生活的一部分，值得主动讲 ——
             # 内容直接带上，不必先进知识库（不然「吐槽UP主」这类永远排不上）
             try:
@@ -7630,15 +7529,10 @@ async def _bili_drain(_bl):
                               int(meta.get("duration") or 0) // 60,
                               int(meta.get("duration") or 0) % 60, reaction),
                     kind="watch", event_ids=[note['event_id']] if (note or {}).get('event_id') else [],
-                    origin_session=item.get('session') or '',
-                    visibility=('public' if item.get('scene') == '自主' else
-                                'group' if item.get('scene') == 'group' else 'private'),
-                    requester_qq=(str(item.get('session') or '')[len('private-user-'):]
-                                  if str(item.get('session') or '').startswith('private-user-') else ''),
-                    recipient_qq=(str(item.get('session') or '')[len('private-user-'):]
-                                  if str(item.get('session') or '').startswith('private-user-')
-                                  else str(next(iter(MASTER_QQ_IDS), ''))
-                                  if item.get('scene') == '自主' else ''))
+                    origin_session=origin, visibility='public' if public_origin else 'private',
+                    requester_qq='' if public_origin else origin.removeprefix('private-user-'),
+                    recipient_qq=(str(next(iter(MASTER_QQ_IDS), '')) if public_origin
+                                  else origin.removeprefix('private-user-')))
             except Exception as exc:
                 print('[认知] 视频分享排队失败 ' + type(exc).__name__, flush=True)
         _world_note("watch", str(meta.get("title") or "")[:60],
@@ -7653,15 +7547,16 @@ async def _bili_drain(_bl):
                     scene=item.get("scene") or "",
                     ref=str(meta.get("bvid") or ref))
         saved = False
-        try:
-            import knowledge_base as _kb
-            r = await _kb_judge(_kb, str(meta.get("bvid") or ref),
-                                str(meta.get("title") or ref)[:40],
-                                _bili_summary(meta, sub, reaction, vision), "B站")
-            saved = bool(r.get("saved"))
-        except Exception as e:
-            print("[B站] 入库失败 " + type(e).__name__, flush=True)
-        if reaction:
+        if public_origin:
+            try:
+                import knowledge_base as _kb
+                r = await _kb_judge(_kb, str(meta.get("bvid") or ref),
+                                    str(meta.get("title") or ref)[:40],
+                                    _bili_summary(meta, sub, reaction, vision), "B站")
+                saved = bool(r.get("saved"))
+            except Exception as e:
+                print("[B站] 入库失败 " + type(e).__name__, flush=True)
+        if public_origin and reaction:
             # 有想法才算经历；没想法的「看过了」不值得占她的人生条目
             try:
                 import persona_growth as _pg
@@ -7867,6 +7762,22 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         return greeting
     _explicit_long = _wants_long_mode(text)
     _intent, _intent_info = _classify_intent(text)
+    if _intent == "divine":
+        import toolkit
+        name = _tool_plan(text, speaker_id=speaker_id, group_id=group_id).get("tool") or "zhouyi"
+        result = await toolkit.run_agent_tool(name, text,
+            session="group:" + str(group_id) if group_id else str(user_key),
+            visibility="group" if group_id else "private")
+        answer = str(result.get("text") or "") if result.get("ok") else reply_policy.recover("owed_failed", intent="divine")
+        if timing is not None:
+            timing.kind = "divine"
+        _PENDING_DELIVERIES[user_key] = {
+            "text": answer, "signal": dict(_said, phase="answered"), "user_text": text,
+            "speaker_id": speaker_id, "speaker_nick": speaker_nick, "group_id": group_id,
+            "reply_profile": "task", "repeat_allowed": True,
+        }
+        save_histories()
+        return answer
     _lookup_requested = _explicit_lookup(text)
     _source_note = (_shared_video_context(text, "private:" + str(speaker_id))
                     if group_id is None and speaker_id and not _lookup_requested else "")
@@ -7947,6 +7858,8 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
 
     _scene = "group" if group_id else "private"
     _session = ("group:" + str(group_id) if group_id else str(user_key))
+    import vision_notes
+    _visual_only = bool(image_urls and vision_notes.image_only(text))
     _plap("priv")
     pixel_urls, _meaning_card = await _image_reply_material(text, image_urls,
                                                             scene=_scene, session=_session)
@@ -7969,19 +7882,20 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     )
 
     _LOOKUP_AFTER = os.getenv("SLOW_LOOKUPS", "after_reply").strip().lower() == "after_reply"
+    _console_only = str(user_key).startswith(("whisper", "wish-"))
     _slow_kind = ""
     if _home_weather_handled or _home_ambient_handled:
         _slow_kind = ""
     elif _intent == "weather":
         _slow_kind = "weather"
-    elif _intent == "divine":
-        if _tool_plan(text, speaker_id=speaker_id, group_id=group_id).get("cloud"):
-            _slow_kind = "divine"
     elif (_intent in ("chat", "request") and not _file_tool(text)
           and not _flirt_now and not _intimate_mode and not _explicit_long
           and not image_urls and _should_web_search(text)
           and (_lookup_requested or _needs_fresh_info(text))):
         _slow_kind = "search"
+    if _console_only:
+        # The console queue owns its reply. It cannot inherit deferred QQ delivery.
+        _slow_kind = ""
     if _slow_kind:
         if timing is not None:
             timing.kind = _slow_kind
@@ -8003,7 +7917,18 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
             print("[延迟预算] 长文/认真答先回一句接住", flush=True)
 
     _tool_hint = ""
-    if _slow_kind or _home_weather_handled:
+    if (_console_only and _lookup_requested and _intent in ("chat", "request")
+            and not attachments and not _file_tool(text) and _should_web_search(text)):
+        import web_search
+        try:
+            result = await asyncio.wait_for(web_search.verified_search(
+                text, session=str(user_key), visibility="private"), 12)
+            _tool_hint = web_search.build_search_block(result.get("results"))
+        except TimeoutError:
+            print("[悄悄话] 查询超过预算", flush=True)
+        if not _tool_hint:
+            _tool_hint = "\n这次查询没有得到能回答当前问题的资料。直接说明没有查到，别编结论。"
+    elif _slow_kind or _home_weather_handled:
         pass
     elif _intent == "weather":
         _city = (_intent_info or {}).get("city") or _home_city
@@ -8015,31 +7940,6 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     elif _intent == "summary":
         _tool_hint += _summary_prompt(group_id)
         print("[总结] 已备好最近的聊天内容", flush=True)
-    elif _intent == "divine":
-        _tool_ok = False
-        _plan = _tool_plan(text, speaker_id=speaker_id, group_id=group_id)
-        if _plan.get("cloud"):
-            try:
-                import toolkit as _tk
-                _tname = _plan.get("tool") or "zhouyi"
-                _tres = await _tk.run_agent_tool(_tname, text,
-                        session='group:' + str(group_id) if group_id else str(user_key),
-                        visibility='group' if group_id else 'private')
-                if _tres.get("ok"):
-                    _tool_hint += _tk.build_block(_tname, _tres, text)
-                    _tool_ok = True
-                    print("[占卜] 云端 %s 完成 %.1fs（%s）"
-                          % (_tname, _tres.get("seconds") or 0, _plan.get("reason")), flush=True)
-            except Exception as _dve:
-                print("[占卜] 云端失败 " + type(_dve).__name__, flush=True)
-        else:
-            print("[占卜] 本地快算（%s）" % _plan.get("reason"), flush=True)
-        if not _tool_ok:
-            _gua = _cast_hexagram()
-            _intent_info = dict(_intent_info or {})
-            _intent_info["hexagram"] = _gua
-            _tool_hint += _divine_prompt(_intent_info)
-            print("[占卜] 改用本地起卦 第%d卦" % _gua["num"], flush=True)
     elif _intent == "request":
         _done = False
         try:
@@ -8064,7 +7964,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                     _rres = await _tk2.run_agent_tool(_rk, _input,
                         session='group:' + str(group_id) if group_id else str(user_key),
                         visibility='group' if group_id else 'private')
-                    if not _rres.get("ok") and _rk == "video":
+                    if not _rres.get("ok") and _rk == "video" and _tk2.agent_fallback_enabled():
                         print("[工具] 视频主用失败，换备用", flush=True)
                         _rres = await _tk2.run_agent_tool("video2", _url,
                             session='group:' + str(group_id) if group_id else str(user_key),
@@ -8075,7 +7975,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                     _tool_hint += ("\n\n【对方想让你处理" + _tlabel + "，但没发文件】\n"
                                     "别编内容。让他先把文件发给你。\n")
                     _done = True
-            elif _rk:
+            elif _rk and _rk not in ("tarot", "zhouyi", "fortune"):
                 _rres = await _tk2.run_agent_tool(_rk, text,
                     session='group:' + str(group_id) if group_id else str(user_key),
                     visibility='group' if group_id else 'private')
@@ -8104,9 +8004,9 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     _addr_hint = _hints["addr_hint"]
     _aff_hint = _hints["aff_hint"]
     _ctx_hint = _hints["ctx_hint"]
-    _time_hint = _hints["time_hint"]
+    _time_hint = "" if _visual_only else _hints["time_hint"]
     _persona_context = _hints["persona_context"]
-    _life_hint = _hints["life_hint"]
+    _life_hint = "" if _visual_only else _hints["life_hint"]
     _avoid_hint = _hints["avoid_hint"]
     _life_rule = _hints["life_rule"]
     _active_memory = _hints["active_memory"]
@@ -8150,10 +8050,10 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     # 以前用 style_mode 判断，导致随手一句 40 字的话也被当成写长文，
     # 开思考 + 塞 6000 字文风，慢得不像水群。
     chat_fast = True
-    long_output = _explicit_long or _flirt_now
+    long_output = _explicit_long
     if long_output:
         chat_fast = False
-    req_tokens = 3000 if long_output else 800
+    req_tokens = 3800 if long_output else (420 if _flirt_now or _intimate_mode else 800)
     _reply_profile = 'long' if long_output else (_intimate_mode or ('task' if _task_now else 'chat'))
 
     # 先落一份「她真的看到的提示词」快照，再决定走哪条模型路。
@@ -8196,6 +8096,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     # 用 pixel_urls 而不是 image_urls：表情包这轮已经不传图了，
     # 它就是普通的一句话，没有理由被排除在预算之外。
     _budget_s = 0.0
+    _rewrite_deadline = None
     try:
         import deadline_budget as _db0
         import reply_latency as _rl0
@@ -8207,6 +8108,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                                           first_limit=_rl0.budget_seconds())
             _min_gen_budget = float(os.getenv("MIN_GEN_BUDGET_S", "6.0"))
             _budget_s = max(_min_gen_budget, _budget.remaining_for_generation())
+            _rewrite_deadline = _ingress + _budget.first_limit - _budget.reserve_send_s
     except Exception:
         _budget_s = 0.0
 
@@ -8228,6 +8130,9 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                                      budget_s=_budget_s, reply_profile=_reply_profile)
     _tB = time.time()
     injected = user_text.removesuffix("\n用户消息：" + text)
+    if echoes_prompt(answer, messages, injected=injected):
+        print("[回复管道] 生成稿含提示词回显，已拦截", flush=True)
+        answer = ""
     try:
         _said["text"] = str(answer or "")
     except Exception:
@@ -8249,7 +8154,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         pass
 
     # 表情包标记：先于统一清洗提取，避免 [[斗图]] 被过滤
-    _clean, _want = ((str(answer or ''), '') if _task_now else parse_sticker_marker(answer or ""))
+    _clean, _want = ((str(answer or ''), '') if _task_now or long_output else parse_sticker_marker(answer or ""))
     if not _task_now and (_want or (_clean != str(answer or "").strip())):
         answer = _clean
         STICKER_WISH[user_key] = _want or True
@@ -8270,7 +8175,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
             answer = _cleaned
             if _source_note and not _cleaned.strip():
                 answer = _source_note.split("。视频笔记：", 1)[0].replace("此前分享的", "我之前分享的", 1) + "。"
-            if (network_forbidden(text) or _search_scheduled or _slow_kind or _intent not in ('chat', 'request')
+            if (_console_only or network_forbidden(text) or _search_scheduled or _slow_kind or _intent not in ('chat', 'request')
                     or local_state_query(text) or _is_social_question(text) or _is_pure_social(text)
                     or _is_own_name_ask(text) or _source_note or not _request_text(text)):
                 print('[搜索] 标记已移除：已有查询或本轮不允许联网', flush=True)
@@ -8320,8 +8225,11 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         "is_placeholder_fn": _is_placeholder_answer,
         "build_group_recent_fn": build_group_recent_text,
         "max_llm_rewrites": 1,
+        "rewrite_deadline": _rewrite_deadline,
     })
 
+    if image_urls:
+        answer = vision_notes.grounded_reaction_reply(answer, text, _meaning_card, group=bool(group_id))
     if image_urls and answer and not _is_silence(answer):
         try:
             _record_image_reply(_session, image_urls, answer)
@@ -8344,7 +8252,8 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                 except Exception as _ie2:
                     print("[亲密连发] 准备失败 " + type(_ie2).__name__, flush=True)
             else:
-                _flines = [ln.strip() for ln in str(answer).splitlines() if ln.strip()]
+                import intimacy_mode
+                _flines = intimacy_mode.prepare_lines(answer, "intimate", max_lines=3)
                 if len(_flines) <= 2 and len(str(answer)) > 40:
                     _raw_fl = " ".join(_flines)
                     _flines = [p.strip() for p in re.split(r"(?<=[。！？!?~～…，,])", _raw_fl) if p.strip()]
@@ -8487,12 +8396,12 @@ async def send_group_msg(ws, group_id, user_id, text, mention=True, reason="", r
         "group", topic_qq=user_id, visibility="group", scope="group:" + str(group_id),
         text=text, reason=reason or ("回复" if user_id else "主动发言"), evidence=_ev)
     if len(text) > 3500:
-        for start in range(0, len(text), 3500):
-            part = text[start:start + 3500]
+        parts = reply_delivery.split_qq_text(text)
+        for index, part in enumerate(parts):
             if not await _submit_chat(ws, 'send_group_msg', {
                     'group_id': int(group_id), 'message': [
                         {'type': 'text', 'data': {'text': part}}]}, _aid,
-                    evidence=_ev, part=start // 3500, parts=(len(text) + 3499) // 3500,
+                    evidence=_ev, part=index, parts=len(parts),
                     delivery_payload={'action': 'chat', 'recipient': str(group_id) if 'group_id' in locals() else str(user_id), 'text': text}):
                 return False
             record_bot_group_message(group_id, part, target_uid=user_id)
@@ -8562,13 +8471,13 @@ async def send_private_msg(ws, user_id, text, reason="", report=False, reply_pro
         "dm", target_qq=user_id, topic_qq=user_id, visibility="private",
         scope="private:" + str(user_id), text=text, reason=reason or "回复", evidence=_ev)
     if len(text) > 3500:
-        for start in range(0, len(text), 3500):
-            part = text[start:start + 3500]
+        parts = reply_delivery.split_qq_text(text)
+        for index, part in enumerate(parts):
             if not await _submit_chat(ws, 'send_private_msg', {
                     'user_id': int(user_id), 'message': [
                         {'type': 'text', 'data': {'text': part}}]}, _aid,
                     logical_key=logical_key,
-                    evidence=_ev, part=start // 3500, parts=(len(text) + 3499) // 3500,
+                    evidence=_ev, part=index, parts=len(parts),
                     delivery_payload={'action': 'chat', 'recipient': str(group_id) if 'group_id' in locals() else str(user_id), 'text': text}):
                 return False
             _record_delivered(_pkey, part)
@@ -9838,9 +9747,10 @@ async def handle_group_message(ws, event):
     this_msg_id = event.get("message_id")
     quoted_id = extract_quoted_message_id(event)
     import conversation_plan as cp
+    from onebot_transport import message_segments
     row = {'user_id': user_id, 'text': text, 'image_urls': image_urls,
            'at_targets': [str((x.get('data') or {}).get('qq')) for x in
-                          (event.get('message') or []) if isinstance(x, dict) and x.get('type') == 'at']}
+                          message_segments(event) if x.get('type') == 'at']}
     quoted = next((m for m in reversed(list(group_message_cache[group_id]))
                    if quoted_id is not None and str(m.get('message_id')) == str(quoted_id)), {})
     row['reply_to_user'] = self_id if quoted.get('is_bot') else str(quoted.get('user_id') or '')
@@ -10011,6 +9921,8 @@ async def _direct_group_reply_locked(ws, event, group_id, user_id, text, image_u
         if isinstance(_sender, dict) else ""
     )
 
+    import reply_latency
+    _claim_speak(group_id)
     try:
         if not image_urls and image_reference_intent(text):
             image_urls = get_recent_group_image_urls(
@@ -10021,12 +9933,15 @@ async def _direct_group_reply_locked(ws, event, group_id, user_id, text, image_u
             )
 
             # QQ/NapCat 有时会先上报文字、后上报图片；没找到图就稍等再找一次
-            if not image_urls and IMAGE_WAIT_AFTER_TEXT_SECONDS > 0:
+            timing = reply_latency.current()
+            elapsed = time.monotonic() - timing.arrival if timing is not None else 0
+            image_wait = min(IMAGE_WAIT_AFTER_TEXT_SECONDS, max(0, 0.85 - elapsed))
+            if not image_urls and image_wait > 0:
                 print(
-                    f"[群聊等图] group={group_id} user={user_id} text={text} wait={IMAGE_WAIT_AFTER_TEXT_SECONDS}s",
+                    f"[群聊等图] group={group_id} user={user_id} text={text} wait={image_wait:.2f}s",
                     flush=True
                 )
-                await asyncio.sleep(IMAGE_WAIT_AFTER_TEXT_SECONDS)
+                await asyncio.sleep(image_wait)
 
                 image_urls = get_recent_group_image_urls(
                     group_id,
@@ -10053,12 +9968,12 @@ async def _direct_group_reply_locked(ws, event, group_id, user_id, text, image_u
             _ctx = ""
 
         # 被直接点名：先占住发言权，让自动接话/巡群在这几秒内别插嘴
-        _claim_speak(group_id)
+
 
         # 把被引用的原文带进去，否则她不知道别人在接什么茬
         try:
             if quoted_id is not None:
-                _qt = await _quoted_text(quoted_id)
+                _qt = await _quoted_text(quoted_id, group_id=group_id)
                 if _qt:
                     _ctx = (_ctx or "") + "\n（他这条是在回复：%s）\n" % _qt[:120]
                     print("[引用上下文] " + _qt[:60], flush=True)
@@ -10928,55 +10843,49 @@ async def process_whisper_requests():
     """把控制台里主人说的话，交给完整的她来回答。"""
     import whisper
 
-    reqs = whisper.take_requests(limit=3)
+    reqs = await asyncio.to_thread(whisper.pending_requests)
     for req in reqs:
         kind = req.get("kind")
         text = str(req.get("text") or "").strip()
-        if not text:
+        if not text or kind not in ("wish", "chat") or (kind == "wish" and not req["wish_text"]):
+            await asyncio.to_thread(whisper.finish_request, req["id"], terminal=True)
             continue
+        key = "whisper"
+        note = "这是控制台里的私下对话。沿着眼前这条消息回应，语气自然。"
+        if kind == "wish":
+            key = "wish-" + str(req["wish_id"])
+            note += "\n正在回复的愿望：「" + req["wish_text"] + "」。以这条愿望和当前留言为准。"
         try:
-            if kind == "wish":
-                _note = (
-                    "主人在控制台的愿望墙上回了你的愿望。这是只属于你和主人的悄悄话，"
-                    "不是在群里说话——放软一点，把你真实的反应说出来。"
-                    "这里称呼随意：主人、爸爸、主人都可以；主人更爱听「主人」，多数时候就这么叫。"
-                )
-                ans = await ask_openclaw(
-                    "whisper", text, group_id=None,
-                    context_note=_note,
-                    speaker_id=next(iter(MASTER_QQ_IDS), ""),
-                    speaker_nick="主人",
-                )
-                if ans and not _is_silence(ans):
-                    whisper.reply_wish(req.get("wish_id"), "daughter", ans)
-            else:
-                _note = (
-                    ("这是你和主人在控制台的悄悄话，只有你们两个人看得到，群友看不见。"
-                     + getattr(_wp_for_note(), "WHISPER_NOTE", ""))
-                )
-                ans = await ask_openclaw(
-                    "whisper", text, group_id=None,
-                    context_note=_note,
-                    speaker_id=next(iter(MASTER_QQ_IDS), ""),
-                    speaker_nick="主人",
-                )
-                if ans and not _is_silence(ans):
-                    _food_record(ans)
-                    whisper.add_chat("daughter", ans)
-            print("[悄悄话] 已回一条（%s）" % kind, flush=True)
-        except Exception as e:
-            print("[悄悄话] 处理失败 " + type(e).__name__ + ": " + str(e)[:80], flush=True)
+            ans = await asyncio.wait_for(ask_openclaw(
+                key, text, group_id=None, context_note=note,
+                speaker_id=next(iter(MASTER_QQ_IDS), "")), 45)
+        except Exception as exc:
+            print("[悄悄话] 生成失败 " + type(exc).__name__, flush=True)
+            ans = ""
+        if _is_silence(ans) or reply_policy.is_degraded_reply(ans):
+            ans = ""
+        else:
+            from self_correct import audit
+            ans, _ = audit(ans)
+        result = await asyncio.to_thread(whisper.finish_request, req["id"], ans)
+        if result == "replied":
+            _record_delivered(key, ans)
+            if kind == "chat":
+                _food_record(ans)
+        print("[悄悄话] kind=%s outcome=%s" % (kind, result), flush=True)
+        if result == "retry":
+            break
 
 
 async def whisper_worker():
-    """每 3 秒看一次有没有主人留的话。"""
+    """检查待回复留言，空闲检查不占用事件循环。"""
     import asyncio
     while True:
         try:
             await process_whisper_requests()
         except Exception as e:
             print("[悄悄话] 循环异常 " + type(e).__name__, flush=True)
-        await asyncio.sleep(3)
+        await asyncio.sleep(0.8)
 
 
 # ===== 独立专属直连通道（Web/PWA，不依赖 QQ/OneBot） =====

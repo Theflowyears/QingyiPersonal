@@ -16,6 +16,7 @@
 histories.json 仍然是她对话记忆的快照（一条都不删的口径不变）；
 本文件是**流水**，按体积轮转，所以删它的旧段不算删记忆。
 """
+from collections import deque
 import json
 import os
 import threading
@@ -25,6 +26,8 @@ _LOCK = threading.Lock()
 MAX_BYTES = int(os.getenv("HISTORY_LOG_MAX_BYTES", "8000000"))
 MAX_SEGMENTS = int(os.getenv("HISTORY_LOG_MAX_SEGMENTS", "5"))
 ROLE_KEEP = 2000
+_TAIL_KEEP = 64
+_INDEX = {"signature": None, "tails": {}, "times": {}}
 
 
 def _dir():
@@ -33,6 +36,43 @@ def _dir():
 
 def _path():
     return os.path.join(_dir(), "history_log.jsonl")
+
+
+def _paths():
+    path = _path()
+    return [path + ".%d" % i for i in range(MAX_SEGMENTS, 0, -1)] + [path]
+
+
+def _signature():
+    sources = []
+    for path in _paths():
+        try:
+            stat = os.stat(path)
+            fingerprint = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        except FileNotFoundError:
+            fingerprint = None
+        sources.append((path, fingerprint))
+    return sources
+
+
+def _index_record(row):
+    key = row["key"]
+    _INDEX["tails"].setdefault(key, deque(maxlen=_TAIL_KEEP)).append(row)
+    _INDEX["times"][key] = max(_INDEX["times"].get(key, 0.0), float(row.get("ts") or 0))
+
+
+def _refresh():
+    signature = _signature()
+    if _INDEX["signature"] == signature:
+        return
+    _INDEX.update(signature=None, tails={}, times={})
+    for row in _lines():
+        try:
+            _index_record(row)
+        except (TypeError, ValueError):
+            continue
+    if _signature() == signature:
+        _INDEX["signature"] = signature
 
 
 def _rotate_if_needed():
@@ -65,10 +105,22 @@ def append(key, role, content, ts=None):
                "content": str(content or "")[:2000],
                "ts": round(float(ts or time.time()), 3)}
         with _LOCK:
+            before = _signature() if _INDEX["signature"] is not None else None
             os.makedirs(_dir(), exist_ok=True)
             _rotate_if_needed()
-            with open(_path(), "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            line = json.dumps(rec, ensure_ascii=False) + "\n"
+            with open(_path(), "a", encoding="utf-8", newline="\n") as f:
+                f.write(line)
+            if before is not None:
+                after = _signature()
+                old_file, new_file = before[-1][1], after[-1][1]
+                if (before == _INDEX["signature"] and before[:-1] == after[:-1]
+                        and new_file and (old_file is None or old_file[:2] == new_file[:2])
+                        and new_file[2] - (old_file[2] if old_file else 0) == len(line.encode("utf-8"))):
+                    _index_record(rec)
+                    _INDEX["signature"] = after
+                else:
+                    _INDEX["signature"] = None
         return True
     except Exception as e:
         print("[会话流水] 写入失败 " + type(e).__name__, flush=True)
@@ -76,9 +128,7 @@ def append(key, role, content, ts=None):
 
 
 def _lines():
-    out = []
-    segs = [_path() + ".%d" % i for i in range(MAX_SEGMENTS, 0, -1)]
-    for p in segs + [_path()]:     # 先最老段再当前段，时间序才对
+    for p in _paths():
         try:
             with open(p, encoding="utf-8") as f:
                 for line in f:
@@ -89,11 +139,10 @@ def _lines():
                         rec = json.loads(line)
                     except Exception:
                         continue
-                    if isinstance(rec, dict) and rec.get("key"):
-                        out.append(rec)
+                    if isinstance(rec, dict) and isinstance(rec.get("key"), str) and rec["key"]:
+                        yield rec
         except Exception:
             continue
-    return out
 
 
 def last_ts(key):
@@ -102,20 +151,19 @@ def last_ts(key):
     返回 0 而不是 now 是有意的：「不知道」和「刚刚」是两件事，
     拿 now 兜底就是那个 bug 本来的样子。
     """
-    k = str(key or "")
-    best = 0.0
-    for rec in _lines():
-        if rec.get("key") == k:
-            t = float(rec.get("ts") or 0)
-            if t > best:
-                best = t
-    return best
+    with _LOCK:
+        _refresh()
+        return _INDEX["times"].get(str(key or ""), 0.0)
 
 
 def tail(key, n=12):
     k = str(key or "")
-    rows = [r for r in _lines() if r.get("key") == k][-max(1, int(n)):]
-    return rows
+    n = max(1, int(n))
+    with _LOCK:
+        if n > _TAIL_KEEP:
+            return list(deque((r for r in _lines() if r["key"] == k), maxlen=n))
+        _refresh()
+        return [dict(row) for row in list(_INDEX["tails"].get(k, ()))[-n:]]
 
 
 def replay(key, n=ROLE_KEEP):

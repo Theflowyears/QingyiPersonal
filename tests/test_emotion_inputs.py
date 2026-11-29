@@ -161,16 +161,19 @@ class ResultEventsTests(unittest.TestCase):
 
     def test_weather_read_is_a_scoped_tool_event(self):
         import asyncio
+        import httpx
+        import local_weather
         import qq_openclaw_bridge as b
         from unittest.mock import AsyncMock
-        response = type('WeatherResponse', (), {'status_code': 200,
-            'json': lambda self: {'current_condition': [{'temp_C': '21'}]}})()
+        response = httpx.Response(200, json={'current_condition': [{'temp_C': '21'}]},
+                                  request=httpx.Request('GET', 'https://wttr.in'))
         client = AsyncMock()
         client.__aenter__.return_value = client
         client.get.return_value = response
-        with patch.object(b.httpx, 'AsyncClient', return_value=client):
+        with patch.dict(local_weather._cache, clear=True), \
+             patch.object(local_weather.httpx, 'AsyncClient', return_value=client):
             result = asyncio.run(b._fetch_weather('重庆', session='group:88', visibility='group'))
-        self.assertEqual(result['now_temp'], '21')
+        self.assertEqual(result['now_temp'], 21)
         rows = self.rows('tool_result')
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['session'], 'group:88')
@@ -214,7 +217,7 @@ class ResultEventsTests(unittest.TestCase):
         import types
         import qq_openclaw_bridge as b
         from unittest.mock import AsyncMock
-        fake = types.SimpleNamespace(seen_before=lambda _: False,
+        fake = types.SimpleNamespace(seen_before=lambda _, **kwargs: False,
                                      fetch_meta=AsyncMock(return_value={'ok': False, 'reason': 'timeout'}))
         old = list(b._BILI_QUEUE)
         b._BILI_QUEUE[:] = [{'kind': 'bvid', 'ref': 'BV1GJ411x7h7', 'scene': 'group',

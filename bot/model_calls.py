@@ -4,6 +4,7 @@ import json
 import httpx
 
 import llm_router
+import reply_policy
 
 
 async def text(messages, *, max_tokens, timeout, chat_fast, long_output, deep, budget_s,
@@ -33,7 +34,7 @@ async def text(messages, *, max_tokens, timeout, chat_fast, long_output, deep, b
             .get("content", "")
             .strip()
         )
-        return answer or "唔…我脑子突然卡壳了，你再说一遍嘛"
+        return answer or reply_policy.NETWORK_ERROR
 
     # New path: use llm_router
     try:
@@ -54,8 +55,8 @@ async def text(messages, *, max_tokens, timeout, chat_fast, long_output, deep, b
                                           deep=bool(long_output or deep),
                                           budget_s=budget_s)
     except Exception as e:
-        print(f"[LLM调用失败] {e}", flush=True)
-        return "唔…我脑子突然卡壳了，你再说一遍嘛"
+        print(f"[LLM调用失败] {type(e).__name__}", flush=True)
+        return reply_policy.NETWORK_ERROR
 
 
 async def vision(messages, *, max_tokens, timeout, chat_fast, long_output, prefer_fast,

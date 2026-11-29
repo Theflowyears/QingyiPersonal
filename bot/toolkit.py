@@ -1,9 +1,6 @@
-"""工具层：把云端 Agent 的 skill 和本地能力接成她能调用的工具。
+"""工具路由、执行证据和控制台调用记录。
 
-设计原则：
-  1. 每个工具自己负责「怎么调」和「结果怎么讲」，上层只管路由。
-  2. 调用都记日志，控制台能看见她什么时候用了什么、花了多久、拿到什么。
-  3. Agent 的 skill 靠 prompt 触发，所以每个工具的 prompt 要写得能让它选对工具。
+占卜和表格在本机执行。视频使用专用模型，旧智能体由管理员显式启用。
 """
 import hashlib
 import json
@@ -12,124 +9,34 @@ import os
 import re
 import time
 
-DATA_DIR = os.getenv("DATA_DIR", "./data")
-TOOL_LOG_FILE = os.path.join(DATA_DIR, "tool_calls.json")
+from safe_store import atomic_write_json, file_transaction, preserve_corrupt
+
+TOOL_LOG_FILE = None
 LOG_MAX = 120
 
-# 云端工具为什么敢给 300 秒：这些调用现在都挂在「先回一句」之后的后台任务里，
-# 首气泡早就发出去了，多等的是后台，不是人。
-# 生产实测 11-08 02:4x：fortune 跑到 152.1 秒被 150 秒的超时剪断，返回 0 字 ——
-# 那种「工具坏了」其实是我们自己把还在出活的会话掐了。
-AGENT_TIMEOUT = int(os.getenv("AGENT_TOOL_TIMEOUT", "300"))
-
-# ── 工具定义 ────────────────────────────────────────────
-# kind: agent=云端智能体  local=本地实现
+# Agent-only compatibility tools require an explicit deployment opt-in.
 TOOLS = {
-    "tarot": {
-        "name": "塔罗占卜",
-        "skill": "tarot-spread-interpretation",
-        "kind": "local",
-        "timeout": AGENT_TIMEOUT,
-        "desc": "抽塔罗牌并解读牌阵",
-        "patterns": r"塔罗|抽牌|牌阵|牌面",
-        "prompt": (
-            "请用 tarot-spread-interpretation 技能，为提问者抽牌并解读。\n"
-            "要求：真实随机抽牌，不要假装；给出牌名、正逆位、牌阵位置含义，"
-            "再结合提问者的具体情况解读。直接给结果，不要反问。\n"
-            # 生产实测：这个技能包这两天装不上（SKILL_DOWNLOAD_FAILED 重试两次），
-            # 于是她只回一句「安装失败」就不抽了 —— 主人要的是一次真抽牌，不是安装报告。
-            "技能装不上就自己用密码学随机源（secrets，78 张全牌堆，正逆位同样随机）"
-            "真实抽完并解读，开头说一句「这次是自己摇的牌」即可；"
-            "两条路都走不通才说没成，别只报安装错误。\n"
-            # 生产实测：agent 回一句「我改用加密随机源自己抽」就断了（整段只有 21 字），
-            # 牌面留在它下一个回合里 —— 我们只收得到这一条，等于白算。所以要求一次说完。
-            "必须在同一条回复里把牌名、正逆位、位置含义和解读全部给完，"
-            "不要先说要怎么抽、把结果留到下一句。\n"
-            "提问者的问题：%s"
-        ),
-    },
-    "zhouyi": {
-        "name": "周易起卦",
-        "skill": "zhouyi-hexagram-analysis",
-        "kind": "local",
-        "timeout": AGENT_TIMEOUT,
-        "desc": "起一卦并按周易解析",
-        "patterns": r"卦|易经|周易|爻|六十四卦",
-        "prompt": (
-            "请用 zhouyi-hexagram-analysis 技能，为提问者起卦并解析。\n"
-            "要求：真实起卦（掷出六爻），给出卦名、卦象、动爻，"
-            "再结合提问者的问题给出解读与建议。直接给结果，不要反问。\n"
-            "技能装不上就自己用随机源真掷六爻（从初爻往上掷，少阳/少阴/老阳/老阴四种等概率，"
-            "用 secrets），照掷出来的卦解读，别只报安装失败。\n"
-            "必须在同一条回复里把卦名、卦象、动爻和解读全部给完，不要分两步说。\n"
-            "提问者的问题：%s"
-        ),
-    },
-    "fortune": {
-        "name": "今日运势",
-        "skill": "daily-comprehensive-fortune",
-        "kind": "local",
-        "timeout": AGENT_TIMEOUT,
-        "desc": "综合运势（事业/感情/财运等）",
-        # 除了「运势」这种明说，还要认「算下…抽卡能出六星吗」这类口语问法：
-        # 真实群聊里没人会说「帮我算算运势」，说的是「算下今天抽卡能出啥吗」。
-        # 两种都要求「算/看」这类动作词在前，避免「我抽卡出了六星」这种陈述被当成问卜。
-        "patterns": r"运势|今天运气|今日运|运气怎么样|算算运"
-                    r"|(算|卜|占|看)[^。！？]{0,10}(抽卡|单抽|十连|出货|运气|运势)"
-                    r"|(抽卡|单抽|十连)[^。！？]{0,8}(能不能|会不会|出不出|可以出)",
-        "prompt": (
-            "请用 daily-comprehensive-fortune 技能，给出提问者今天的综合运势。\n"
-            "要求：覆盖事业、感情、财运、健康几方面，具体到可执行的小建议。"
-            "直接给结果，不要反问。\n"
-            "技能装不上就自己用随机源真实摇一遍（secrets，别拿同一套话术糊弄），"
-            "开头说明是自己摇的；别只报安装失败。\n"
-            "必须在同一条回复里把各维度的分数和建议全部给完，不要分两步说。\n"
-            "提问者的问题：%s"
-        ),
-    },
-    "video": {
-        "name": "视频分析",
-        "skill": "alibabacloud-bailian-videoanalysis",
-        "kind": "agent",
-        "timeout": 240,
-        "desc": "看视频内容并总结",
-        "patterns": r"这个视频|这段视频|视频里|帮我看看视频|分析一下视频",
-        "prompt": (
-            "请用视频分析技能分析这段视频，说明画面内容、发生了什么、值得注意的点。\n"
-            "视频地址：%s\n"
-            "如果拿不到视频，就直接说拿不到，不要编造内容。"
-        ),
-        "needs": "video_url",
-    },
-    "video2": {
-        "name": "视频分析·备用",
-        "skill": "video-ai-analyzer",
-        "kind": "agent",
-        "timeout": 240,
-        "desc": "另一套视频分析（主用失败时兜底）",
-        "patterns": r"__never_auto__",
-        "prompt": (
-            "请用视频分析能力分析这段视频：画面内容、发生了什么、值得注意的细节。\n"
-            "视频地址：%s\n"
-            "如果拿不到视频，就直接说拿不到，不要编造。"
-        ),
-        "needs": "video_url",
-    },
-    "excel": {
-        "name": "表格处理",
-        "skill": "excel-processing",
-        "kind": "agent",
-        "timeout": 200,
-        "desc": "处理 Excel / 表格数据",
-        "patterns": r"excel|表格|xlsx|csv|统计一下这表",
-        "prompt": (
-            "请用 excel-processing 技能处理这个需求。\n"
-            "需求：%s\n"
-            "如果缺少文件，就直接说明需要他发文件，不要编数据。"
-        ),
-        "needs": "file_url",
-    },
+    "tarot": {"name": "塔罗占卜", "kind": "local", "desc": "本地抽牌并给出牌阵",
+              "patterns": r"塔罗|抽牌|牌阵|牌面|^/tarot\b"},
+    "zhouyi": {"name": "周易起卦", "kind": "local", "desc": "本地三钱法、动爻与变卦",
+               "patterns": r"周易|易经|起.{0,2}卦|卦象|算.{0,2}卦|六爻|六十四卦"},
+    "fortune": {"name": "今日运势", "kind": "local", "desc": "四维参考，随抽取结果给出建议",
+                "patterns": r"运势|今天运气|今日运|运气怎么样|算算运"
+                            r"|(算|卜|占|看)[^。！？]{0,10}(抽卡|单抽|十连|出货|运气|运势)"
+                            r"|(抽卡|单抽|十连)[^。！？]{0,8}(能不能|会不会|出不出|可以出)"},
+    "video": {"name": "视频分析", "kind": "direct", "desc": "通过专用视频模型读取原始视频附件",
+              "patterns": r"这个视频|这段视频|视频里|帮我看看视频|分析一下视频", "needs": "video_url"},
+    "video2": {"name": "视频分析·智能体备用", "kind": "agent", "skill": "video-ai-analyzer",
+               "timeout": 120, "desc": "管理员开启后可用", "patterns": r"__never_auto__",
+               "prompt": "分析视频画面、过程和细节。拿不到视频就如实说明。视频地址：%s"},
+    "excel": {"name": "表格统计", "kind": "local_file", "desc": "在服务端读取 CSV / XLSX 并计算数值统计",
+              "patterns": r"excel|表格|xlsx|csv|统计一下这表", "needs": "file_url"},
 }
+
+
+def agent_fallback_enabled():
+    return os.getenv("TOOL_AGENT_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on")
+
 
 # 本地工具（不走云端）
 LOCAL_TOOLS = {
@@ -143,14 +50,16 @@ def all_tools():
     """给面板用的完整列表。"""
     out = []
     for k, v in TOOLS.items():
-        out.append({"key": k, "scope": "cloud", **{x: v.get(x) for x in ("name", "skill", "desc", "kind")}})
+        out.append({"key": k, "scope": {"agent": "cloud", "direct": "direct"}.get(v["kind"], "local"),
+                    "testable": v["kind"] != "agent" or agent_fallback_enabled(),
+                    **{x: v.get(x) for x in ("name", "skill", "desc", "kind")}})
     for k, v in LOCAL_TOOLS.items():
         out.append({"key": k, "scope": "local", "skill": "", **v})
     return out
 
 
 def pick_agent_tool(text):
-    """从问句里认出该用哪个云端工具。"""
+    """识别具体工具，由调用方检查这一轮是否要求执行。"""
     from tool_intent import request_text
     t = request_text(text)
     # 塔罗要优先于泛化的「算」
@@ -168,32 +77,30 @@ def pick_agent_tool(text):
 
 
 # ── 调用日志 ────────────────────────────────────────────
-def _load_log():
-    try:
-        if os.path.isfile(TOOL_LOG_FILE):
-            with open(TOOL_LOG_FILE, encoding="utf-8") as f:
-                got = json.load(f) or []
-            if isinstance(got, list):
-                return got
-    except Exception:
-        pass
-    return []
+def _log_path():
+    return os.fspath(TOOL_LOG_FILE) if TOOL_LOG_FILE else os.path.join(os.getenv("DATA_DIR", "./data"), "tool_calls.json")
 
 
-def _save_log(rows):
+def _load_log(path, *, preserve=False):
     try:
-        os.makedirs(os.path.dirname(TOOL_LOG_FILE), exist_ok=True)
-        tmp = TOOL_LOG_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(rows[-LOG_MAX:], f, ensure_ascii=False)
-        os.replace(tmp, TOOL_LOG_FILE)
-    except Exception:
-        pass
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+        raise ValueError("invalid tool log shape")
+    except FileNotFoundError:
+        return []
+    except (UnicodeError, ValueError):
+        if preserve and not preserve_corrupt(path):
+            return None
+        return []
+    except OSError as exc:
+        logging.getLogger(__name__).warning("tool log read failed: %s", type(exc).__name__)
+        return None
 
 
 def log_call(tool, ok, seconds=0, query="", preview="", error="", extra=None):
-    rows = _load_log()
-    rows.append({
+    row = {
         "ts": time.time(),
         "time": time.strftime("%m-%d %H:%M:%S"),
         "tool": str(tool),
@@ -203,16 +110,25 @@ def log_call(tool, ok, seconds=0, query="", preview="", error="", extra=None):
         "preview": str(preview)[:160],
         "error": str(error)[:100],
         "extra": extra or {},
-    })
-    _save_log(rows)
+    }
+    path = _log_path()
+    try:
+        with file_transaction(path):
+            rows = _load_log(path, preserve=True)
+            if rows is not None:
+                rows.append(row)
+                atomic_write_json(path, rows[-LOG_MAX:])
+    except OSError as exc:
+        logging.getLogger(__name__).warning("tool log transaction failed: %s", type(exc).__name__)
 
 
 def recent_calls(limit=30):
-    return _load_log()[-int(limit):][::-1]
+    limit = int(limit)
+    return (_load_log(_log_path()) or [])[-limit:][::-1] if limit > 0 else []
 
 
 def stats():
-    rows = _load_log()
+    rows = _load_log(_log_path()) or []
     outcomes = dict(success=0, failure=0, unknown=0)
     per = {}
     for row in rows:
@@ -314,6 +230,16 @@ async def run_agent_tool(key, question, context="", *, session="", visibility="p
                       "images": [], "audio": []}
             outcome = _tool_outcome(result, "text")
             result["outcome"] = outcome
+        elif cfg["kind"] in ("direct", "local_file"):
+            import local_attachments
+            address = str(question or "").strip().rsplit("文件地址：", 1)[-1].strip()
+            if cfg["kind"] == "direct":
+                result = await local_attachments.video(address)
+            else:
+                result = await local_attachments.table(address)
+        elif not agent_fallback_enabled():
+            result = {"ok": False, "error": "智能体备用通道未启用"}
+            reason = "agent_disabled"
         else:
             import qwen_agent as qa
             if not qa.configured():
@@ -341,7 +267,7 @@ async def run_agent_tool(key, question, context="", *, session="", visibility="p
         result = {"ok": False, "error": type(exc).__name__}
     finally:
         # 取消同样留失败证据，再由 asyncio 正常传播取消；不在下层重复包同一执行。
-        ev = "text" if (TOOLS.get(key) or {}).get("kind") == "local" else "agent"
+        ev = "agent" if (TOOLS.get(key) or {}).get("kind") == "agent" else "text"
         if ev == "text":
             observed = result  # 本地要保留 ok/text，归约成 outcome 会丢完成证据
         elif "outcome" in result:
@@ -354,7 +280,7 @@ async def run_agent_tool(key, question, context="", *, session="", visibility="p
         result["outcome"] = outcome
         result["run_id"] = execution
         try:
-            log_call(key, result.get("ok"), time.time() - t0, question,
+            log_call(key, result.get("ok"), time.time() - t0, key if key in ("video", "video2", "excel") else question,
                      preview=result.get("text", "")[:150], error=result.get("error", ""),
                      extra={"outcome": outcome, "run_id": execution, "session": session})
         except Exception:

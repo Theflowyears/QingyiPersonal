@@ -18,12 +18,14 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+import safe_store
 
 STICKER_DIR = Path(os.getenv("STICKER_DIR", str(Path(os.getenv("DATA_DIR", "./data")) / "stickers")))
 MAX_STICKERS = int(os.getenv("STICKER_MAX", "500"))
 # 人工筛选删掉的那些留在回收里的上限（见 delete_sticker）。
 TRASH_KEEP = int(os.getenv("STICKER_TRASH_KEEP", "200"))
 _index_cache = {"data": None, "ts": 0.0}
+_lookup_cache = {"index": None, "maps": {}}
 # 索引是「整包读、整包写」的，收一张图中间还要 await 视觉识别（可达几十秒）。
 # 没有这把锁，两次并发收藏会后写的那份会直接覆盖前一份，被覆盖的那张图就变成
 # 磁盘上有、索引里没有的孤儿 —— 线上 2026-11-07 实测到 2 个。
@@ -36,29 +38,30 @@ def _index_path() -> Path:
 
 
 def _load_index(ttl=3.0) -> dict:
-    now = time.time()
-    if _index_cache["data"] is not None and (now - _index_cache["ts"]) < ttl:
-        return _index_cache["data"]
     p = _index_path()
-    data = {}
-    if p.exists():
-        try:
-            loaded = json.loads(p.read_text(encoding="utf-8"))
-            data = loaded if isinstance(loaded, dict) else {}
-        except Exception:
-            data = {}
-    _index_cache["data"] = data
-    _index_cache["ts"] = now
-    return data
+    try:
+        stat = p.stat()
+        sig = (p, stat.st_mtime_ns, stat.st_size)
+        if ttl and _index_cache.get("sig") == sig and _index_cache["data"] is not None:
+            return _index_cache["data"]
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid sticker index")
+        _index_cache.update(data=data, sig=sig, ts=time.time())
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print("[表情] 索引不可读 " + type(exc).__name__, flush=True)
+        if not ttl:
+            raise
+        return {}
 
 
 def _save_index(data: dict):
-    STICKER_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = _index_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_index_path())
-    _index_cache["data"] = data
-    _index_cache["ts"] = time.time()
+    if not safe_store.atomic_write_json(_index_path(), data):
+        raise OSError("Sticker index could not be saved")
+    _index_cache.update(data=None, sig=None)
 
 
 def _update_index(mutate):
@@ -69,7 +72,7 @@ def _update_index(mutate):
     那张图留在磁盘上但索引里没有，她就永远不会再发它，库里也看不出少了东西。
     mutate 返回 None 表示啥也没改，就不费这一次盘。
     """
-    with _INDEX_LOCK:
+    with _INDEX_LOCK, safe_store.file_transaction(_index_path()):
         idx = _load_index(ttl=0.0)
         out = mutate(idx)
         if out is not None:
@@ -627,22 +630,17 @@ def set_meaning(sid, meaning, source="vision"):
     把主人亲手校准过的那条盖掉 —— 「谁教的」和「谁定的」必须分成两档。
     空含义也算一次人工判断：「这张没有固定意思」比留着一个错的总结有用。
     """
-    idx = _load_index()
-    rec = idx.get(str(sid))
-    if not rec:
-        return False
     m = str(meaning or "").strip()[:80]
-    if source != "human" and not _valid_meaning(m):
+    if source not in _MEANING_RANK or (source != "human" and not _valid_meaning(m)):
         return False
-    if not m and source != "human":
+    def update(idx):
+        rec = idx.get(str(sid))
+        if not isinstance(rec, dict) or _MEANING_RANK.get(rec.get("meaning_src"), 0) > _MEANING_RANK[source]:
+            return None
+        rec.update(meaning=m, meaning_src=source, meaning_ts=time.time())
+        return True
+    if not _update_index(update):
         return False
-    old = str(rec.get("meaning_src") or "")
-    if _MEANING_RANK.get(old, 0) > _MEANING_RANK.get(source, 0):
-        return False
-    rec["meaning"] = m
-    rec["meaning_src"] = source
-    rec["meaning_ts"] = time.time()
-    _save_index(idx)
     who = {"human": "主人校准", "chat": "群友教的", "vision": "她自己看的"}.get(source, source)
     print("[表情] 含义已记 %s = %s（%s）" % (str(sid)[:12], m or "（判定：无固定含义）", who),
           flush=True)
@@ -685,59 +683,48 @@ def catalog_for_prompt(limit=24, chars=560):
             "shown": len(lines), "total": len(idx)}
 
 
-def meaning_for_bytes(raw):
-    """别人甩来一张图：命中她库里某张的内容指纹，就用那条含义（人工优先）。
+def _lookup_rec(field, value):
+    value = str(value or "").strip()
+    if not value:
+        return None
+    index = _load_index()
+    if _lookup_cache["index"] is not index:
+        maps = {"hash": {}, "src": {}}
+        for rec in index.values():
+            if not isinstance(rec, dict):
+                continue
+            for key, lookup in maps.items():
+                token = str(rec.get(key) or "").strip()
+                old = lookup.get(token)
+                rank = _MEANING_RANK.get(rec.get("meaning_src"), 0)
+                if token and (not old or rank > _MEANING_RANK.get(old.get("meaning_src"), 0)):
+                    lookup[token] = rec
+        _lookup_cache.update(index=index, maps=maps)
+    return _lookup_cache["maps"][field].get(value)
 
-    她没有「这张我存过、主人告诉我它是什么意思」的联想能力 ——
-    不看指纹就只能当场再猜一次，猜错了还要主人再校准一遍。
-    """
+
+def _lookup_meaning(field, value):
+    rec = _lookup_rec(field, value)
+    meaning = meaning_of(rec)
+    return {"id": str(rec.get("id") or ""), "meaning": meaning,
+            "src": str(rec.get("meaning_src") or "")} if meaning else {}
+
+
+def meaning_for_bytes(raw):
+    """Use the exact content fingerprint and prioritize human calibration."""
     try:
-        h = _content_hash(raw)
-    except Exception:
+        digest = _content_hash(raw)
+    except (TypeError, ValueError):
         return {}
-    for rec in (_load_index() or {}).values():
-        if not isinstance(rec, dict) or rec.get("hash") != h:
-            continue
-        m = str(rec.get("meaning") or "").strip()
-        if not _valid_meaning(m):
-            return {}
-        return {"id": str(rec.get("id") or ""), "meaning": m,
-                "src": str(rec.get("meaning_src") or "")}
-    return {}
+    return meaning_for_sha(digest)
 
 
 def meaning_for_src(src):
-    """按图片地址找库里那张的含义 —— 回复时不该再去下载一遍算指纹。"""
-    url = str(src or '').strip()
-    if not url:
-        return {}
-    for rec in (_load_index() or {}).values():
-        if not isinstance(rec, dict):
-            continue
-        if str(rec.get('src') or '').strip() != url:
-            continue
-        meaning = str(rec.get('meaning') or '').strip()
-        if not _valid_meaning(meaning):
-            return {}
-        return {'id': str(rec.get('id') or ''), 'meaning': meaning,
-                'src': str(rec.get('meaning_src') or '')}
-    return {}
+    return _lookup_meaning("src", src)
 
 
 def meaning_for_sha(sha):
-    """按内容指纹找含义 —— QQ 每次给的新地址也能对上同一张图。"""
-    value = str(sha or '').strip()
-    if not value:
-        return {}
-    for rec in (_load_index() or {}).values():
-        if not isinstance(rec, dict) or str(rec.get('hash') or '') != value:
-            continue
-        meaning = str(rec.get('meaning') or '').strip()
-        if not _valid_meaning(meaning):
-            return {}
-        return {'id': str(rec.get('id') or ''), 'meaning': meaning,
-                'src': str(rec.get('meaning_src') or '')}
-    return {}
+    return _lookup_meaning("hash", sha)
 
 
 def meaning_for_id(sid):
@@ -780,10 +767,7 @@ def find_by_hash(raw_or_url_path):
             h = _content_hash(f.read())
     except Exception:
         return None
-    for rec in (_load_index() or {}).values():
-        if rec.get("hash") == h:
-            return rec
-    return None
+    return _lookup_rec("hash", h)
 
 
 def library_meanings(limit=12):
@@ -832,10 +816,13 @@ def pick_random(tag_kw=None) -> Optional[dict]:
 
 
 def bump_used(sid: str):
-    idx = _load_index()
-    if sid in idx:
-        idx[sid]["used"] = idx[sid].get("used", 0) + 1
-        _save_index(idx)
+    def increment(idx):
+        rec = idx.get(sid)
+        if not isinstance(rec, dict):
+            return None
+        rec["used"] = rec.get("used", 0) + 1
+        return True
+    _update_index(increment)
 
 
 def delete_sticker(sid: str, to_trash=True) -> dict:

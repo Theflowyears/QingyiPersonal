@@ -15,6 +15,8 @@ ASSET_TYPES = {
     "chat.css": "text/css",
     "chat.js": "application/javascript",
     "chat-icon.svg": "image/svg+xml",
+    "chat-192.png": "image/png",
+    "chat-512.png": "image/png",
 }
 
 
@@ -35,8 +37,9 @@ def dashboard_page():
         "{{BOT_NAME}}", str(escape(display_name)))
 
 
-def chat_page():
-    display_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "清漪"
+def chat_page(read_only=False):
+    display_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "QQ AI 助手"
     template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
     return template.replace("{{ASSET_VER}}", asset_version()).replace(
+        "{{READ_ONLY}}", "true" if read_only else "false").replace(
         "{{BOT_NAME}}", str(escape(display_name)))

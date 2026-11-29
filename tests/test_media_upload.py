@@ -34,15 +34,13 @@ class WhisperImageQueueTests(unittest.TestCase):
         self._old = os.environ.get("DATA_DIR")
         os.environ["DATA_DIR"] = self.dir
         wp._FILE = os.path.join(self.dir, "persona", "whisper.json")
-        wp._cache.update({"data": None, "ts": 0.0})
 
     def tearDown(self):
         if self._old is None:
             os.environ.pop("DATA_DIR", None)
         else:
             os.environ["DATA_DIR"] = self._old
-        wp._FILE = os.path.join(self.dir, "unused.json")
-        wp._cache.update({"data": None, "ts": 0.0})
+        wp._FILE = None
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_add_image_lands_in_queue_unseen(self):
@@ -52,11 +50,13 @@ class WhisperImageQueueTests(unittest.TestCase):
         snap = wp.snapshot()
         self.assertEqual(len(snap.get("images") or []), 1)
 
-    def test_take_images_only_returns_unseen_and_marks_them(self):
-        wp.add_image("/x/a.jpg")
-        got = wp.take_images(limit=5)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(len(wp.take_images(limit=5)), 0, "同一条被取走两次")
+    def test_images_stay_pending_until_a_note_is_saved(self):
+        rec = wp.add_image("/x/a.jpg")
+        self.assertEqual([rec], wp.pending_images())
+        self.assertEqual("pending", wp.note_done(rec["id"]))
+        self.assertEqual(rec["id"], wp.pending_images()[0]["id"])
+        self.assertEqual("seen", wp.note_done(rec["id"], "verified-note"))
+        self.assertEqual([], wp.pending_images())
 
     def test_queue_is_bounded(self):
         cap = wp.IMAGE_LIMIT

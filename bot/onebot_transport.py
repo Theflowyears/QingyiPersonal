@@ -7,9 +7,45 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import socket
 import time
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+
+_CQ_TOKEN = re.compile(r"\[CQ:([a-zA-Z][a-zA-Z0-9_]*)(?:,([^\]]{0,10000}))?\]")
+
+
+def _cq_decode(value, *, field=False):
+    if field:
+        value = value.replace("&#44;", ",")
+    return value.replace("&#91;", "[").replace("&#93;", "]").replace("&amp;", "&")
+
+
+def message_segments(event):
+    """Normalize OneBot array and legacy CQ-string events to the same shape."""
+    message = event.get("message")
+    if not isinstance(message, (str, list)) or not message:
+        message = event.get("raw_message") or ""
+    if isinstance(message, list):
+        return [seg for seg in message if isinstance(seg, dict) and isinstance(seg.get("data"), dict)]
+    if not isinstance(message, str):
+        return []
+    out = []
+    pos = 0
+    for match in _CQ_TOKEN.finditer(message):
+        if match.start() > pos:
+            out.append({"type": "text", "data": {"text": _cq_decode(message[pos:match.start()])}})
+        data = {}
+        for field in (match[2] or "").split(","):
+            key, sep, value = field.partition("=")
+            if sep:
+                data[key] = _cq_decode(value, field=True)
+        out.append({"type": match[1], "data": data})
+        pos = match.end()
+    if pos < len(message):
+        out.append({"type": "text", "data": {"text": _cq_decode(message[pos:])}})
+    return out
 
 
 def _clean_int(raw, default, lo, hi):

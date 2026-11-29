@@ -101,7 +101,7 @@ class ImageInheritanceTests(unittest.TestCase):
 
 
 class DivinationRoutingTests(unittest.TestCase):
-    """真实说的那两句必须能进云端占卜，而陈述句不能。"""
+    """明确请求走本地抽取，普通陈述继续聊天。"""
 
     REAL = [
         u"快帮阿甲算下今天她抽卡可以出六星吗",
@@ -112,11 +112,12 @@ class DivinationRoutingTests(unittest.TestCase):
         for t in self.REAL:
             self.assertEqual(tk.pick_agent_tool(t), "fortune", t)
 
-    def test_they_are_explicit_enough_to_go_cloud_in_a_group(self):
+    def test_addressed_group_requests_use_local_fortune(self):
         for t in self.REAL:
             plan = b._tool_plan(t, speaker_id="9000000003",
                                 group_id="900000001", mentioned=True)
-            self.assertTrue(plan.get("cloud"), (t, plan))
+            self.assertFalse(plan.get("cloud"), (t, plan))
+            self.assertEqual(plan.get("tool"), "fortune")
 
     def test_a_statement_is_not_a_question(self):
         # 放宽规则的代价：别人只是在炫耀抽卡，不该触发问卜

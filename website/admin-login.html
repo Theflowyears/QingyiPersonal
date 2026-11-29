@@ -1,87 +1,27 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="abyss">
+<html lang="zh-CN" data-theme="daylight">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录控制台 · {{ site_name }}</title>
-<script>
-try{var _t=localStorage.getItem('ceylan_theme');if(_t==='abyss'||_t==='aurora'||_t==='daylight')document.documentElement.setAttribute('data-theme',_t);}catch(e){}
-</script>
 <link rel="stylesheet" href="{{ url_for('admin_asset', name='console.css', v=asset_version) }}">
 </head>
 <body class="access-page">
-  <canvas id="abyss-bg" aria-hidden="true"></canvas>
-  <section class="access-visual" aria-label="后台标识">
-    <div class="hud-grid" aria-hidden="true"></div>
-    <div class="hud-glare" aria-hidden="true"></div>
-    <div class="hud-device" aria-hidden="true">
-      <div class="hud-orbit">
-        <i class="hud-ticks"></i><i class="hud-sweep"></i>
-        <i class="hud-ring"></i><i class="hud-reticle"></i><i class="hud-core"></i>
-      </div>
-      <i class="hud-terminal"></i>
-    </div>
-    <div class="access-brand">
-      <span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="m16 3 11.2 6.5v13L16 29 4.8 22.5v-13L16 3Z" stroke="currentColor" stroke-width="1.6"/><path d="M8 18.3c3.2 0 4.2-4.6 7.2-4.6 2.5 0 3.5 2.8 5.4 2.8 1.4 0 2.5-1.3 3.3-2.3M10.7 22c2.2 0 3.1-2.9 5.3-2.9 1.6 0 2.3 1.7 3.6 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
-      <div><b>{{ bot_name }}</b><small>{{ site_name }} · 深海舰桥控制台</small></div>
-    </div>
-    <div class="access-telemetry" aria-hidden="true">
-      <div class="at-chip"><i class="dot on"></i><span>NEURAL DECK · TLS ENCRYPTED</span></div>
-      <div class="at-sub">实时观测 · 人格记忆 · 情感影子 · 引擎路由</div>
-    </div>
+  <section class="prism-visual access-visual" aria-label="{{ site_name }}">
+    <div class="prism-field" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="prism-scene-text"><span>{{ site_name }}</span><h2>{{ bot_name }}</h2></div>
   </section>
-  <div class="access-form-area">
-    <form class="access-card glow-card" method="post">
-      <div class="access-badge">COMMAND ACCESS</div>
-      <h1>进入<span>控制台</span></h1>
-      <p class="sub">使用已授权的管理员或观察员凭证验证身份。</p>
-      <label for="username">账号 USERNAME</label>
-      <input id="username" type="text" name="username" autocomplete="username" placeholder="输入用户名" required>
-      <label for="password">密钥 PASSWORD</label>
-      <input id="password" type="password" name="password" autocomplete="current-password" placeholder="输入密码" required>
+  <main class="access-form-area">
+    <form class="access-card" method="post">
+      <h1>登录控制台</h1>
+      <p class="sub">使用管理员或观察员账号继续。</p>
+      <label for="username">账号</label>
+      <input id="username" type="text" name="username" autocomplete="username" required>
+      <label for="password">密码</label>
+      <input id="password" type="password" name="password" autocomplete="current-password" required>
       {% if error %}<p class="access-error" role="alert">{{ error }}</p>{% endif %}
-      <button class="btn primary" type="submit">建立连接并进入</button>
+      <button class="btn primary" type="submit">进入控制台</button>
     </form>
-  </div>
-  <script>
-  (function(){
-    var c=document.getElementById('abyss-bg');
-    if(!c || !window.matchMedia || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    var ctx=c.getContext('2d'); if(!ctx) return;
-    var w=0,h=0,dpr=Math.min(window.devicePixelRatio||1,2),pts=[];
-    function resize(){
-      w=window.innerWidth; h=window.innerHeight;
-      c.width=w*dpr; c.height=h*dpr; c.style.width=w+'px'; c.style.height=h+'px';
-      ctx.setTransform(dpr,0,0,dpr,0,0);
-    }
-    resize(); window.addEventListener('resize',resize);
-    for(var i=0;i<38;i++){
-      pts.push({x:Math.random()*w,y:Math.random()*h,vx:(Math.random()-.5)*.28,vy:(Math.random()-.5)*.28,r:Math.random()*1.8+.6,a:Math.random()*.5+.2});
-    }
-    var mx=-999,my=-999;
-    window.addEventListener('pointermove',function(e){mx=e.clientX;my=e.clientY;});
-    function draw(){
-      if(document.hidden){requestAnimationFrame(draw);return;}
-      ctx.clearRect(0,0,w,h);
-      for(var i=0;i<pts.length;i++){
-        var p=pts[i]; p.x+=p.vx; p.y+=p.vy;
-        if(p.x<0)p.x=w; if(p.x>w)p.x=0; if(p.y<0)p.y=h; if(p.y>h)p.y=0;
-        var dx=mx-p.x,dy=my-p.y,d=Math.hypot(dx,dy);
-        if(d<150 && d>1){p.x-=dx*.003;p.y-=dy*.003;}
-        ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,6.283);
-        ctx.fillStyle='rgba(56,232,255,'+p.a+')'; ctx.fill();
-        for(var j=i+1;j<pts.length;j++){
-          var q=pts[j], dist=Math.hypot(p.x-q.x,p.y-q.y);
-          if(dist<120){
-            ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y);
-            ctx.strokeStyle='rgba(56,232,255,'+(0.11*(1-dist/120))+')'; ctx.lineWidth=.7; ctx.stroke();
-          }
-        }
-      }
-      requestAnimationFrame(draw);
-    }
-    requestAnimationFrame(draw);
-  })();
-  </script>
+  </main>
 </body>
 </html>

@@ -243,14 +243,14 @@ class DirectChatCoreAndWorkerTests(unittest.IsolatedAsyncioTestCase):
                 for _ in range(40):
                     await asyncio.sleep(0.05)
                     assistants = [m for m in dc.snapshot()["messages"] if m["role"] == "assistant"]
-                    if any("厦门" in m["text"] or "23度" in m["text"] for m in assistants):
+                    if any("23℃" in m["text"] for m in assistants):
                         break
         finally:
             bridge.MASTER_QQ_IDS = orig_masters
 
         assistants = [m for m in dc.snapshot()["messages"] if m["role"] == "assistant"]
         self.assertGreaterEqual(len(assistants), 2)
-        self.assertTrue(any("23度" in m["text"] for m in assistants), assistants)
+        self.assertTrue(any("23℃" in m["text"] and "厦门" in m["text"] for m in assistants), assistants)
 
 
 class DirectChatWebRoutesTests(unittest.TestCase):
@@ -289,6 +289,11 @@ class DirectChatWebRoutesTests(unittest.TestCase):
         manifest = json.loads(mr.get_data(as_text=True))
         self.assertEqual(manifest["start_url"], "/admin/chat")
         self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual({icon["sizes"] for icon in manifest["icons"]}, {"192x192", "512x512"})
+        for icon in manifest["icons"]:
+            asset = self.client.get(icon["src"])
+            self.assertEqual(asset.mimetype, "image/png")
+            asset.close()
 
         sw = self.client.get("/admin/sw.js")
         self.assertEqual(sw.status_code, 200)
@@ -301,7 +306,9 @@ class DirectChatWebRoutesTests(unittest.TestCase):
 
         page = self.client.get("/admin/chat")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("独立直连频道", page.get_data(as_text=True))
+        self.assertIn("直连私聊", page.get_data(as_text=True))
+        self.assertIn('data-read-only="false"', page.get_data(as_text=True))
+        self.assertIn("no-store", page.headers["Cache-Control"])
 
         tr = self.client.get("/admin/api/bot/transport/status")
         self.assertEqual(tr.status_code, 200)
@@ -313,6 +320,7 @@ class DirectChatWebRoutesTests(unittest.TestCase):
 
         hist_r = self.client.get("/admin/api/direct-chat/history")
         self.assertEqual(hist_r.status_code, 200)
+        self.assertIn("no-store", hist_r.headers["Cache-Control"])
         self.assertEqual(len(hist_r.get_json()["messages"]), 1)
 
         clr_r = self.client.post("/admin/api/direct-chat/clear", json={})
@@ -323,6 +331,8 @@ class DirectChatWebRoutesTests(unittest.TestCase):
         with self.client.session_transaction() as s:
             s["ceylan_admin"] = True
             s["ceylan_role"] = "observer"
+        page = self.client.get("/admin/chat")
+        self.assertIn('data-read-only="true"', page.get_data(as_text=True))
         self.assertEqual(self.client.get("/admin/api/direct-chat/history").status_code, 200)
         self.assertEqual(self.client.post("/admin/api/direct-chat/send", json={"text": "x"}).status_code, 403)
         self.assertEqual(self.client.post("/admin/api/direct-chat/clear", json={}).status_code, 403)

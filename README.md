@@ -253,6 +253,8 @@ DATA_DIR/personas/
 
 ## 快速开始
 
+可从 [GitHub Releases](https://github.com/Theflowyears/QingyiPersonal/releases) 下载 Windows 和 Linux 共用的部署包，解压后使用对应的安装脚本。浏览器向导可设置管理员、接入模型和可选的 OneBot 网关，并在服务启动后打开控制台或直连私聊。详见 [可视化安装](docs/VISUAL_INSTALL.md)。
+
 > 运行要求：**Python 3.10+**（推荐 3.11+）、可选 Docker（运行标准 OneBot v11 容器如 NapCat / Lagrange）、至少一个 OpenAI 兼容文本/多模态 API Key。
 
 ### 方式一：一键脚本初始化（推荐）

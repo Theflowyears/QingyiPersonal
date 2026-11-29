@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>安装 QingyiPersonal</title>
+<style>
+:root{color-scheme:light;--ink:#18274a;--muted:#51617e;--line:#dbe3f8;--accent:#3b51cf;--wash:#f2f5ff}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 8% 4%,#a6caff74,transparent 55%),#edf1ff;color:var(--ink);font:15px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+main{width:min(910px,calc(100% - 32px));margin:42px auto;display:grid;grid-template-columns:minmax(215px,.64fr) minmax(0,1.36fr);overflow:hidden;border-radius:22px;background:#fff;box-shadow:0 28px 90px #273d8725}
+aside{min-width:0;display:flex;flex-direction:column;padding:29px;color:#fff;background:radial-gradient(ellipse at 90% 20%,#8ebeff93,transparent 56%),linear-gradient(145deg,#172654,#425ad4)}
+aside strong{font-size:18px;overflow-wrap:anywhere}
+aside h1{margin:27px 0 6px;font-size:clamp(30px,4vw,46px);letter-spacing:-.08em;line-height:1.15}
+aside p{margin:10px 0;color:#e8eeff;font-size:13px}
+.field-orbit{margin:auto;width:min(130px,100%);aspect-ratio:1;border-radius:35% 65% 38% 62%;border:1px solid #edf4ff91;box-shadow:0 0 32px #cceaff65,inset 0 0 24px #e8f5ff51;position:relative;transform:rotate(-22deg)}
+.field-orbit::before,.field-orbit::after{content:"";position:absolute;inset:14%;border:inherit;border-radius:inherit;box-shadow:inherit}.field-orbit::after{inset:30%}
+section{padding:28px clamp(18px,4vw,44px);min-width:0}
+h2{margin:0 0 12px;font-size:24px;letter-spacing:-.04em}
+label{display:block;font-weight:650;font-size:13px}
+input{display:block;width:100%;margin:5px 0 11px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--wash);color:var(--ink);font:inherit}
+input:focus,summary:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+details{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:9px 0}
+summary{cursor:pointer;font-weight:690}
+.hint{margin:5px 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+button,a.action{display:inline-block;background:var(--accent);border:1px solid var(--accent);color:#fff;border-radius:8px;padding:9px 16px;font:inherit;font-weight:700;cursor:pointer;text-decoration:none}
+button{margin:11px 0 0}
+button:disabled{opacity:.5;cursor:wait}
+.status{margin-top:16px;padding:10px 12px;background:var(--wash);border-radius:8px;overflow-wrap:anywhere}
+.status[data-phase="failed"]{color:#962348;background:#fff0f3}
+.links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+[hidden]{display:none!important}
+@media(max-width:640px){main{margin:16px auto;display:block}aside{padding:18px}aside h1{margin:8px 0}.field-orbit{display:none}.cols{grid-template-columns:1fr;gap:0}}
+</style>
+</head>
+<body>
+<main>
+  <aside><strong>QingyiPersonal</strong><h1>部署向导</h1><p>配置管理员账号，安装依赖并启动服务。</p><div class="field-orbit" aria-hidden="true"></div></aside>
+  <section>
+    <form id="install" autocomplete="off">
+      <h2 id="heading">安装新实例</h2>
+      <p class="hint" id="existing" hidden>已找到 config.env。向导会用该配置启动服务。</p>
+      <fieldset id="settings" style="border:0;padding:0;margin:0;min-width:0">
+        <div class="cols">
+          <label>显示名称<input name="name" placeholder="QQ AI 助手" maxlength="48"></label>
+          <label>Web 端口<input name="port" type="number" min="1024" max="65535" value="5000" required></label>
+        </div>
+        <div class="cols">
+          <label>管理员账号<input name="username" value="admin" autocomplete="username" maxlength="48" required></label>
+          <label>管理员密码<input name="password" type="password" placeholder="至少 12 位" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+        </div>
+        <details>
+          <summary>文本模型</summary>
+          <p class="hint">可稍后在控制台配置。填写时请提供 OpenAI 兼容的基础地址、模型名和密钥。</p>
+          <label>API 基础地址<input name="model_url" type="url" placeholder="https://example.com/v1" maxlength="255"></label>
+          <label>模型名<input name="model_name" maxlength="160"></label>
+          <label>API 密钥<input name="model_key" type="password" maxlength="255"></label>
+        </details>
+        <details>
+          <summary>QQ / OneBot 接入</summary>
+          <p class="hint">填入已部署的 OneBot v11 正向 WebSocket 地址。留空时只启动网页直连。</p>
+          <label>WebSocket 地址<input name="onebot_url" type="url" placeholder="ws://127.0.0.1:3001" maxlength="255"></label>
+          <label>访问令牌<input name="onebot_token" type="password" maxlength="255"></label>
+        </details>
+      </fieldset>
+      <button id="submit" type="submit" disabled>安装并启动</button>
+    </form>
+    <div class="status" id="status" role="status">正在连接本机安装程序</div>
+    <div class="links" id="links" hidden>
+      <a class="action" id="chat" target="_blank" rel="noopener">打开直连私聊</a>
+      <a class="action" id="console" target="_blank" rel="noopener">打开控制台</a>
+    </div>
+    <p class="hint" id="complete" hidden>可关闭此页面和向导终端。服务日志位于解压目录的 logs/。</p>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const token = location.hash.slice(1);
+  if (token) history.replaceState(null, '', '/');
+  let posted = false;
+  async function request(path, body) {
+    const options = {cache:'no-store', headers:{'X-Setup-Token':token}};
+    if (body) {
+      options.headers['Content-Type'] = 'application/json';
+      options.method = 'POST';
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '无法连接安装程序');
+    return data;
+  }
+  function paint(data) {
+    const locking = data.phase === 'running' || data.phase === 'done';
+    $('status').dataset.phase = data.phase;
+    $('status').textContent = data.message;
+    $('heading').textContent = data.existing && !posted ? '启动已有实例' : '安装新实例';
+    $('existing').hidden = !(data.existing && !posted);
+    $('settings').hidden = data.existing && !locking;
+    $('settings').disabled = data.existing || locking;
+    $('submit').disabled = locking;
+    if (data.existing && !locking) $('submit').textContent = '检查并启动';
+    if (data.phase === 'done') {
+      $('chat').href = data.chat;
+      $('console').href = data.console;
+      $('links').hidden = $('complete').hidden = false;
+    }
+  }
+  async function refresh() {
+    try {
+      const data = await request('/api/status');
+      paint(data);
+      if (data.phase === 'running') setTimeout(refresh, 800);
+    } catch (error) { $('status').textContent = error.message; }
+  }
+  $('install').addEventListener('submit', async event => {
+    event.preventDefault();
+    const entries = Object.fromEntries(new FormData(event.target));
+    $('submit').disabled = true;
+    try {
+      const data = await request('/api/install', entries);
+      posted = true;
+      for (const input of event.target.querySelectorAll('input[type=password]')) input.value = '';
+      paint(data);
+      setTimeout(refresh, 600);
+    } catch (error) {
+      $('status').textContent = error.message;
+      $('submit').disabled = false;
+    }
+  });
+  if (!token) $('status').textContent = '请从终端重新打开完整的安装链接。';
+  else refresh();
+})();
+</script>
+</body>
+</html>

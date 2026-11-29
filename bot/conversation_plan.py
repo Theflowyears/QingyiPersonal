@@ -158,6 +158,11 @@ def group_candidate(rows, self_id, aliases=(), now=None, max_age=180,
             break
         if row.get("ts") is not None and now - float(row["ts"]) > max_age:
             break
+        if row is not last and row.get("ts") is not None and last.get("ts") is not None:
+            if float(last["ts"]) - float(row["ts"]) > 18:
+                break
+            if _turn_direction(row, self_id, aliases) == "other_recipient":
+                break
         text = str(row.get("text") or "").strip()
         if text not in seen:
             selected.append(row)
@@ -198,9 +203,9 @@ def _turn_direction(row, self_id, aliases):
     targets = {str(value) for value in (at if isinstance(at, (list, tuple, set)) else [at])}
     targets.update(re.findall(r"\[CQ:at,qq=(\d+)\]", text))
     reply = str(row.get("reply_to_user") or "")
-    directed = self_id in targets or reply == self_id
+    directed = bool(self_id and (self_id in targets or reply == self_id))
     other = bool(targets - {"", self_id} or reply not in ("", self_id))
-    directed |= bool(re.search(r"@" + re.escape(self_id) + r"(?!\d)", text))
+    directed |= bool(self_id and re.search(r"@" + re.escape(self_id) + r"(?!\d)", text))
     address = r"(?=$|[\s，,:：!！?？。~～、]|棒|真棒|真厉害|厉害|好棒|牛|私聊|帮|请|麻烦|把|给我|能不能|来|过来|你)"
     for name, target in (aliases.items() if isinstance(aliases, dict) else ()):
         if not name:

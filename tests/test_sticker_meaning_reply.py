@@ -69,15 +69,15 @@ class MaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(urls, ["x.jpg"])
         self.assertEqual(card, "")
 
-    async def test_mixed_batch_keeps_pixels(self):
+    async def test_mixed_batch_sends_only_photo_pixels(self):
         async def fake_ready(ref, scene, session, wait=1.5):
             return {"kind": "表情包", "intent": "想被哄", "mood": "撒娇"} if ref == "a.gif" else PHOTO_NOTE
 
         with patch.object(b, "_note_ready", new=AsyncMock(side_effect=fake_ready)):
             urls, card = await b._image_reply_material("[图片]", ["a.gif", "p.jpg"],
                                                        scene="private", session="user-9001")
-        self.assertEqual(urls, ["a.gif", "p.jpg"])
-        self.assertEqual(card, "")
+        self.assertEqual(urls, ["p.jpg"])
+        self.assertIn("想被哄", card)
 
     async def test_asking_about_the_picture_keeps_pixels(self):
         # 「这图里写的什么」就是要看内容，含义卡回答不了
@@ -285,7 +285,7 @@ class HintWordingTests(unittest.TestCase):
 
 
 class WiringTests(unittest.IsolatedAsyncioTestCase):
-    async def _ask(self, notes, text="[图片]", refs=("a.gif",)):
+    async def _ask(self, notes, text="[图片]", refs=("a.gif",), answer="哦哟，你这是撑不住了。"):
         key = "private-user-9001"
         captured = {}
 
@@ -295,7 +295,7 @@ class WiringTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_call(messages, **kw):
             captured["prompt"] = messages[-1]["content"]
-            return "哦哟，你这是撑不住了。"
+            return answer
 
         self.addCleanup(b.histories.pop, key, None)
         b.histories[key] = deque(maxlen=24)
@@ -327,6 +327,23 @@ class WiringTests(unittest.IsolatedAsyncioTestCase):
         # 不给像素就不能假装看见了画面细节
         _got, cap = await self._ask({"a.gif": MEME_NOTE})
         self.assertNotIn("咖啡杯", cap["prompt"])
+
+    async def test_crying_sticker_burst_does_not_become_an_outfit_request(self):
+        refs = ("tear1.gif", "tear2.gif", "tear3.gif")
+        notes = {ref: {"kind": "插画", "use": "reaction", "cues": ["泪水", "噘嘴"],
+                       "intent": "角色抱着膝盖坐在地上"} for ref in refs}
+        got, cap = await self._ask(notes, "[表情]\n[表情]\n[表情]", refs,
+                                  answer="这些是在给我选元旦穿搭吗？")
+        self.assertEqual(cap["urls"], [])
+        self.assertIn("哭泣、委屈", cap["prompt"])
+        self.assertIn("连发表情", cap["prompt"])
+        self.assertNotIn("元旦", got)
+        self.assertIn("抱", got)
+
+    async def test_laughing_with_tears_is_distinct_from_crying(self):
+        note = {"kind": "表情包", "cues": ["泪水", "笑脸"], "text_in_image": "笑不活了"}
+        self.assertIn("笑哭", vn.meme_card(note))
+        self.assertNotIn("委屈", vn.meme_card(note))
 
 
 class IngestTests(unittest.IsolatedAsyncioTestCase):

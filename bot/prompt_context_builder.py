@@ -336,7 +336,8 @@ def build_turn_hints(
 
     is_personal_scene = (not group_id) or str(user_key).startswith(("whisper", "wish"))
     master_ids = {str(x) for x in (deps.get("master_qq_ids") or ())}
-    if is_personal_scene and (str(speaker_id) in master_ids or str(user_key).startswith(("whisper", "wish"))):
+    if (is_personal_scene and not str(user_key).startswith(("whisper", "wish"))
+            and str(speaker_id) in master_ids and re.search(r"悄悄话|愿望墙|愿望栏", text)):
         try:
             import whisper as _whisper
             fresh_hint += _whisper.build_block()

@@ -831,6 +831,8 @@ def install(app, namespace):
             return jsonify(data)
 
         body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "请求格式不正确"}), 400
         action = str(body.get("action") or "").strip()
         text = str(body.get("text") or "").strip()
 
@@ -838,16 +840,15 @@ def install(app, namespace):
             if action == "say":
                 if not text:
                     return jsonify({"error": "说点什么"}), 400
-                w.add_chat("father", text)
-                w.push_request("chat", text)
+                w.queue_request("chat", text)
                 return jsonify({"ok": True, "queued": True})
 
             if action == "reply_wish":
                 wid = str(body.get("wish_id") or "").strip()
                 if not wid or not text:
                     return jsonify({"error": "缺少 wish_id 或内容"}), 400
-                w.reply_wish(wid, "father", text)
-                w.push_request("wish", text, wid)
+                if w.queue_request("wish", text, wid) is None:
+                    return jsonify({"error": "这条愿望已找不到"}), 404
                 return jsonify({"ok": True, "queued": True})
 
             if action == "add_wish":
@@ -1321,36 +1322,44 @@ def install(app, namespace):
             return jsonify({"ok": False, "error": str(e)[:120]}), 500
 
     # ---------- Independent Direct-Chat & PWA Channel ----------
+    @app.after_request
+    def direct_chat_cache_control(response):
+        if request.path in ("/chat", "/admin/chat") or request.path.startswith("/admin/api/direct-chat/"):
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @app.route("/admin/chat", methods=["GET"])
     def admin_chat():
         if not session.get("ceylan_admin"):
             from flask import redirect as _redirect
             return _redirect("/admin/login?next=/admin/chat")
         from admin_skin import chat_page
-        return chat_page()
+        return chat_page(read_only=session.get("ceylan_role") == "observer")
 
     @app.route("/admin/manifest.webmanifest", methods=["GET"])
     def admin_manifest():
         from flask import Response as _Resp
-        bot_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "清漪"
+        bot_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "QQ AI 助手"
+        from admin_skin import asset_version
+        version = asset_version()
         manifest = {
             "id": "/admin/chat",
             "name": "%s · 直连通道" % bot_name,
             "short_name": bot_name,
-            "description": "不依赖 QQ / NapCat 的独立安全直连对话桌面",
+            "description": "独立直连私聊",
             "start_url": "/admin/chat",
             "scope": "/admin/",
             "display": "standalone",
-            "orientation": "portrait-primary",
-            "background_color": "#030812",
-            "theme_color": "#030812",
+            "background_color": "#edf2ff",
+            "theme_color": "#edf2ff",
             "icons": [
                 {
-                    "src": "/admin/assets/chat-icon.svg",
-                    "sizes": "any",
-                    "type": "image/svg+xml",
-                    "purpose": "any maskable",
+                    "src": "/admin/assets/chat-%s.png?v=%s" % (size, version),
+                    "sizes": "%sx%s" % (size, size),
+                    "type": "image/png",
+                    "purpose": "any maskable" if size == 512 else "any",
                 }
+                for size in (192, 512)
             ],
         }
         return _Resp(
@@ -1364,25 +1373,27 @@ def install(app, namespace):
         from flask import Response as _Resp
         from admin_skin import asset_version as _av
         ver = _av()
+        shell = json.dumps(["/admin/assets/%s?v=%s" % (name, ver) for name in (
+            "chat.css", "chat.js", "chat-icon.svg", "chat-192.png", "chat-512.png")])
         sw_code = """const CACHE_NAME = 'qingyi-chat-%s';
-const SHELL = ['/admin/assets/chat.css?v=%s', '/admin/assets/chat.js?v=%s', '/admin/assets/chat-icon.svg?v=%s'];
+const SHELL = %s;
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('qingyi-chat-') && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.startsWith('/admin/api/') || url.pathname === '/admin/chat') return;
-  if (url.pathname.startsWith('/admin/assets/')) {
-    e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (SHELL.includes(url.pathname + url.search)) {
+    e.respondWith(caches.open(CACHE_NAME).then((cache) => cache.match(e.request)).then((hit) => hit || fetch(e.request)));
   }
 });
-""" % (ver, ver, ver, ver)
+""" % (ver, shell)
         resp = _Resp(sw_code, mimetype="application/javascript")
         resp.headers["Service-Worker-Allowed"] = "/admin/"
         resp.headers["Cache-Control"] = "no-cache, max-age=0"

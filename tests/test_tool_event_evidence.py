@@ -199,9 +199,15 @@ class LedgerContractTests(IsolatedLedger, unittest.TestCase):
 
 
 class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        super().setUp()
+        enabled = patch.dict(os.environ, {"TOOL_AGENT_FALLBACK": "1"})
+        enabled.start()
+        self.addCleanup(enabled.stop)
+
     async def call_agent(self, result, **kwargs):
         with patch.object(qa, "configured", return_value=True), patch.object(qa, "run", new=AsyncMock(return_value=result)):
-            return await toolkit.run_agent_tool("excel", "private question must not enter ledger", "private context", **kwargs)
+            return await toolkit.run_agent_tool("video2", "private question must not enter ledger", "private context", **kwargs)
 
     async def test_text_is_unknown_not_task_success_and_legacy_ok_survives(self):
         for text in ("I'll activate the skill", "我来抽", "安装失败，改用随机源", "宝剑三逆位：完整牌面解读"):
@@ -214,7 +220,7 @@ class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
         result = await self.call_agent({"ok": True, "text": "我来抽"})
         self.assertTrue(result["ok"], "旧调用仍可消费 agent 文本")
         self.assertEqual(result["outcome"], "unknown")
-        block = toolkit.build_block("excel", result)
+        block = toolkit.build_block("video2", result)
         self.assertNotIn("办完了", block)
         self.assertNotIn("以下是真实结果", block)
 
@@ -223,26 +229,26 @@ class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
         result = await self.call_agent({"ok": True, "text": "done", "outcome": "success"},
                                        session="group:1", visibility="group", run_id="execution-one")
         self.assertEqual(result.get("outcome"), "success")
-        row = self.assert_result("excel", "success", "group:1", "group")
+        row = self.assert_result("video2", "success", "group:1", "group")
         self.assertEqual(row["payload"]["run_id"], "execution-one")
         self.assertNotIn("private", json.dumps(row["payload"]))
         self.assertTrue(row["payload"]["ref"].startswith("sha256:"))
 
     async def test_agent_false_overrides_claimed_success(self):
         await self.call_agent({"ok": False, "text": "done", "outcome": "success"})
-        self.assert_result("excel", "failure")
+        self.assert_result("video2", "failure")
 
     async def test_structured_failure_with_text_is_failure(self):
         await self.call_agent({"ok": True, "text": "details", "outcome": "failure"})
-        self.assert_result("excel", "failure")
+        self.assert_result("video2", "failure")
 
     async def test_empty_output_is_failure(self):
         await self.call_agent({"ok": True, "text": "", "images": [], "audio": []})
-        self.assert_result("excel", "failure")
+        self.assert_result("video2", "failure")
 
     async def test_none_response_is_empty_failure(self):
         await self.call_agent(None)
-        self.assert_result("excel", "failure")
+        self.assert_result("video2", "failure")
 
     async def test_reobserving_execution_dedupes_but_retry_gets_new_event(self):
         response = {"ok": True, "text": "done", "outcome": "success"}
@@ -254,8 +260,8 @@ class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_is_recorded_once_and_still_propagates(self):
         with patch.object(qa, "configured", return_value=True), patch.object(qa, "run", new=AsyncMock(side_effect=asyncio.CancelledError)):
             with self.assertRaises(asyncio.CancelledError):
-                await toolkit.run_agent_tool("excel", "private question")
-        self.assert_result("excel", "failure")
+                await toolkit.run_agent_tool("video2", "private question")
+        self.assert_result("video2", "failure")
 
     async def test_ledger_failure_does_not_erase_result_and_is_logged(self):
         with patch.object(sm, "record_tool_result", side_effect=OSError("offline")), self.assertLogs(level="ERROR"):
@@ -265,19 +271,19 @@ class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
 
     async def test_remote_artifact_url_without_completion_evidence_is_unknown(self):
         await self.call_agent({"ok": True, "text": "", "images": ["https://invalid.example/result.png"]})
-        self.assert_result("excel", "unknown")
+        self.assert_result("video2", "unknown")
 
     async def test_existing_nonempty_local_artifact_confirms_completion(self):
         await self.call_agent({"ok": True, "text": "", "images": [self.artifact("result.png")]})
-        self.assert_result("excel", "success")
+        self.assert_result("video2", "success")
 
     async def test_missing_or_empty_local_artifact_is_not_success(self):
         await self.call_agent({"ok": True, "text": "done", "images": [self.artifact("empty.png", b"")]})
-        self.assert_result("excel", "unknown")
+        self.assert_result("video2", "unknown")
 
     async def test_unconfigured_and_unknown_tool_are_each_recorded(self):
         with patch.object(qa, "configured", return_value=False):
-            await toolkit.run_agent_tool("excel", "secret")
+            await toolkit.run_agent_tool("video2", "secret")
         await toolkit.run_agent_tool("missing", "secret")
         rows = self.events()
         self.assertEqual(len(rows), 2)
@@ -287,11 +293,11 @@ class AgentEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
         with patch.object(qa, "configured", return_value=True), patch.object(qa, "run", new=AsyncMock(side_effect=RuntimeError("private question"))):
             try:
                 with self.assertLogs(level="WARNING"):
-                    result = await toolkit.run_agent_tool("excel", "private question")
+                    result = await toolkit.run_agent_tool("video2", "private question")
             except RuntimeError as exc:
                 self.fail("异常缺少统一收口: " + str(exc))
         self.assertFalse(result["ok"])
-        row = self.assert_result("excel", "failure")
+        row = self.assert_result("video2", "failure")
         self.assertNotIn("private question", json.dumps(row["payload"]))
 
     async def test_contexts_do_not_leak_between_tasks(self):

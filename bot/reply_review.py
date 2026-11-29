@@ -12,24 +12,21 @@ async def repair_claims(answer, state, messages, *, call_model, long_output=Fals
             _context_text = _cs_review.render_context(state)
             _verdict = _cc_pre.cross_check(answer, _context_text, state)
             import dialogue_semantics as _ds
-            _semantic = (await _ds.review(answer,state,call_model)
-                         if _ds.needs_review(answer,state) else {})
-            _semantic_bad = _semantic.get('response_verdict') in ('contradicted','unsupported')
-            if _verdict.get('issues') or _semantic_bad:
+            if _verdict.get('issues'):
                 _rev = await call_model(
                     messages + [{"role":"assistant","content":str(answer)},
                                 {"role":"user","content":
                                  "上一稿的说话人归属或事实无依据。只保留原事件支持的内容，"
                                  "按本轮纠错要求重说；不要新增经历，不要继续指责对方。"}],
                     max_tokens=400,timeout=30,chat_fast=True,internal=True)
-                _second = _cc_pre.cross_check(_rev, _context_text, state)
-                if _semantic_bad:
-                    _semantic_second = await _ds.review(_rev,state,call_model)
-                    if _semantic_second.get('response_verdict') != 'supported':
-                        _second['text']=''
+                _second = _cc_pre.cross_check(_rev, _context_text, state) if _rev else _verdict
                 answer = _second["text"] or "[[沉默]]"
                 print("[归属复核] issues=%s repaired=%s" %
                       (",".join(_verdict["issues"]), bool(_second["text"])), flush=True)
+            elif _ds.needs_review(answer, state):
+                _semantic = await _ds.review(answer, state, call_model)
+                if _semantic.get('response_verdict') in ('contradicted', 'unsupported'):
+                    answer = "[[沉默]]"
         except Exception as exc:
             print("[归属复核] 失败 " + type(exc).__name__, flush=True)
     return answer
@@ -44,7 +41,7 @@ async def repair_transcript(answer, text, messages, recent_human, recent_bot, na
         _echo, _clean, _why = _transcript_echo(answer, text, recent_human,
                                                recent_bot, names)
         if _echo and not long_output:
-            print("[复读拦截] %s：%r" % (_why, str(answer)[:48]), flush=True)
+            print("[复读拦截] " + _why, flush=True)
             _rev = await call_model(
                 messages + [{"role": "assistant", "content": answer},
                             {"role": "user", "content":
@@ -57,7 +54,7 @@ async def repair_transcript(answer, text, messages, recent_human, recent_bot, na
                                                      recent_bot, names)
             answer = "[[沉默]]" if (_echo2 or not _rev) else _clean2
         elif _clean != str(answer or "").strip():
-            print("[格式清理] 去掉聊天记录前缀：%r" % str(answer)[:40], flush=True)
+            print("[格式清理] 去掉聊天记录前缀", flush=True)
             answer = _clean
     except Exception as _ee:
         print("[复读拦截] 自身失败 " + type(_ee).__name__, flush=True)
@@ -84,7 +81,7 @@ async def novel_answer(answer, text, previous, messages, *, call_model, long_out
             if line and line not in bubbles:
                 bubbles.append(line)
     used = "、".join("「%s」" % x[:14] for x in bubbles[-6:])
-    print("[回复去重] 与已说过的重复，重写：%s" % answer[:30], flush=True)
+    print("[回复去重] 与已说过的重复", flush=True)
     revised = await call_model(
         messages + [{"role": "assistant", "content": answer}, {"role": "user", "content":
             "这句「%s」你已经说过，不能再发。已经用过的开头别再用作开头：%s。"
@@ -93,7 +90,7 @@ async def novel_answer(answer, text, previous, messages, *, call_model, long_out
             % (answer[:40], used or "（无）")}],
         max_tokens=800, timeout=30, chat_fast=True, internal=True)
     revised = str(revised or "").strip()
-    if cp.repeat_reply(revised, previous) or revised == str(text).strip():
+    if not revised or cp.repeat_reply(revised, previous) or revised == str(text).strip():
         print("[回复去重] 重答仍重复，放弃发送", flush=True)
         return "[[沉默]]"
     return revised

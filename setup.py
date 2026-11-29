@@ -27,6 +27,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -38,7 +39,7 @@ def say(msg=""):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
 
 
 def py_in_venv():
@@ -50,32 +51,46 @@ def ensure_python():
         raise SystemExit("需要 Python 3.10+，当前 %s" % platform.python_version())
 
 
-def ensure_venv(skip):
+def ensure_venv(skip, report=say):
     if skip:
-        say("[1/4] 跳过 venv（--no-venv），用当前解释器装依赖")
+        report("使用当前 Python 环境")
         pip = [sys.executable, "-m", "pip"]
     else:
-        if not (ROOT / "venv").exists():
-            say("[1/4] 创建 venv …")
-            r = run([sys.executable, "-m", "venv", str(ROOT / "venv")])
+        if not Path(py_in_venv()).is_file():
+            report("创建独立 Python 环境")
+            r = run([sys.executable, "-m", "venv", str(ROOT / "venv")], timeout=180)
             if r.returncode != 0:
                 raise SystemExit("venv 创建失败：%s" % (r.stderr or r.stdout)[-300:])
         else:
-            say("[1/4] venv 已存在，复用")
+            report("检查现有 Python 环境")
         pip = [py_in_venv(), "-m", "pip"]
-    say("      安装依赖（requirements.txt，可能需 1–2 分钟）…")
-    r = run(pip + ["install", "-r", str(ROOT / "requirements.txt")])
+    report("正在安装项目 Python 依赖")
+    r = run(pip + ["install", "--disable-pip-version-check", "-r", str(ROOT / "requirements.txt")], timeout=600)
     if r.returncode != 0:
         raise SystemExit("依赖安装失败：%s" % (r.stderr or r.stdout)[-400:])
-    say("      依赖就绪")
+    report("Python 依赖已就绪")
 
 
-def gen_config(args):
+def write_config(cfg, text):
+    """Publish a complete initial config if no instance has created one yet."""
+    fd, name = tempfile.mkstemp(prefix=".setup-", suffix=".tmp", dir=cfg.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # Link after close so a concurrent launch sees the complete file.
+        os.link(name, cfg)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def gen_config(args, *, overrides=None, report=say):
     """从 .env.example 生成 config.env；已存在则绝不覆盖。返回 (path, created, creds)。"""
     cfg = ROOT / "config.env"
     example = ROOT / ".env.example"
     if cfg.exists():
-        say("[2/4] config.env 已存在——不覆盖（改配置请编辑它或用面板）")
+        report("找到现有 config.env，使用原配置")
         return cfg, False, None
     if not example.exists():
         raise SystemExit("缺少 .env.example，无法生成配置")
@@ -83,7 +98,7 @@ def gen_config(args):
     secret = secrets.token_hex(24)
     admin_user = args.admin_user or "admin"
     admin_pass = args.admin_password or secrets.token_urlsafe(12)
-    overrides = {
+    updates = {
         "WEB_SECRET_KEY": secret,
         "WEB_ADMIN_USER": admin_user,
         "WEB_ADMIN_PASSWORD": admin_pass,
@@ -91,22 +106,20 @@ def gen_config(args):
         "WEB_PORT": str(args.port),
         "DATA_DIR": "./data",
         "ONEBOT_WS": "ws://127.0.0.1:3001",
+        **(overrides or {}),
     }
     lines = []
     for line in text.splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith("#") and "=" in stripped:
             key = stripped.split("=", 1)[0].strip()
-            if key in overrides:
-                lines.append("%s=%s" % (key, overrides[key]))
+            if key in updates:
+                lines.append("%s=%s" % (key, updates.pop(key)))
                 continue
         lines.append(line)
-    cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    try:
-        os.chmod(cfg, 0o600)
-    except OSError:
-        pass
-    say("[2/4] 已生成 config.env（随机面板密钥；API key 留空，稍后在面板填）")
+    lines.extend("%s=%s" % item for item in updates.items())
+    write_config(cfg, "\n".join(lines) + "\n")
+    report("首次配置已保存到 config.env")
     return cfg, True, {"user": admin_user, "pass": admin_pass}
 
 
@@ -158,17 +171,16 @@ def ensure_napcat():
         say("      已创建。首次登录需扫码：面板「QQ 登录」或 docker logs napcat")
 
 
-def start_stack():
-    say("[4/4] 启动 launcher（后台）")
+def start_stack(report=say):
+    report("启动机器人和 Web 控制台")
     py = py_in_venv() if (ROOT / "venv").exists() else sys.executable
-    logf = open(str(ROOT / "logs" / "setup_start.log"), "a", encoding="utf-8")
-    kw = {"stdout": logf, "stderr": logf, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
-    if IS_WIN:
-        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
-    else:
-        kw["start_new_session"] = True
-    subprocess.Popen([py, str(ROOT / "launcher.py")], **kw)
-    say("      已拉起。日志：logs/ 与 data/bot_out.log")
+    with (ROOT / "logs" / "setup_start.log").open("a", encoding="utf-8") as stream:
+        kw = {"stdout": stream, "stderr": stream, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
+        if IS_WIN:
+            kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        return subprocess.Popen([py, str(ROOT / "launcher.py")], **kw)
 
 
 def main():
@@ -181,12 +193,20 @@ def main():
     ap.add_argument("--admin-password", default="", help="面板管理员密码（默认随机生成）")
     ap.add_argument("--non-interactive", action="store_true", help="等价于默认随机密码，不提问")
     ap.add_argument("--mark-complete", action="store_true", help="直接标记初始化完成（生产式部署跳过向导，向导置惰性）")
+    ap.add_argument("--gui", action="store_true", help="打开本机浏览器部署向导")
+    ap.add_argument("--wizard-port", type=int, default=8765, help="浏览器部署向导的本机端口")
+    ap.add_argument("--no-browser", action="store_true", help="只打印部署向导的地址")
     args = ap.parse_args()
+
+    ensure_python()
+    if args.gui:
+        from deploy.visual_installer import run_wizard
+        run_wizard(sys.modules[__name__], args)
+        return
 
     say("=" * 56)
     say("QingyiPersonal 部署引导（公开白板版 · 不含任何预设人格）")
     say("=" * 56)
-    ensure_python()
     ensure_venv(args.no_venv)
     cfg, created, creds = gen_config(args)
     ensure_data()

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="abyss">
+<html lang="zh-CN" data-theme="daylight">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{BOT_NAME}} · 深海舰桥控制台</title>
+<title>{{BOT_NAME}} · 控制台</title>
 <script>
 try{
   var _t=localStorage.getItem('ceylan_theme');
@@ -14,8 +14,6 @@ try{
 <link rel="stylesheet" href="/admin/assets/console.css?v={{ASSET_VER}}">
 </head>
 <body class="console-page">
-<canvas id="abyss-bg" aria-hidden="true"></canvas>
-<div class="ambient-mesh" aria-hidden="true"></div>
 <a class="skip-link" href="#console-main">跳至主内容</a>
 
 <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -48,7 +46,7 @@ try{
     </button>
     <a class="brand" href="/admin/dashboard" aria-label="{{BOT_NAME}}控制台首页">
       <span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="m16 3 11.2 6.5v13L16 29 4.8 22.5v-13L16 3Z" stroke="currentColor" stroke-width="1.6"/><path d="M8 18.3c3.2 0 4.2-4.6 7.2-4.6 2.5 0 3.5 2.8 5.4 2.8 1.4 0 2.5-1.3 3.3-2.3M10.7 22c2.2 0 3.1-2.9 5.3-2.9 1.6 0 2.3 1.7 3.6 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
-      <span><b>{{BOT_NAME}}</b><em>ABYSSAL COMMAND DECK</em></span>
+      <span><b>{{BOT_NAME}}</b><em>控制台</em></span>
     </a>
     <div class="top-crumb" id="top-crumb" aria-hidden="true">
       <span class="crumb-sep">/</span>
@@ -56,9 +54,9 @@ try{
     </div>
   </div>
 
-  <button class="cmd-trigger" id="btn-cmd" type="button" title="快速跳转视图、子面板或命令 (Ctrl+K)">
+  <button class="cmd-trigger" id="btn-cmd" type="button" title="搜索功能（Ctrl+K）">
     <svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg>
-    <span>快速跳转页面、清漪子面板或指令…</span>
+    <span>搜索功能</span>
     <kbd>Ctrl K</kbd>
   </button>
 
@@ -66,9 +64,9 @@ try{
     <div class="pill connection" aria-live="polite"><span class="dot" id="dot-bot"></span> <b id="top-bot">待连接</b></div>
     <time class="top-time mono" id="top-clock" aria-label="本地时间">--:--:--</time>
     <div class="top-actions">
-      <button class="btn icon-pill" id="btn-theme" type="button" title="切换视觉主题（深海 / 极光 / 晴昼）">
+      <button class="btn icon-pill" id="btn-theme" type="button" title="切换视觉主题（晶蓝 / 暮紫 / 靛夜）">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-palette"/></svg>
-        <span id="theme-label">深海</span>
+        <span id="theme-label">晶蓝</span>
       </button>
       <a class="btn btn-chat" id="btn-direct-chat" href="/admin/chat" title="打开独立 PWA 永不断联直连通道">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-chat"/></svg>
@@ -135,14 +133,14 @@ try{
 <div class="shell">
   <nav class="side" id="side-rail" aria-label="控制台导航">
     <div class="side-top-bar">
-      <span class="side-deck-tag">NAVIGATION</span>
+      <span class="side-deck-tag">功能导航</span>
       <button class="side-collapse" id="btn-side-collapse" type="button" title="折叠 / 展开导航栏" aria-label="折叠导航栏">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-sidebar"/></svg>
       </button>
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">核心指挥 · CORE</div>
+      <div class="nav-group-label">运行</div>
       <button class="nav-item on" data-view="overview" type="button" aria-current="page" title="总览">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-home"/></svg>
         <span class="nav-label">总览</span>
@@ -150,7 +148,6 @@ try{
       <button class="nav-item" data-view="qingyi" type="button" title="清漪推进">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-signal"/></svg>
         <span class="nav-label">清漪推进</span>
-        <em class="nav-badge">12</em>
       </button>
       <button class="nav-item" data-view="monitor" type="button" title="运行监控">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-pulse"/></svg>
@@ -159,7 +156,7 @@ try{
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">人格与记忆 · MIND</div>
+      <div class="nav-group-label">对话</div>
       <button class="nav-item" data-view="persona" type="button" title="人格设定">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-person"/></svg>
         <span class="nav-label">人格设定</span>
@@ -175,7 +172,7 @@ try{
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">引擎与调优 · ENGINE</div>
+      <div class="nav-group-label">配置</div>
       <button class="nav-item" data-view="models" type="button" title="模型配置">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-chip"/></svg>
         <span class="nav-label">模型配置</span>
@@ -191,19 +188,13 @@ try{
     </div>
 
     <div class="nav-group">
-      <div class="nav-group-label">观测 · ANALYTICS</div>
+      <div class="nav-group-label">分析</div>
       <button class="nav-item" data-view="visits" type="button" title="访客分析">
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-people"/></svg>
         <span class="nav-label">访客分析</span>
       </button>
     </div>
 
-    <div class="side-foot">
-      <div class="side-hud-card">
-        <div class="side-hud-pulse"><i></i><b>神经总线</b><span>在线监测</span></div>
-        <small>按 <kbd>Ctrl+K</kbd> 任意跳转</small>
-      </div>
-    </div>
 
     <span id="current-view" class="sr-only" aria-live="polite">总览</span>
     <span id="side-link" class="sr-only">待确认</span>
@@ -212,63 +203,47 @@ try{
   <main id="console-main" tabindex="-1">
     <!-- ============ OVERVIEW ============ -->
     <section class="view on" id="view-overview">
-      <div class="immersive-overview">
-        <div class="overview-top-bento">
-          <div class="overview-hero glow-card" id="overview-scene">
-            <div class="hud-grid" aria-hidden="true"></div>
-            <div class="hud-glare" aria-hidden="true"></div>
-            <div class="hud-device" aria-hidden="true">
-              <div class="hud-orbit">
-                <i class="hud-ticks"></i><i class="hud-sweep"></i>
-                <i class="hud-ring"></i><i class="hud-reticle"></i><i class="hud-core"></i>
-              </div>
-              <i class="hud-terminal"></i>
-            </div>
-            <div class="hero-copy">
-              <div class="hero-label"><span aria-hidden="true"></span>ABYSSAL COMMAND · 运行总览</div>
-              <h1>{{BOT_NAME}}<br><span>深海舰桥</span></h1>
-              <div class="hero-eq" aria-hidden="true">
-                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-                <span>LIVE NEURAL TELEMETRY</span>
-              </div>
-              <div class="hero-actions">
-                <button class="btn primary hero-action" type="button" data-open-view="qingyi" data-open-pane="takeover">情感控制<svg class="ui-icon" aria-hidden="true"><use href="#ui-arrow"/></svg></button>
-                <button class="btn hero-action" type="button" data-open-view="monitor">运行监控</button>
-                <button class="btn hero-action" type="button" data-open-view="qingyi" data-open-pane="shadow">影子观测</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="overview-stats-deck">
-            <h2 class="sr-only" id="live-stats">即时指标</h2>
-            <div class="grid g4 overview-stats" aria-labelledby="live-stats">
-              <article class="stat gr spotlight-card">
-                <div class="stat-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pulse"/></svg></div>
-                <div class="k">机器人状态</div><div class="v" id="ov-bot">—</div>
-                <div class="f" id="ov-bot-f">等待上报</div>
-              </article>
-              <article class="stat cy spotlight-card">
-                <div class="stat-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-people"/></svg></div>
-                <div class="k">群组连接</div><div class="v" id="ov-groups">—</div>
-                <div class="f">已接入群组</div>
-              </article>
-              <article class="stat am spotlight-card">
-                <div class="stat-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-chat"/></svg></div>
-                <div class="k">今日消息</div><div class="v" id="ov-msgs">—</div>
-                <div class="f" id="ov-msgs-f">等待统计</div>
-              </article>
-              <article class="stat spotlight-card">
-                <div class="stat-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-clock"/></svg></div>
-                <div class="k">运行时长</div><div class="v" id="ov-uptime">—</div>
-                <div class="f">服务器已运行</div>
-              </article>
-            </div>
-          </div>
+      <div class="prism-heading">
+        <div>
+          <h1>运行总览</h1>
+          <p>连接、对话与服务健康一览</p>
+        </div>
+        <div class="prism-shortcuts">
+          <button class="btn" type="button" data-open-view="qingyi" data-open-pane="shadow">观测</button>
+          <button class="btn primary" type="button" data-open-view="monitor">运行监控</button>
         </div>
       </div>
+      <section class="prism-stage" id="overview-scene" aria-label="实时运行指标">
+        <div class="prism-visual">
+          <div class="prism-field" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="prism-scene-text">
+            <span>当前实例</span>
+            <h2>{{BOT_NAME}}</h2>
+            <button class="btn prism-scene-button" type="button" data-open-view="qingyi" data-open-pane="takeover">情感控制 <svg class="ui-icon" aria-hidden="true"><use href="#ui-arrow"/></svg></button>
+          </div>
+        </div>
+        <div class="prism-metrics">
+          <article class="prism-row">
+            <span class="signal-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pulse"/></svg></span>
+            <div><strong>机器人状态</strong><small id="ov-bot-f">等待上报</small></div><b id="ov-bot">—</b>
+          </article>
+          <article class="prism-row">
+            <span class="signal-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-people"/></svg></span>
+            <div><strong>群组连接</strong><small>已接入群组</small></div><b id="ov-groups">—</b>
+          </article>
+          <article class="prism-row">
+            <span class="signal-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-chat"/></svg></span>
+            <div><strong>今日消息</strong><small id="ov-msgs-f">等待统计</small></div><b id="ov-msgs">—</b>
+          </article>
+          <article class="prism-row">
+            <span class="signal-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-clock"/></svg></span>
+            <div><strong>运行时长</strong><small>服务器已运行</small></div><b id="ov-uptime">—</b>
+          </article>
+        </div>
+      </section>
 
       <section class="workspace-menu" aria-labelledby="workspace-title">
-        <h2 class="section-heading" id="workspace-title">快速驾驶舱入口</h2>
+        <h2 class="section-heading" id="workspace-title">工作区</h2>
         <div class="workspace-links">
           <button type="button" class="spotlight-card" data-open-view="persona">
             <svg class="ui-icon" aria-hidden="true"><use href="#ui-person"/></svg>
@@ -297,7 +272,7 @@ try{
         </div>
       </section>
 
-      <h2 class="section-heading">系统态势与运维</h2>
+      <h2 class="section-heading">服务与运维</h2>
       <div class="grid g2 overview-ops-bento">
         <div class="card spotlight-card">
           <h2>服务健康 <small>HEALTH · 每分钟检查</small></h2>
@@ -370,7 +345,6 @@ qwen3.8-flash
     <!-- ============ QINGYI CONTINUUM ============ -->
     <section class="view" id="view-qingyi">
       <div class="page-heading">
-        <div class="eyebrow">EVIDENCE-GROWTH CONSOLE</div>
         <h1>清漪<span>推进</span></h1>
         <p class="sub">查看经历、记忆与情感的阶段验收，管理聊天中的情感表达与证据账本。</p>
       </div>
@@ -601,7 +575,6 @@ qwen3.8-flash
     <!-- ============ PERSONA ============ -->
     <section class="view" id="view-persona">
       <div class="page-heading">
-        <div class="eyebrow">PERSONA CONTROL</div>
         <h1>人格<span>设定</span></h1>
         <p class="sub">先看她的自我与互动，再查影子证据和生活记忆。设定按需展开，观测不接管表达。</p>
       </div>
@@ -784,7 +757,6 @@ qwen3.8-flash
     <!-- ============ MEMORY ============ -->
     <section class="view" id="view-memory">
       <div class="page-heading">
-        <div class="eyebrow">MEMORY ARCHIVE</div>
         <h1>记忆<span>管理</span></h1>
         <p class="sub">左侧筛选任意私聊或群聊会话，右侧阅读完整上下文轨迹，下方维护高优先级置顶记忆与群摘要。</p>
       </div>
@@ -837,7 +809,6 @@ qwen3.8-flash
     <!-- ============ MODELS ============ -->
     <section class="view" id="view-models">
       <div class="page-heading">
-        <div class="eyebrow">MODEL ROUTING</div>
         <h1>模型<span>配置</span></h1>
         <p class="sub">文本、视觉、视频（Omni 全模态）、摘要、语音识别、图像生成（首选 flare / 兜底 z-image-turbo）、语音合成，改完即时生效。</p>
       </div>
@@ -938,7 +909,6 @@ qwen3.8-flash
     <!-- ============ STYLE & TOOLS ============ -->
     <section class="view" id="view-style">
       <div class="page-heading">
-        <div class="eyebrow">STYLE & DIAGNOSTICS</div>
         <h1>文风<span>指纹与工具</span></h1>
         <p class="sub">语料人格文风、人味调节、工具调用诊断与真实提示词快照，分域管理不混杂。</p>
       </div>
@@ -1069,7 +1039,6 @@ qwen3.8-flash
     <!-- ============ ADVANCED ============ -->
     <section class="view" id="view-advanced">
       <div class="page-heading">
-        <div class="eyebrow">ADVANCED TUNING</div>
         <h1>高级<span>设置</span></h1>
         <p class="sub">热加载调优中心：保存后由控制层经 inbox 下发，运行进程最长 2 秒接管，无需重启机器人。</p>
       </div>
@@ -1196,7 +1165,6 @@ qwen3.8-flash
     <!-- ============ MONITOR ============ -->
     <section class="view" id="view-monitor">
       <div class="page-heading">
-        <div class="eyebrow">RUNTIME MONITOR</div>
         <h1>运行<span>监控</span></h1>
         <p class="sub">连接状态、消息统计、系统资源负载与最近控制层事件流。</p>
       </div>
@@ -1219,7 +1187,6 @@ qwen3.8-flash
     <!-- ============ EMOJIS ============ -->
     <section class="view" id="view-emojis">
       <div class="page-heading">
-        <div class="eyebrow">EMOTE LIBRARY</div>
         <h1>表情<span>库</span></h1>
         <p class="sub">统一斗图池与人工认知校准灯箱：群聊收集 + QQ 收藏按内容去重，点击任意表情可查看理解、人工校准或安全移入回收目录。</p>
       </div>
@@ -1281,7 +1248,6 @@ qwen3.8-flash
     <!-- ============ VISITS ============ -->
     <section class="view" id="view-visits">
       <div class="page-heading">
-        <div class="eyebrow">AUDIENCE ANALYTICS</div>
         <h1>访客<span>分析</span></h1>
         <p class="sub">网站访问量、独立 IP 与近七日趋势曲线。</p>
       </div>

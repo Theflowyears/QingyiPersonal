@@ -168,10 +168,10 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [])
 
     async def test_owed_failure_still_reports_instead_of_vanishing(self):
-        # 工具两次都没回东西，模型也没组词成功 —— 三条路全断，仍然要说一声
+        # 本地工具没回东西，模型也没组词成功，仍然要说一声。
         sent, _, calls = await self._run(
-            tool_texts=("技能包下载失败了，我改用随机源自己抽。", "", ""), reply="")
-        self.assertEqual(len(calls["tool"]), 2, "只重试一次就够了，别把云端刷爆")
+            tool_texts=("",), reply="")
+        self.assertEqual(len(calls["tool"]), 1, "失败后不得再抽一组牌")
         self.assertEqual(len(sent), 1, "算不成也要交代一句，沉默才是最大的坏掉")
         self.assertIn("没算成", sent[0]["text"])
 
@@ -184,12 +184,10 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("卡壳", sent[0]["text"])
         self.assertIn("没算成", sent[0]["text"])
 
-    async def test_truncated_tool_reply_is_asked_for_once_more(self):
-        # 生产实测：agent 今天常只回一句「我改用随机源自己抽」（56 秒 61 字）就断了，
-        # 牌面留在它的下一个回合。后台没人在等，值得再要一次完整的。
+    async def test_short_reading_never_draws_again(self):
         sent, _, calls = await self._run(
-            tool_texts=("技能包下载失败，我改用加密随机源自己抽。", CARDS))
-        self.assertEqual(len(calls["tool"]), 2, "半句就被当成结果交了")
+            tool_texts=("宝剑三逆位，先休整。",))
+        self.assertEqual(len(calls["tool"]), 1)
         self.assertEqual(len(sent), 1)
         self.assertIn("宝剑三", sent[0]["text"])
 
@@ -408,33 +406,12 @@ class PanelCopyTests(unittest.TestCase):
         self.assertIn("300", block)
 
 
-class UpstreamToolBreakageTests(unittest.TestCase):
-    """主人问「这些工具调用坏掉了吗」—— 生产日志里有三种坏法，都得锁住。
-
-    一、技能包装不上（`SKILL_DOWNLOAD_FAILED` / `WGET_RC=4`）：
-        以前 agent 只回一句安装失败就不抽了，她照着交代「没成」。
-    二、会话还在出活就被掐：fortune 实测 152.1 秒返回 0 字，正好撞上 150 秒超时。
-        交货早就挪到「先回一句」之后了，多等的是后台，不是人，没必要剪。
-    三、只说过程不说结果：agent 回一句「我改用随机源自己抽」就结束，
-        牌面留在下一个回合 —— 所以要求一条回复里说完，短到像半句就再要一次。
-    """
-
-    def test_divination_prompts_allow_a_local_real_draw(self):
+class LocalToolContracts(unittest.TestCase):
+    def test_divination_uses_local_algorithms_without_agent_skills(self):
         import toolkit
         for key in ("tarot", "zhouyi", "fortune"):
-            p = toolkit.TOOLS[key]["prompt"]
-            self.assertIn("装不上", p, key)
-            self.assertIn("secrets", p, key)
-
-    def test_prompts_require_the_whole_reading_in_one_reply(self):
-        import toolkit
-        for key in ("tarot", "zhouyi", "fortune"):
-            self.assertIn("同一条回复", toolkit.TOOLS[key]["prompt"], key)
-
-    def test_slow_agent_tools_are_not_cut_off_at_150s(self):
-        import toolkit
-        for key in ("tarot", "zhouyi", "fortune"):
-            self.assertGreaterEqual(toolkit.TOOLS[key]["timeout"], 300, key)
+            self.assertEqual(toolkit.TOOLS[key]["kind"], "local", key)
+            self.assertNotIn("skill", toolkit.TOOLS[key], key)
 
 
 if __name__ == "__main__":

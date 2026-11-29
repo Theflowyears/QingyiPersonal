@@ -8,7 +8,9 @@ three deterministic stages:
   3. Final safety & unified recovery via reply_policy
 Every sub-guard is isolated in try/except and fails open to the last safe draft.
 """
+import asyncio
 import re
+import time
 
 import reply_policy
 from outgoing_sanitize import echoes_prompt
@@ -49,6 +51,7 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
     is_placeholder_fn = ctx.get("is_placeholder_fn")
     build_group_recent_fn = ctx.get("build_group_recent_fn")
     max_rewrites = max(0, int(ctx.get("max_llm_rewrites", 1)))
+    rewrite_deadline = ctx.get("rewrite_deadline")
 
     trace = {
         "guards": [],
@@ -59,8 +62,20 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
     stage2_modified = False
 
     async def _counted_call(msgs, **kw):
+        if not callable(call_model) or trace["llm_rewrites"] >= max_rewrites:
+            return ""
+        timeout = float(kw.get("timeout", 8))
+        if rewrite_deadline is not None:
+            timeout = min(timeout, rewrite_deadline - time.monotonic())
+        if timeout <= 0:
+            return ""
         trace["llm_rewrites"] += 1
-        return await call_model(msgs, **kw)
+        kw["timeout"] = timeout
+        try:
+            return await asyncio.wait_for(call_model(msgs, **kw), timeout)
+        except (TimeoutError, OSError):
+            trace["guards"].append("rewrite_unavailable")
+            return ""
 
     # ── Stage 1 · Zero-LLM Hard Clean ───────────────────────────────
     try:
@@ -90,7 +105,7 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
 
     # ── Stage 2 · Shared Single-Rewrite LLM Gate ────────────────────
     # Priority 1: Attribution & semantic repair (only invokes model if cross_check / needs_review flags)
-    if dialogue_state and not long_output and cur and not _is_silence(cur) and callable(call_model):
+    if dialogue_state and not long_output and cur and not _is_silence(cur):
         try:
             import reply_review
             prev = cur
@@ -105,7 +120,7 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             pass
 
     # Priority 2: Transcript echo repair
-    if (max_rewrites - trace["llm_rewrites"]) > 0 and not long_output and cur and not _is_silence(cur) and callable(call_model):
+    if not long_output and cur and not _is_silence(cur):
         try:
             import reply_review
             prev = cur
@@ -142,12 +157,11 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             prev = cur
             rewritten = await novel_fn(
                 cur, text, sent_before, messages,
-                image_urls=bool(image_urls), long_output=long_output,
+                image_urls=bool(image_urls), long_output=long_output, call_model=_counted_call,
             )
             if rewritten != prev:
                 cur = rewritten
                 stage2_modified = True
-                trace["llm_rewrites"] += 1
                 trace["guards"].append("novel_answer")
         except Exception:
             pass
@@ -181,14 +195,15 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
         try:
             import expression_review as _er
             g_ctx = build_group_recent_fn(group_id, limit=30) if callable(build_group_recent_fn) else ""
+            if isinstance(g_ctx, tuple):
+                g_ctx = g_ctx[0]
             need, score, why = _er.needs_review(cur, g_ctx)
             if need:
                 async def _review_call(msgs):
-                    return await call_model(
+                    return await _counted_call(
                         msgs, max_tokens=220, timeout=8, chat_fast=True, internal=True
                     )
                 fixed = await _er.review(cur, g_ctx, _review_call, force=True)
-                trace["llm_rewrites"] += 1
                 if fixed and fixed != cur:
                     cur = fixed
                     stage2_modified = True

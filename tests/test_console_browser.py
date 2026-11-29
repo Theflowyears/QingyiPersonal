@@ -843,11 +843,11 @@ window.addEventListener('load', async function(){
 
     def test_navigation_preserves_deep_links_and_history(self):
         self.run_browser('navigation-history', r'''
-    var hero = document.querySelector('.overview-hero [data-open-view]');
+    var hero = document.querySelector('.prism-stage [data-open-pane="takeover"]');
     assert(hero && hero.dataset.openView === 'qingyi', 'overview shortcut is missing');
-    var scanner = document.querySelector('.overview-hero .hud-sweep');
-    assert(scanner && scanner.getBoundingClientRect().width > 50, 'scanner is missing');
-    assert(!document.querySelector('.overview-hero img, .overview-hero [data-portrait]'), 'artwork remains in the hero');
+    var prism = document.querySelector('.prism-stage .prism-field');
+    assert(prism && prism.getBoundingClientRect().width > 50, 'prism is missing');
+    assert(!document.querySelector('.prism-stage img, .prism-stage [data-portrait]'), 'artwork remains in the hero');
     hero.click();
     await waitFor(function(){return location.hash === '#qingyi';}, 'shortcut did not update the URL');
     assert(document.getElementById('qingyi-panel-takeover').classList.contains('on'), 'emotion control did not open');

@@ -3,9 +3,7 @@
 
 云端智能体装技能包经常失败、或把牌面留到下一回合导致只收到半截话。
 占卜本质是「真随机 + 牌义/卦义解读」，不需要云端，本地一次给完。
-搜索 / 视频 / 文件等真正依赖云端的链路不受影响（仍在 toolkit 走 agent）。
-
-只负责产出「事实牌面 + 牌义 + 位置含义 + 简短解读」，语气由人格链路再加工。
+直接交付牌面、卦象与解释，不再把随机结果交给第二次生成。
 """
 import secrets
 
@@ -77,7 +75,7 @@ def tarot(question=""):
     else:
         positions = ["过去", "现在", "未来"]
     cards = _draw(len(positions))
-    lines = ["这次是我自己用加密随机源摇的牌（78 张全牌堆，正逆位同随机）。"]
+    lines = ["抽到了这组牌。"]
     for pos, c in zip(positions, cards):
         lines.append("【%s】%s · %s：%s" % (
             pos, c["name"], "正位" if c["upright"] else "逆位", c["meaning"]))
@@ -86,12 +84,8 @@ def tarot(question=""):
 
 
 def _synth(cards):
-    ups = sum(1 for c in cards if c["upright"])
-    if ups == len(cards):
-        return "整体顺，宜推进"
-    if ups == 0:
-        return "整体宜缓，先理顺再动"
-    return "顺阻并存，抓正位的方向、补逆位的短板"
+    advice = cards[-1]
+    return "最后这张「%s」给的提示是%s" % (advice["name"], advice["meaning"])
 
 
 # 八卦（爻从下往上，1 阳 0 阴）→ 名
@@ -101,7 +95,7 @@ TRIGRAM = {(1, 1, 1): "乾", (0, 0, 0): "坤", (1, 0, 0): "震", (0, 1, 0): "坎
 HEX64 = {
     ("乾", "乾"): "乾为天", ("坤", "坤"): "坤为地", ("坎", "震"): "水雷屯", ("艮", "坎"): "山水蒙",
     ("坎", "乾"): "水天需", ("乾", "坎"): "天水讼", ("坤", "坎"): "地水师", ("坎", "坤"): "水地比",
-    ("巽", "乾"): "风天小畜", ("乾", "巽"): "天泽履", ("坤", "乾"): "地天泰", ("乾", "坤"): "天地否",
+    ("巽", "乾"): "风天小畜", ("乾", "兑"): "天泽履", ("坤", "乾"): "地天泰", ("乾", "坤"): "天地否",
     ("乾", "离"): "天火同人", ("离", "乾"): "火天大有", ("坤", "艮"): "地山谦", ("震", "坤"): "雷地豫",
     ("兑", "震"): "泽雷随", ("艮", "巽"): "山风蛊", ("坤", "兑"): "地泽临", ("巽", "坤"): "风地观",
     ("离", "震"): "火雷噬嗑", ("艮", "离"): "山火贲", ("艮", "坤"): "山地剥", ("坤", "震"): "地雷复",
@@ -111,7 +105,7 @@ HEX64 = {
     ("巽", "离"): "风火家人", ("离", "兑"): "火泽睽", ("坎", "艮"): "水山蹇", ("震", "坎"): "雷水解",
     ("艮", "兑"): "山泽损", ("巽", "震"): "风雷益", ("兑", "乾"): "泽天夬", ("乾", "巽"): "天风姤",
     ("兑", "坤"): "泽地萃", ("坤", "巽"): "地风升", ("兑", "坎"): "泽水困", ("坎", "巽"): "水风井",
-    ("兑", "离"): "泽火革", ("离", "巽"): "火风鼎", ("震", "震"): "震为雷", ("艮", ""): "艮为山",
+    ("兑", "离"): "泽火革", ("离", "巽"): "火风鼎", ("震", "震"): "震为雷", ("艮", "艮"): "艮为山",
     ("巽", "艮"): "风山渐", ("震", "兑"): "雷泽归妹", ("震", "离"): "雷火丰", ("离", "艮"): "火山旅",
     ("巽", "巽"): "巽为风", ("兑", "兑"): "兑为泽", ("巽", "坎"): "风水涣", ("坎", "兑"): "水泽节",
     ("巽", "兑"): "风泽中孚", ("震", "艮"): "雷山小过", ("坎", "离"): "水火既济", ("离", "坎"): "火水未济",
@@ -119,16 +113,20 @@ HEX64 = {
 
 
 def zhouyi(question=""):
-    yao = [_R.randrange(4) for _ in range(6)]  # 0老阴 1少阳 2少阴 3老阳
-    lines = [1 if v in (1, 3) else 0 for v in yao]
-    moving = [i + 1 for i, v in enumerate(yao) if v in (0, 3)]
+    yao = [sum(_R.choice((2, 3)) for _ in range(3)) for _ in range(6)]
+    lines = [v % 2 for v in yao]
+    moving = [i + 1 for i, v in enumerate(yao) if v in (6, 9)]
+    changed = [bit ^ (i in moving) for i, bit in enumerate(lines, 1)]
     lower = TRIGRAM[tuple(lines[0:3])]
     upper = TRIGRAM[tuple(lines[3:6])]
     name = HEX64.get((upper, lower), "%s上%s下" % (upper, lower))
-    txt = ["这次是我真掷的六爻（加密随机，初爻往上）。",
+    txt = ["按三钱法随机起了六爻，从初爻往上。",
            "得卦：%s（上%s下%s）。" % (name, upper, lower),
-           "动爻：%s。" % ("、".join(map(str, moving)) if moving else "无（静卦，看本卦）"),
-           "卦义参考：%s。动爻是变化点，结合你的问题看。" % _hex_brief(name)]
+           "动爻：%s。" % ("、".join(map(str, moving)) if moving else "无（静卦，看本卦）")]
+    if moving:
+        changed_pair = (TRIGRAM[tuple(changed[3:])], TRIGRAM[tuple(changed[:3])])
+        txt.append("变卦：%s。" % HEX64[changed_pair])
+    txt.append("卦义参考：%s。" % _hex_brief(name))
     return {"ok": True, "text": "\n".join(txt)}
 
 
@@ -146,11 +144,15 @@ def _hex_brief(name):
 
 def fortune(question=""):
     dims = ["事业", "感情", "财运", "健康"]
-    lines = ["这次是我自己摇的运势（加密随机，非套话）。"]
+    lines = ["给你抽了一个今日参考。"]
+    scores = []
     for d in dims:
         score = 55 + _R.randrange(41)  # 55-95
+        scores.append(score)
         lines.append("【%s】%d 分 · %s" % (d, score, _fortune_tip(d, score)))
-    lines.append("总体：%s。分数是参考，日子是自己过的。" % _synth_fortune())
+    avg = sum(scores) / len(scores)
+    overall = "可以主动推进" if avg >= 82 else "适合按自己的节奏来" if avg >= 70 else "适合先做确定的事"
+    lines.append("整体%s。分数只作娱乐参考。" % overall)
     return {"ok": True, "text": "\n".join(lines)}
 
 
@@ -163,10 +165,6 @@ def _fortune_tip(d, s):
         "健康": ("宜运动、早睡", "宜休息、别熬夜"),
     }
     return tips[d][0 if hi else 1]
-
-
-def _synth_fortune():
-    return "平稳向上，抓大放小"
 
 
 def run_local(key, question=""):

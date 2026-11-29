@@ -33,16 +33,17 @@ class InboxLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
         import private_inbox
 
-        inbox = {"version": 0}
+        inbox = {"first_arrival": 0.0, "last_arrival": 0.0}
 
         async def another_fragment(_seconds):
-            inbox["version"] += 1
+            inbox["last_arrival"] += 0.30
 
-        clock = iter((0.0, 0.0, 1.0, 1.8))
+        clock = iter((0.0, 0.35, 0.65, 0.95, 1.25))
         with patch.object(private_inbox, "time", SimpleNamespace(monotonic=lambda: next(clock))), \
              patch.object(private_inbox.asyncio, "sleep", AsyncMock(side_effect=another_fragment)) as sleep:
             await private_inbox._wait_for_batch(inbox)
-        self.assertEqual(sleep.await_count, 2)
+        self.assertEqual(sleep.await_count, 4)
+        self.assertAlmostEqual(sleep.await_args.args[0], 0.30)
 
     async def test_connection_cancellation_cleans_the_drain(self):
         uid='774434'

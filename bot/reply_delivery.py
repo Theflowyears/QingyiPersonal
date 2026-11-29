@@ -71,7 +71,7 @@ def prepare_outbound_text(
             pass
 
     # 3. Strip transcript meta ([HH:MM] Name: ...) unless long/task private/direct code output
-    if not (channel in ("private", "direct_chat") and profile in ("long", "task")):
+    if profile not in ("long", "task"):
         maybe_clean, changed_meta = _strip_transcript_meta(
             cleaned, speaker_names if channel.startswith("group") else None
         )
@@ -94,6 +94,24 @@ def prepare_outbound_text(
         return {"ok": False, "text": "", "reason": "duplicate"}
 
     return {"ok": True, "text": cleaned, "reason": "ok"}
+
+
+def split_qq_text(text, limit=3500):
+    """Keep all characters and prefer paragraph or sentence boundaries."""
+    limit = max(1, int(limit))
+    rest = str(text)
+    parts = []
+    while len(rest) > limit:
+        head = rest[:limit]
+        cut = max(head.rfind("\n\n"), head.rfind("\n"), head.rfind("。"),
+                  head.rfind("！"), head.rfind("？")) + 1
+        if cut < max(1, limit // 2):
+            cut = limit
+        parts.append(rest[:cut])
+        rest = rest[cut:]
+    if rest:
+        parts.append(rest)
+    return parts
 
 
 def split_direct_bubbles(

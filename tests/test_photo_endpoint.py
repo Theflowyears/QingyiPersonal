@@ -30,7 +30,6 @@ class EndpointTests(unittest.TestCase):
         self._old = {k: os.environ.get(k) for k in ("DATA_DIR",)}
         os.environ["DATA_DIR"] = self.dir
         wp._FILE = os.path.join(self.dir, "persona", "whisper.json")
-        wp._cache.update({"data": None, "ts": 0.0})
         import vision_notes as vn
         vn._FILE = os.path.join(self.dir, "memory", "vision_notes.json")
         vn._reset_cache()
@@ -45,7 +44,7 @@ class EndpointTests(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        self.wp._cache.update({"data": None, "ts": 0.0})
+        self.wp._FILE = None
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def login(self):

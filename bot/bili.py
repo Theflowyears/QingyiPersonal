@@ -594,13 +594,11 @@ def _load_notes():
     path = _notes_path()
     try:
         st = os.stat(path)
-        sig = (round(st.st_mtime, 3), st.st_size)
+        sig = (path, st.st_mtime_ns, st.st_size)
     except Exception:
         sig = None
     if sig is None:
-        if _notes["items"] is None:
-            _notes["items"] = []
-        return _notes["items"]
+        return []
     if _notes["sig"] == sig and _notes["items"] is not None:
         return _notes["items"]
     items = []
@@ -611,7 +609,7 @@ def _load_notes():
             items = [x for x in got if isinstance(x, dict)]
     except Exception:
         items = []
-    _notes.update({"sig": None, "items": items})
+    _notes.update({"sig": sig, "items": items})
     return items
 
 
@@ -662,6 +660,7 @@ def save_note(meta, sub=None, reaction="", scene="", *, session="", run_id=None,
         "comments_seen": len((comments or {}).get("items") or [])
                          if (comments or {}).get("ok") else 0,
         "scene": str(scene or "")[:12],
+        "session": str(session or "")[:80],
         # 观看深度要如实写：只读简介、只读字幕、真看了画面，不能混成一句「看完了」
         "watch_depth": str((vision or {}).get("watch_depth")
                            or ("仅字幕" if (sub and sub.get("ok")) else "仅简介"))[:12],
@@ -677,7 +676,8 @@ def save_note(meta, sub=None, reaction="", scene="", *, session="", run_id=None,
         "ts": now,
         "last_seen": now,
     }
-    out = [x for x in items if str(x.get("key")) != str(rec["key"])]
+    out = [x for x in items if (str(x.get("key")), str(x.get("session") or ""))
+           != (rec["key"], rec["session"])]
     out.append(rec)
     if len(out) > MAX_NOTES:
         # 满了淘汰最久没再看到的，而不是最新加进来的那条
@@ -696,12 +696,12 @@ def save_note(meta, sub=None, reaction="", scene="", *, session="", run_id=None,
                 print('[认知] 视频事件引用写盘失败', flush=True)
         except Exception as exc:
             print("[认知] 视频结果记账失败 " + type(exc).__name__, flush=True)
-    return rec
+    return rec if saved else None
 
 
-def note_for(bvid):
+def note_for(bvid, *, event_id=None):
     for x in _load_notes():
-        if str(x.get("bvid") or "") == str(bvid or ""):
+        if str(x.get("bvid") or "") == str(bvid or "") and (event_id is None or x.get("event_id") == event_id):
             return x
     return None
 
@@ -712,7 +712,7 @@ def latest_notes(limit=3):
     return items[:max(0, int(limit))]
 
 
-def seen_before(ref):
+def seen_before(ref, *, session=None):
     """这条是不是已经吃过了 —— 群里重复转发很常见。
 
     BV 号大小写是有意义的（BV1GJ411x7h7 和 BV1GJ411X7H7 是两个视频），
@@ -721,7 +721,8 @@ def seen_before(ref):
     b = str(ref or "").strip()
     if not b.startswith("BV"):
         return False
-    return any(str(x.get("bvid") or "") == b for x in _load_notes())
+    return any(str(x.get("bvid") or "") == b and (session is None or
+               str(x.get("session") or "") == session) for x in _load_notes())
 
 
 def render_for_prompt(rec):
