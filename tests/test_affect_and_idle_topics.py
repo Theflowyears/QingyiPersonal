@@ -247,8 +247,9 @@ class LifeLineAndIdleTopicTests(unittest.IsolatedAsyncioTestCase):
 
     def test_evening_never_picks_stale_afternoon_curtain_beat(self):
         # Record afternoon curtain event at 13:30 and evening event at 17:00
-        t_aft = datetime(2026, 11, 30, 13, 30, tzinfo=TZ).timestamp()
-        t_eve = datetime(2026, 11, 30, 17, 0, tzinfo=TZ).timestamp()
+        at_1927 = datetime.now(TZ).replace(hour=19, minute=27, second=0, microsecond=0)
+        t_aft = at_1927.replace(hour=13, minute=30).timestamp()
+        t_eve = at_1927.replace(hour=17, minute=0).timestamp()
         life_line.record([
             {
                 "beat": "afternoon",
@@ -267,14 +268,13 @@ class LifeLineAndIdleTopicTests(unittest.IsolatedAsyncioTestCase):
                 "derived_from": [],
             },
         ])
-        at_1927 = datetime(2026, 11, 30, 19, 27, tzinfo=TZ)
         cands = life_line.fresh_topic_candidates("771234", now=at_1927)
         texts = [c["text"] for c in cands]
         self.assertFalse(any("窗帘" in t or "下午" in t for t in texts), texts)
         self.assertTrue(any("街上的灯" in t for t in texts), texts)
 
     async def test_idle_topic_consumes_material_and_blocks_paraphrase_repeats(self):
-        t_eve = datetime(2026, 11, 30, 19, 0, tzinfo=TZ)
+        t_eve = datetime.now(TZ).replace(hour=19, minute=0, second=0, microsecond=0)
         t_ts = t_eve.timestamp()
         life_line.record([
             {
@@ -298,7 +298,7 @@ class LifeLineAndIdleTopicTests(unittest.IsolatedAsyncioTestCase):
             seen_prompts.append(msgs)
             return "刚把阳台窗户拉小了一半，晚上风吹进来还挺凉的。"
 
-        fixed_now = datetime(2026, 11, 30, 19, 27, tzinfo=TZ)
+        fixed_now = t_eve.replace(minute=27)
         real_datetime = datetime
 
         class FixedDT(real_datetime):

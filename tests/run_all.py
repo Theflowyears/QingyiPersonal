@@ -19,10 +19,11 @@ import time
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
 TIMEOUT = 240
+# The Stage 0 runner itself starts a full set of independent contract suites.
+MODULE_TIMEOUTS = {'test_stage0_contracts': 600}
 
 
-def isolated_env():
-    root = tempfile.mkdtemp(prefix='qingyi_tests_')
+def isolated_env(root):
     data = os.path.join(root, 'data')
     os.makedirs(data, exist_ok=True)
     env = dict(os.environ)
@@ -46,7 +47,7 @@ def isolated_env():
         'PYTHONIOENCODING': 'utf-8',
         'PYTHONPATH': os.pathsep.join([TESTS, os.path.join(REPO, 'bot'), REPO]),
     })
-    return env, root
+    return env
 
 
 def modules(argv):
@@ -57,26 +58,32 @@ def modules(argv):
 
 
 def main(argv=None):
-    env, workdir = isolated_env()
     summary = {'ok': 0, 'fail': 0, 'timeout': 0}
     failed = []
     started = time.time()
     for stem in modules(argv or []):
         begin = time.time()
-        try:
-            result = subprocess.run([sys.executable, '-B', '-m', 'unittest', stem],
-                                    cwd=workdir, env=env, capture_output=True, text=True,
-                                    encoding='utf-8', errors='replace', timeout=TIMEOUT)
-            ok = result.returncode == 0
-            detail = result.stderr.strip().splitlines()[-1:] or ['']
-        except subprocess.TimeoutExpired:
-            ok, detail = False, ['TIMEOUT %ss' % TIMEOUT]
-        summary['timeout' if detail == ['TIMEOUT %ss' % TIMEOUT] else
-                ('ok' if ok else 'fail')] += 1
+        timeout = MODULE_TIMEOUTS.get(stem, TIMEOUT)
+        with tempfile.TemporaryDirectory(prefix='qingyi_tests_', ignore_cleanup_errors=True) as workdir:
+            try:
+                result = subprocess.run(
+                    [sys.executable, '-B', '-m', 'unittest', stem],
+                    cwd=workdir, env=isolated_env(workdir), capture_output=True, text=True,
+                    encoding='utf-8', errors='replace', timeout=timeout,
+                )
+                status = 'ok' if result.returncode == 0 else 'fail'
+                diagnostics = result.stderr.strip() or result.stdout.strip()
+                detail = diagnostics.splitlines()[-1] if diagnostics else ''
+            except subprocess.TimeoutExpired:
+                status, detail, diagnostics = 'timeout', 'TIMEOUT %ss' % timeout, ''
+        summary[status] += 1
+        ok = status == 'ok'
         if not ok:
-            failed.append((stem, detail[0][:200]))
+            failed.append((stem, detail[:200]))
         print('%-4s %-52s %5.1fs  %s' % ('ok' if ok else 'FAIL', stem,
-                                         time.time() - begin, detail[0][:120]), flush=True)
+                                         time.time() - begin, detail[:120]), flush=True)
+        if not ok and diagnostics:
+            print(diagnostics[-12000:], flush=True)
     print(json.dumps(dict(summary, seconds=round(time.time() - started, 1))), flush=True)
     for stem, line in failed:
         print('FAILED %s :: %s' % (stem, line), flush=True)

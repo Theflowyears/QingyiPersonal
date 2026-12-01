@@ -239,13 +239,12 @@ class IsolationFixtureTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("run_all", ROOT / "tests" / "run_all.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        env, workdir = module.isolated_env()
-        for key in ("DATA_DIR", "PERSONA_DATA_DIR", "CEYLAN_CONTROL_DIR",
-                    "CEYLAN_FUN_DIR", "CEYLAN_KEYS_DIR", "CEYLAN_OBSERVER_FILE",
-                    "CEYLAN_BOT_SNAPSHOT", "CEYLAN_MODEL_ENV", "CEYLAN_TELEMETRY_DB",
-                    "CEYLAN_DB_PATH", "CEYLAN_BOT_STATUS_FILE", "CEYLAN_CLIPBOARD_DB"):
-            self.assertIn(key, env)
-            if key != "PERSONA_DATA_DIR":
+        with tempfile.TemporaryDirectory() as workdir:
+            env = module.isolated_env(workdir)
+            for key in ("DATA_DIR", "PERSONA_DATA_DIR", "CEYLAN_CONTROL_DIR",
+                        "CEYLAN_FUN_DIR", "CEYLAN_KEYS_DIR", "CEYLAN_OBSERVER_FILE",
+                        "CEYLAN_BOT_SNAPSHOT", "CEYLAN_MODEL_ENV", "CEYLAN_TELEMETRY_DB",
+                        "CEYLAN_DB_PATH", "CEYLAN_BOT_STATUS_FILE", "CEYLAN_CLIPBOARD_DB"):
                 self.assertTrue(env[key].startswith(workdir), key)
         self.assertEqual(os.pathsep.join([str(ROOT / "tests"), str(ROOT / "bot"), str(ROOT) ]),
                          env["PYTHONPATH"])
