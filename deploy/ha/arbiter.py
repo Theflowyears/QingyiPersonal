@@ -20,6 +20,7 @@ def state_file_path():
 
 
 def load_arbiter_cfg():
+    preview = ha_common.parse_bool(ha_common.get_cfg("HA_PREVIEW_ONLY", "0"))
     return {
         "ARBITER_HOST": ha_common.get_cfg("ARBITER_BIND", "127.0.0.1"),
         "ARBITER_PORT": int(ha_common.get_cfg("ARBITER_PORT", "18443")),
@@ -29,7 +30,8 @@ def load_arbiter_cfg():
         "FAILOVER_GRACE_SEC": float(ha_common.get("FAILOVER_GRACE_SEC", "180") if isinstance(ha_common, dict) else ha_common.get_cfg("FAILOVER_GRACE_SEC", "180")),
         "PROBE_FAIL_THRESHOLD": int(ha_common.get_cfg("PROBE_FAIL_THRESHOLD", "3")),
         "HEARTBEAT_STALE_SEC": float(ha_common.get_cfg("HEARTBEAT_STALE_SEC", "90")),
-        "AUTO_FAILOVER": ha_common.get_cfg("AUTO_FAILOVER", "1").lower() not in ("0", "false", "no", ""),
+        "AUTO_FAILOVER": not preview and ha_common.parse_bool(ha_common.get_cfg("AUTO_FAILOVER", "1")),
+        "PREVIEW_ONLY": preview,
         "SMTP": {
             "to": ha_common.get_cfg("WATCHDOG_EMAIL_TO", ""),
             "host": ha_common.get_cfg("WATCHDOG_SMTP_HOST", ""),
@@ -350,6 +352,8 @@ class ArbiterHandler(BaseHTTPRequestHandler):
         if not ok:
             return _json_response(self, 403, {"ok": False, "error": why})
         payload = body.get("payload") or {}
+        if not isinstance(payload, dict):
+            return _json_response(self, 400, {"ok": False, "error": "invalid_payload"})
         sender = str(body.get("sender") or "").lower().strip()
 
         if self.path == "/v1/heartbeat":
@@ -370,6 +374,8 @@ class ArbiterHandler(BaseHTTPRequestHandler):
                 _, events = evaluate_state(st, now=now, cfg=cfg)
                 ha_common.write_json_atomic(state_file_path(), st)
                 directive = directive_for(role, st)
+                if cfg.get("PREVIEW_ONLY"):
+                    directive["simulated"] = True
                 snap = copy.deepcopy(st)
             if events:
                 _emit_events(events, snap, cfg)
@@ -382,6 +388,8 @@ class ArbiterHandler(BaseHTTPRequestHandler):
             return _json_response(self, 200, res)
 
         if self.path == "/v1/failback":
+            if cfg.get("PREVIEW_ONLY"):
+                return _json_response(self, 409, {"ok": False, "error": "preview_only"})
             now = time.time()
             with _STATE_LOCK:
                 st = _load_state_unlocked()

@@ -12,6 +12,7 @@ Windows Launcher — 静默启动 bot + web console，单实例。
 """
 import atexit
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -19,26 +20,18 @@ import time
 from pathlib import Path
 
 from bot.launcher_lock import acquire_lock, release_lock
+from deploy.startup import data_path, read_env, stop_requested, write_state
 
 # Windows: 子进程不创建控制台窗口
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def load_env(env_file):
-    path = Path(env_file)
-    if not path.exists():
+    try:
+        values = read_env(env_file)
+    except FileNotFoundError:
         return False
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-                value = value[1:-1]
-            os.environ[key] = value
+    os.environ.update(values)
     return True
 
 
@@ -62,8 +55,6 @@ class Logger:
 
 def main():
     base_dir = Path(__file__).parent.resolve()
-    py = sys.executable
-
     # pythonw 下 sys.executable 可能指向 pythonw.exe，子进程用普通 python.exe 更稳
     py_exe = str(Path(sys.executable).parent / "python.exe")
     if not os.path.exists(py_exe):
@@ -72,7 +63,7 @@ def main():
     if not load_env(str(base_dir / "config.env")):
         return 1
 
-    data_dir = base_dir / os.getenv("DATA_DIR", "./data")
+    data_dir = data_path(base_dir, os.environ)
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "share").mkdir(exist_ok=True)
     os.environ["DATA_DIR"] = str(data_dir)
@@ -84,6 +75,9 @@ def main():
     log("")
     log("=" * 60)
     log("[启动] " + time.strftime("%Y-%m-%d %H:%M:%S") + "  launcher pid=" + str(os.getpid()))
+    if not os.getenv("CEYLAN_ADMIN_HASH") and not os.getenv("WEB_ADMIN_PASSWORD", "").strip():
+        log("[启动] 缺少管理员凭据，请先运行 setup.py 或在现有配置中设置 WEB_ADMIN_PASSWORD。")
+        return 1
 
     # ── 单实例 ──
     try:
@@ -127,9 +121,6 @@ def main():
     os.environ["CEYLAN_OBSERVER_FILE"] = str(data_dir / "observer-status.json")
     if not os.getenv("CEYLAN_ADMIN_HASH", ""):
         _raw_pwd = os.getenv("WEB_ADMIN_PASSWORD", "").strip()
-        if not _raw_pwd:
-            _raw_pwd = "admin123"
-            log("[启动][安全警告] 未设置 WEB_ADMIN_PASSWORD，当前使用本地默认密码，部署到公网前请立即修改")
         try:
             from werkzeug.security import generate_password_hash
             os.environ["CEYLAN_ADMIN_HASH"] = generate_password_hash(_raw_pwd)
@@ -140,6 +131,11 @@ def main():
 
     children = []
     stopping = False
+    boot_id = secrets.token_hex(16)
+    os.environ["QINGYI_BOOT_ID"] = boot_id
+
+    def publish(phase, reason=""):
+        write_state(data_dir, {"boot_id": boot_id, "phase": phase, "reason": reason, "updated_at": time.time()})
 
     def spawn(name, script_dir, module):
         stream = (logs_dir / (name + ".log")).open("a", encoding="utf-8", errors="replace")
@@ -171,22 +167,26 @@ def main():
     signal.signal(signal.SIGINT, request_shutdown)
     signal.signal(signal.SIGTERM, request_shutdown)
 
+    error = ""
     try:
+        publish("starting")
         spawn("Bot", base_dir / "bot", "qq_openclaw_bridge.py")
-        time.sleep(1)
         if stopping:
             return 0
         spawn("Web", base_dir / "website", "run_web.py")
         log("[启动] Bot 和 Web 已拉起")
-        while not stopping:
+        publish("running")
+        while not stopping and not stop_requested(data_dir, boot_id):
             for name, child, _ in children:
                 code = child.poll()
                 if code is not None:
                     log(f"[启动器] {name} 提前退出 code={code}")
+                    error = name.lower() + "_exited"
                     return code if code > 0 else 1
-            time.sleep(1.5)
+            time.sleep(0.4)
         return 0
     except OSError as exc:
+        error = "startup_io"
         log(f"[启动器] 子进程启动失败 {type(exc).__name__}: {exc}")
         return 1
     finally:
@@ -207,6 +207,10 @@ def main():
                 log(f"[停止] {name} 等待退出失败 {type(exc).__name__}")
             finally:
                 stream.close()
+        try:
+            publish("failed" if error else "stopped", error)
+        except OSError:
+            log("[停止] 无法保存启动状态")
         release_lock(data_dir)
         log("[停止] 已退出")
 

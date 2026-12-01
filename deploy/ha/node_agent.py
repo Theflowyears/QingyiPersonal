@@ -54,8 +54,9 @@ def advance_fencing_epoch(epoch):
     except (TypeError, ValueError):
         return load_fencing_epoch()
     cur = load_fencing_epoch()
-    if val >= cur:
-        ha_common.write_json_atomic(_epoch_path(), {"epoch": val, "updated_at": time.time()})
+    if val > cur:
+        if not ha_common.write_json_atomic(_epoch_path(), {"epoch": val, "updated_at": time.time()}):
+            raise RuntimeError("Cannot persist fencing epoch; directive was not applied.")
         return val
     return cur
 
@@ -66,6 +67,7 @@ def call_arbiter_rpc(endpoint, payload=None, *, sender=None):
     au_user = ha_common.get_cfg("AU_SSH_USER", "ubuntu")
     au_key = ha_common.get_cfg("SIGNAL_SSH_KEY", "/opt/qingyi-ha/keys/ha_signal_ed25519")
     secret = ha_common.get_cfg("HA_SHARED_SECRET", "")
+    strict = ha_common.parse_bool(ha_common.get_cfg("HA_SSH_STRICT", "0"))
     if not (au_host and secret):
         return {"ok": False, "error": "missing_au_config"}
 
@@ -80,7 +82,7 @@ def call_arbiter_rpc(endpoint, payload=None, *, sender=None):
         "-o",
         "BatchMode=yes",
         "-o",
-        "StrictHostKeyChecking=accept-new",
+        "StrictHostKeyChecking=" + ("yes" if strict else "accept-new"),
         "-o",
         "ConnectTimeout=10",
         "%s@%s" % (au_user, au_host),
@@ -100,6 +102,10 @@ def call_arbiter_rpc(endpoint, payload=None, *, sender=None):
         return {"ok": False, "error": "bad_json_%s" % type(exc).__name__}
 
 
+def preview_only():
+    return ha_common.parse_bool(ha_common.get_cfg("HA_PREVIEW_ONLY", "0"))
+
+
 def run_hk():
     qqbot_up = _svc_active("qqbot")
     napcat_up = _docker_running("napcat")
@@ -117,7 +123,7 @@ def run_hk():
     ha_common.write_json_atomic("/opt/qingyi-ha/agent_hk_last.json", {"ts": time.time(), "resp": resp})
 
     d = resp.get("directive") or {}
-    if resp.get("ok") and not d.get("simulated"):
+    if resp.get("ok") and not preview_only() and not d.get("simulated"):
         d_epoch = int(d.get("epoch") or 0)
         seen_epoch = load_fencing_epoch()
         if d_epoch < seen_epoch:
@@ -139,7 +145,8 @@ def run_us():
 
     hk_url = ha_common.get_cfg("HK_PROBE_URL", "")
     hk_probe = ha_common.probe_https(hk_url, timeout=8) if hk_url else {"ok": False}
-    ready = promote_us.check_standby_readiness()
+    preview = preview_only()
+    ready = {} if preview else promote_us.check_standby_readiness()
     qqbot_up = _svc_active("qqbot")
     napcat_up = _docker_running("napcat")
 
@@ -155,7 +162,7 @@ def run_us():
     ha_common.write_json_atomic("/opt/qingyi-ha/agent_us_last.json", {"ts": time.time(), "resp": resp})
 
     d = resp.get("directive") or {}
-    if resp.get("ok") and not d.get("simulated"):
+    if resp.get("ok") and not preview and not d.get("simulated"):
         d_epoch = int(d.get("epoch") or 0)
         seen_epoch = load_fencing_epoch()
         if d_epoch < seen_epoch:

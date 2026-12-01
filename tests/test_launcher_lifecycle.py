@@ -11,6 +11,17 @@ import launcher
 
 
 class LauncherLifecycleTests(unittest.TestCase):
+    def test_managed_lock_allows_recovery_after_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / ".launcher.guard").write_bytes(b"1")
+            (folder / "launcher.lock").write_text("42", encoding="ascii")
+            self.addCleanup(launcher.release_lock, folder)
+            with patch("bot.launcher_lock._pid_alive", return_value=True) as probe:
+                self.assertTrue(launcher.acquire_lock(folder)[0])
+                probe.assert_not_called()
+            launcher.release_lock(folder)
+
     def test_competing_process_cannot_acquire_held_lock(self):
         with tempfile.TemporaryDirectory() as root:
             command = [sys.executable, "-B", "-c",

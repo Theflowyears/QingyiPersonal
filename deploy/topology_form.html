@@ -1,0 +1,72 @@
+<div class="deployment-fields" data-deployment>
+  <label>如何运行
+    <select data-field="mode">
+      <option value="local">本机 · Windows 或 Linux</option>
+      <option value="single">一台 Linux 云服务器</option>
+      <option value="pair">两台 · 手动备援</option>
+      <option value="quorum">三台 · 独立仲裁演练</option>
+    </select>
+  </label>
+  <p class="hint" data-mode-summary role="status"></p>
+  <div data-for="pair quorum" hidden>
+    <label>这台运行节点的角色<select data-field="role"><option value="primary">主节点</option><option value="standby">只准备备用节点</option></select></label>
+  </div>
+  <div class="cols" data-for="single pair quorum" hidden>
+    <label>源码安装目录<input data-field="app_dir" value="/opt/qqbot" maxlength="180"></label>
+    <label>现有 Linux 服务用户<input data-field="service_user" value="qingyi" maxlength="31"></label>
+  </div>
+  <div data-for="quorum" hidden>
+    <label>仲裁主机<input data-field="arbiter_host" placeholder="arbiter.example.com" maxlength="253"></label>
+    <label>仲裁登录用户名<input data-field="arbiter_user" placeholder="qingyi-ha" maxlength="31"></label>
+    <label>主节点 HTTPS 探测地址<input data-field="primary_probe" placeholder="https://primary.example.com/admin/login" maxlength="256"></label>
+  </div>
+</div>
+<script>
+window.QingyiDeployment = (() => {
+  const root = () => document.querySelector('[data-deployment]');
+  const field = name => root().querySelector('[data-field="' + name + '"]');
+  const summary = {
+    local: '运行在当前电脑。适合先使用网页私聊，也可以之后连接 QQ。',
+    single: '只部署一份后台，由 Linux systemd 管理。建议用 SSH 转发访问控制台。',
+    pair: '一主一备。隔离旧主、恢复备份后由人启用备节点。',
+    quorum: '两台运行节点和一台独立仲裁节点。导出的服务先以演练模式观察心跳。'
+  };
+  function refresh() {
+    const mode = field('mode').value;
+    root().querySelectorAll('[data-for]').forEach(node => {
+      node.hidden = !node.dataset.for.split(' ').includes(mode);
+      node.querySelectorAll('input,select').forEach(el => { el.disabled = node.hidden; });
+    });
+    root().querySelector('[data-mode-summary]').textContent = summary[mode];
+  }
+  function value() {
+    const result = {};
+    root().querySelectorAll('[data-field]:not(:disabled)').forEach(el => {
+      if (el.value.trim()) result[el.dataset.field] = el.value.trim();
+    });
+    return result;
+  }
+  function populate(plan) {
+    Object.entries(plan).forEach(([name, val]) => {
+      const el = field(name);
+      if (el && typeof val === 'string') el.value = val;
+    });
+    refresh();
+  }
+  async function download(response) {
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.error || '无法生成部署指南');
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.download = 'QingyiPersonal-deployment.zip';
+    a.href = url;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  field('mode').addEventListener('change', refresh);
+  refresh();
+  return {value, populate, download};
+})();
+</script>

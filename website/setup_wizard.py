@@ -16,12 +16,14 @@
 """
 import json
 import os
-import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
 
 from flask import jsonify, request, session, redirect, Response
+from bot.safe_store import file_transaction
+from deploy.startup import NoRedirect, atomic_text, endpoint, read_env
 
 
 # 向导暴露的模型通道（都是 bot 启动时从 env 读的 LLM_* 前缀）。
@@ -35,7 +37,7 @@ _FIELDS = ("base_url", "model", "api_key")
 
 
 def _data_dir():
-    return Path(os.getenv("DATA_DIR", "./data"))
+    return (Path(__file__).resolve().parent.parent / os.getenv("DATA_DIR", "./data")).resolve()
 
 
 def _marker():
@@ -53,40 +55,26 @@ def _config_path():
 def _update_env(updates):
     """就地更新 config.env 的指定键，保留注释与其它键；原子写回。绝不打印值。"""
     path = _config_path()
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    seen = set()
-    out = []
-    for line in lines:
-        s = line.strip()
-        if s and not s.startswith("#") and "=" in s:
-            key = s.split("=", 1)[0].strip()
-            if key in updates:
-                out.append("%s=%s" % (key, updates[key]))
-                seen.add(key)
-                continue
-        out.append(line)
-    for key, val in updates.items():
-        if key not in seen:
-            out.append("%s=%s" % (key, val))
-    tmp = path.with_suffix(".env.tmp")
-    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+    with file_transaction(path):
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+        remaining = dict(updates)
+        out = []
+        for line in lines:
+            stripped = line.strip()
+            key, sep, _ = stripped.partition("=")
+            key = key.strip()
+            if sep and key in updates and not stripped.startswith("#"):
+                if key in remaining:
+                    out.append(f"{key}={remaining.pop(key)}")
+            else:
+                out.append(line)
+        out.extend(f"{key}={value}" for key, value in remaining.items())
+        atomic_text(path, "\n".join(out) + "\n")
 
 
 def _read_env():
     path = _config_path()
-    env = {}
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if s and not s.startswith("#") and "=" in s:
-                k, _, v = s.partition("=")
-                env[k.strip()] = v.strip()
-    return env
+    return read_env(path) if path.exists() else {}
 
 
 def _channels_state():
@@ -105,6 +93,8 @@ def _channels_state():
 def _require_admin():
     if not session.get("ceylan_admin"):
         return jsonify({"error": "unauthorized", "need_login": True}), 401
+    if session.get("ceylan_role") == "observer":
+        return jsonify({"error": "observer_readonly"}), 403
     return None
 
 
@@ -120,6 +110,8 @@ def install(app):
     def setup_page():
         if not session.get("ceylan_admin"):
             return redirect("/admin/login")
+        if session.get("ceylan_role") == "observer":
+            return Response(status=403)
         if _setup_complete():
             return redirect("/admin/dashboard")
         return Response(WIZARD_HTML, mimetype="text/html")
@@ -129,7 +121,10 @@ def install(app):
         err = _require_admin()
         if err:
             return err
-        return jsonify({"ok": True, "complete": _setup_complete(),
+        env = _read_env()
+        enabled = env.get("ONEBOT_ENABLED", os.getenv("ONEBOT_ENABLED", "1")).lower() not in {"0", "false", "off"}
+        mode = env.get("ONEBOT_BACKEND_MODE", os.getenv("ONEBOT_BACKEND_MODE", "auto"))
+        return jsonify({"ok": True, "complete": _setup_complete(), "qq_enabled": enabled, "transport_mode": mode,
                         "channels": _channels_state(),
                         "config_exists": _config_path().exists()})
 
@@ -138,7 +133,9 @@ def install(app):
         err = _require_admin() or _require_incomplete()
         if err:
             return err
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "配置必须是 JSON 对象"}), 400
         channels = data.get("channels") or {}
         if not isinstance(channels, dict):
             return jsonify({"error": "channels 格式错误"}), 400
@@ -153,11 +150,11 @@ def install(app):
                 if field not in vals:
                     continue
                 v = vals[field]
-                if not isinstance(v, str):
-                    return jsonify({"error": "%s.%s 必须是字符串" % (role, field)}), 400
+                if not isinstance(v, str) or len(v) > 512 or any(ord(char) < 32 for char in v):
+                    return jsonify({"error": "%s.%s 的长度或格式无效" % (role, field)}), 400
                 v = v.strip()
-                if field == "base_url" and v and not re.match(r"^https?://", v):
-                    return jsonify({"error": "%s 的 base_url 需以 http(s):// 开头" % role}), 400
+                if field == "base_url" and v and not endpoint(v, "http", "https"):
+                    return jsonify({"error": "%s 的 base_url 需使用 HTTPS 或本机 HTTP" % role}), 400
                 env_key = prefix + {"base_url": "BASE_URL", "model": "MODEL",
                                     "api_key": "API_KEY"}[field]
                 updates[env_key] = v
@@ -175,14 +172,16 @@ def install(app):
         err = _require_admin() or _require_incomplete()
         if err:
             return err
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "配置必须是 JSON 对象"}), 400
         base_url = str(data.get("base_url") or "").strip().rstrip("/")
         model = str(data.get("model") or "").strip()
         api_key = str(data.get("api_key") or "").strip()
-        if not base_url or not re.match(r"^https?://", base_url):
-            return jsonify({"ok": False, "error": "base_url 需以 http(s):// 开头"}), 400
-        if not model:
-            return jsonify({"ok": False, "error": "请填写模型 ID"}), 400
+        if not endpoint(base_url, "http", "https") or base_url.endswith("/chat/completions"):
+            return jsonify({"ok": False, "error": "请填写 HTTPS 或本机 HTTP 基础地址"}), 400
+        if not model or len(model) > 160 or len(api_key) > 512 or not api_key.isascii() or any(ord(c) < 32 for c in api_key):
+            return jsonify({"ok": False, "error": "请检查模型 ID 和密钥格式"}), 400
         import urllib.request
         import urllib.error
         url = base_url + "/chat/completions"
@@ -194,12 +193,12 @@ def install(app):
                                               "Authorization": "Bearer " + api_key})
         t0 = time.time()
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                body = resp.read(4096).decode("utf-8", "replace")
+            with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=20) as resp:
+                body = resp.read(65536).decode("utf-8", "replace")
             latency = int((time.time() - t0) * 1000)
             try:
                 parsed = json.loads(body)
-                ok = "choices" in parsed or "id" in parsed
+                ok = isinstance(parsed, dict) and bool(parsed.get("choices"))
                 preview = ""
                 if ok and parsed.get("choices"):
                     preview = str(parsed["choices"][0].get("message", {}).get("content", ""))[:40]
@@ -220,22 +219,21 @@ def install(app):
         if err:
             return err
         # 只重启 qqbot 服务；绝不触碰 NapCat 容器。
-        try:
-            active = subprocess.run(["systemctl", "is-active", "qqbot"],
-                                    capture_output=True, text=True, timeout=10).stdout.strip()
-        except Exception:
-            active = ""
-        if active == "active":
+        invocation = os.getenv("INVOCATION_ID")
+        if os.name != "nt" and invocation:
             try:
-                subprocess.Popen(["systemctl", "restart", "qqbot"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-                return jsonify({"ok": True, "method": "systemd",
-                                "message": "已请求重启 qqbot，约几秒后刷新"})
-            except Exception as e:
-                return jsonify({"ok": False, "error": type(e).__name__})
+                result = subprocess.run(["systemctl", "show", "qqbot.service", "-p", "InvocationID", "--value"],
+                                        capture_output=True, text=True, timeout=5, check=True)
+                if result.stdout.strip() == invocation:
+                    queued = subprocess.run(["systemctl", "--no-block", "restart", "qqbot.service"],
+                                            capture_output=True, text=True, timeout=5)
+                    if queued.returncode == 0:
+                        return jsonify({"ok": True, "method": "systemd",
+                                        "message": "systemd 已接收重启请求，稍后重新登录检查。"})
+            except (OSError, subprocess.SubprocessError):
+                pass
         return jsonify({"ok": False, "manual": True,
-                        "message": "未检测到 systemd qqbot 服务；请手动重启：python launcher.py"})
+                        "message": "本机安装向导中先停止后台，再点击启动。systemd 部署由管理员执行 systemctl restart qqbot.service。"})
 
     @app.post("/admin/api/setup/complete")
     def setup_complete():
@@ -282,7 +280,7 @@ pre{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:12
 a{color:var(--ac)}
 </style></head><body><div class="wrap">
 <h1>快速配置向导</h1>
-<p class="sub">三步把机器人跑起来：填模型 API → 扫码登录 QQ → 查看后台。全程在本机，密钥只写进 config.env。</p>
+<p class="sub">配置模型、按需连接 QQ、检查后台。也可直接用网页私聊。</p>
 <div class="steps">
   <div class="step on" id="st0" onclick="go(0)">① 模型 API</div>
   <div class="step" id="st1" onclick="go(1)">② QQ 登录</div>
@@ -301,7 +299,7 @@ a{color:var(--ac)}
 
 <div id="p1" style="display:none">
   <div class="card"><h2>QQ 账号登录</h2>
-    <p class="hint">NapCat 容器承载 QQ 登录。未登录时会出现二维码，用 QQ 扫码。状态每 3 秒刷新。</p>
+    <p class="hint">QQ 接入可选。根据你配置的网关或原生适配器完成登录。</p>
     <div>状态：<span class="badge" id="napstate">检测中…</span></div>
     <img id="qr" alt="登录二维码">
     <div class="msg" id="napmsg"></div>
@@ -315,16 +313,17 @@ a{color:var(--ac)}
     <button class="ghost" onclick="loadHealth()">刷新</button>
   </div>
   <div class="card"><h2>完成</h2>
-    <p class="hint">确认 API 已保存、QQ 已登录后，点下方完成初始化。之后向导关闭，改用常规面板。</p>
+    <p class="hint">保存 API 后可完成初始化。需要迁移或配置备援时，打开「部署与备援」。</p>
     <button onclick="finish()">完成初始化，进入面板</button>
     <div class="msg" id="finmsg"></div>
   </div>
 </div>
 
-<p class="hint">返回 <a href="/admin/dashboard">常规面板</a> · 登录 <a href="/admin/login">/admin/login</a></p>
+<p class="hint">返回 <a href="/admin/dashboard">常规面板</a> · <a href="/admin/deployment">部署与备援</a></p>
 </div>
 <script>
 var ROLES=[["text","文本对话 · 必需"],["vision","视觉识别 · 可留空"],["summary","记忆摘要 · 可留空"],["deep","深度长文 · 可留空"]];
+var setupState=null;
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function go(n){for(var i=0;i<3;i++){$("p"+i).style.display=i===n?"":"none";$("st"+i).className="step"+(i===n?" on":"")}if(n===1)pollNap();if(n===2)loadHealth()}
@@ -342,14 +341,22 @@ function testChan(role){var m=$(role+"_test");m.className="msg";m.textContent="�
  .then(function(r){return r.json()}).then(function(d){if(d.ok){m.className="msg ok";m.textContent="✓ 连通 "+(d.latency_ms||"?")+"ms"+(d.reply_preview?" · "+d.reply_preview:"")}else{m.className="msg err";m.textContent="✗ "+(d.error||"失败")}})
  .catch(function(e){m.className="msg err";m.textContent="请求失败"})}
 function saveKeys(){var ch={};ROLES.forEach(function(r){var o=collect(r[0]);if(Object.keys(o).length)ch[r[0]]=o});
- var m=$("savemsg");if(!Object.keys(ch).length){m.className="msg warn";m.textContent="没有可保存的字段";return}
- fetch("/admin/api/setup/save-keys",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({channels:ch})})
- .then(function(r){return r.json()}).then(function(d){if(d.ok){m.className="msg ok";m.textContent="✓ "+d.message;loadState()}else{m.className="msg err";m.textContent=d.error||d.message||"保存失败"}})
- .catch(function(){m.className="msg err";m.textContent="请求失败"})}
-function restartBot(){saveKeys();var m=$("savemsg");
+ var m=$("savemsg");if(!Object.keys(ch).length){m.className="msg warn";m.textContent="没有可保存的字段";return Promise.resolve(false)}
+ return fetch("/admin/api/setup/save-keys",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({channels:ch})})
+ .then(function(r){return r.json()}).then(function(d){if(d.ok){m.className="msg ok";m.textContent="✓ "+d.message;loadState();return true}m.className="msg err";m.textContent=d.error||d.message||"保存失败";return false})
+ .catch(function(){m.className="msg err";m.textContent="请求失败";return false})}
+async function restartBot(){if(!await saveKeys())return;var m=$("savemsg");
  fetch("/admin/api/setup/restart",{method:"POST"}).then(function(r){return r.json()}).then(function(d){
   if(d.ok){m.className="msg ok";m.textContent="✓ "+d.message}else{m.className="msg warn";m.textContent=d.message||"请手动重启"}}).catch(function(){})}
-function pollNap(){fetch("/admin/api/bot/napcat/status").then(function(r){return r.json()}).then(function(d){
+function pollNap(){
+ if(!setupState)return;
+ if(!setupState.qq_enabled || setupState.transport_mode==="native" || setupState.transport_mode==="onebot"){
+   $("qr").style.display="none";
+   $("napstate").textContent=setupState.qq_enabled?"按已配置方式接入":"网页直连";
+   $("napmsg").textContent=setupState.qq_enabled?"请在控制台查看连接状态。":"可以跳过此步骤。";
+   return;
+ }
+ fetch("/admin/api/bot/napcat/status").then(function(r){return r.json()}).then(function(d){
  var b=$("napstate");var online=d.online;var txt=online?"在线":(d.has_qr?"待扫码":(d.container==="running"?"容器运行中·未登录":"容器未运行"));
  b.textContent=txt;b.className="badge "+(online?"ok":"warn");
  var q=$("qr");if(d.has_qr&&!online){q.src="/admin/api/bot/napcat/qr?t="+Date.now();q.style.display="block"}else{q.style.display="none"}
@@ -358,7 +365,7 @@ function pollNap(){fetch("/admin/api/bot/napcat/status").then(function(r){return
 function loadHealth(){fetch("/admin/api/bot/health").then(function(r){return r.json()}).then(function(d){$("health").textContent=JSON.stringify(d,null,2)}).catch(function(){$("health").textContent="无法获取健康状态"})}
 function finish(){var m=$("finmsg");fetch("/admin/api/setup/complete",{method:"POST"}).then(function(r){return r.json()}).then(function(d){
  if(d.ok){m.className="msg ok";m.textContent="✓ 完成，正在进入面板…";setTimeout(function(){location.href="/admin/dashboard"},900)}else{m.className="msg err";m.textContent=d.error||d.message||"失败"}}).catch(function(){m.className="msg err";m.textContent="请求失败"})}
-function loadState(){fetch("/admin/api/setup/state").then(function(r){return r.json()}).then(function(d){if(d.complete){location.href="/admin/dashboard";return}buildChans(d)}).catch(function(){buildChans(null)})}
+function loadState(){fetch("/admin/api/setup/state").then(function(r){return r.json()}).then(function(d){if(d.complete){location.href="/admin/dashboard";return}setupState=d;buildChans(d)}).catch(function(){buildChans(null)})}
 setInterval(function(){if($("p1").style.display!=="none")pollNap()},3000);
 loadState();
 </script></body></html>

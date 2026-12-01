@@ -68,8 +68,15 @@ def acquire_lock(data_dir):
                     raise
                 return False, _read_pid(pid_file)
             old = _read_pid(pid_file)
-            if old != os.getpid() and _pid_alive(old):
+            handle.seek(0)
+            managed = handle.read(1) == b"1"
+            if not managed and old != os.getpid() and _pid_alive(old):
                 return False, old
+            if not managed:
+                handle.seek(0)
+                handle.truncate(0)
+                handle.write(b"1")
+                handle.flush()
             pid_file.write_text(str(os.getpid()), encoding="utf-8")
             _held[root] = handle
             return True, old

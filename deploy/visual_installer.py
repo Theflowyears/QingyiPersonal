@@ -11,14 +11,17 @@ import secrets
 import socket
 import subprocess
 from threading import Lock, Thread
-import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
+
+from bot.launcher_lock import acquire_lock, release_lock
+from .startup import NoRedirect, data_path, endpoint, local_ready, read_env, wait_ready
+from . import topology
 
 
 PAGE = Path(__file__).with_suffix(".html")
+TOPOLOGY_FORM = PAGE.with_name("topology_form.html")
 LOOPBACK = "127.0.0.1"
 
 
@@ -29,17 +32,6 @@ def field(data, name, limit):
     return raw.strip()
 
 
-def endpoint(value, local_scheme, secure_scheme):
-    try:
-        url = urlsplit(value)
-        return bool(url.hostname and not url.username and not url.password and not url.fragment and not url.query
-                    and (url.port is None or url.port > 0)
-                    and (url.scheme == secure_scheme or
-                         url.scheme == local_scheme and url.hostname in (LOOPBACK, "localhost", "::1")))
-    except ValueError:
-        return False
-
-
 def model_config(data):
     base = field(data, "model_url", 255).rstrip("/")
     key = field(data, "model_key", 255)
@@ -48,11 +40,6 @@ def model_config(data):
                                   or base.endswith("/chat/completions") or not key.isascii()):
         raise ValueError("请完整填写模型配置。基础地址应以 /v1 等路径结尾。")
     return base, key, model
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def test_connection(data):
@@ -106,6 +93,7 @@ def validate(data):
         "BOT_DISPLAY_NAME": name,
         "BOT_SELF_NAME": name,
         "BOT_PERSONA_NAME": name,
+        "DATA_DIR": "./data",
         "WEB_HOST": LOOPBACK,
         "WEB_PORT": str(port),
         "ONEBOT_ENABLED": "1" if onebot or native is not None else "0",
@@ -118,31 +106,18 @@ def validate(data):
     }
     if native is not None:
         overrides.update(ONEBOT_BACKEND_MODE="native", QQ_NATIVE_CONFIG="")
-    return argparse.Namespace(admin_user=user, admin_password=password, port=port, native=native), overrides
+    plan = topology.validate(data.get("deployment", {}))
+    return argparse.Namespace(admin_user=user, admin_password=password, port=port, native=native, plan=plan), overrides
 
 
 def configured_port(path):
-    values = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        key, _, value = line.strip().partition("=")
-        if key.strip() in ("WEB_HOST", "WEB_PORT"):
-            values[key.strip()] = value.strip().strip("\"'")
+    values = read_env(path)
     if values.get("WEB_HOST", LOOPBACK) not in (LOOPBACK, "localhost"):
         raise ValueError("现有实例的 Web 绑定地址需要用原部署方式启动。")
     port = int(values.get("WEB_PORT", "5000"))
     if not 1024 <= port <= 65535:
         raise ValueError("现有配置的 Web 端口不在支持范围内。")
     return port
-
-
-def web_ready(port):
-    try:
-        url = f"http://{LOOPBACK}:{port}/admin/login"
-        with build_opener(ProxyHandler({})).open(url, timeout=1) as response:
-            content = response.read(65536)
-            return response.status == 200 and b'access-card' in content and b'/admin/assets/console.css' in content
-    except (OSError, URLError):
-        return False
 
 
 def check_port(port):
@@ -166,11 +141,19 @@ class Installation:
 
     def status(self):
         with self.lock:
-            return {**self.state, "existing": self.cfg.is_file()}
+            existing = self.cfg.is_file()
+            plan = None
+            if existing:
+                try:
+                    folder = data_path(self.bootstrap.ROOT, read_env(self.cfg))
+                    plan, _ = topology.load(folder)
+                except (OSError, UnicodeError):
+                    pass
+            return {**self.state, "existing": existing, "plan": plan}
 
     def start(self, data):
         with self.lock:
-            if self.state["phase"] in ("running", "done"):
+            if self.state["phase"] in ("running", "stopping"):
                 raise ValueError("安装任务已提交。")
             if self.cfg.is_file():
                 port = configured_port(self.cfg)
@@ -178,50 +161,82 @@ class Installation:
             else:
                 setup_data, overrides = validate(data)
                 port = setup_data.port
-                check_port(port)
+                if setup_data.plan["role"] == "primary":
+                    check_port(port)
             self.state = {"phase": "running", "message": "正在检查安装目录", "chat": "", "console": ""}
             Thread(target=self.install, args=(setup_data, overrides, port), daemon=False).start()
 
-    def install(self, args, overrides, port):
+    def stop(self):
+        with self.lock:
+            if self.state["phase"] in {"running", "stopping"} or not self.cfg.is_file():
+                raise ValueError("暂无可停止的后台，或已有任务正在执行。")
+            folder = data_path(self.bootstrap.ROOT, read_env(self.cfg))
+            if not local_ready(folder, configured_port(self.cfg)):
+                raise ValueError("未找到这个目录启动且可验证的后台。")
+            self.state.update(phase="stopping", message="正在等待后台保存状态并退出")
+            Thread(target=self.finish_stop, args=(folder,), daemon=False).start()
+
+    def finish_stop(self, folder):
         try:
-            if args is not None or not web_ready(port):
-                check_port(port)
+            self.bootstrap.stop_stack(folder)
+            self.finish("ready", "后台已停止，再次启动会沿用原配置。")
+        except (OSError, ValueError):
+            self.finish("failed", "未能确认后台停止，请查看 logs/。")
+
+    def finish(self, phase, message, **urls):
+        with self.lock:
+            self.state.update(phase=phase, message=message, chat="", console="", deployment="")
+            self.state.update(urls)
+
+    def install(self, args, overrides, port):
+        installation_lock = self.bootstrap.ROOT / "logs" / ".setup"
+        acquired = False
+        try:
+            installation_lock.mkdir(parents=True, exist_ok=True)
+            acquired, _ = acquire_lock(installation_lock)
+            if not acquired:
+                raise ValueError("这个目录已有另一个安装向导在运行。")
+            if args is not None and self.cfg.is_file():
+                raise ValueError("配置已由另一个窗口创建，请重新打开向导。")
+            cfg = read_env(self.cfg) if self.cfg.is_file() else overrides
+            folder = data_path(self.bootstrap.ROOT, cfg)
+            plan = args.plan if args is not None else topology.load(folder)[0]
+            standby = plan["role"] == "standby"
+            if args is not None or not local_ready(folder, port):
+                if not standby:
+                    check_port(port)
                 if self.bootstrap.portable_runtime():
                     self.report("正在使用安装包自带的 Python 后台")
                 else:
                     self.bootstrap.ensure_venv(False, self.report)
                 if args is not None:
-                    self.bootstrap.ensure_data()
+                    folder.mkdir(parents=True, exist_ok=True)
                     if args.native is not None:
-                        path = self.bootstrap.ROOT / "data" / "qq_native" / "config.json"
+                        path = folder / "qq_native" / "config.json"
                         path.parent.mkdir(mode=0o700, exist_ok=True)
                         if not path.is_file():
                             self.bootstrap.write_config(path, json.dumps(args.native, ensure_ascii=False) + "\n")
                         elif json.loads(path.read_text(encoding="utf-8")) != args.native:
                             raise ValueError("安装目录已有另一份原生 QQ 配置，请先核对。")
+                    topology.save(folder, plan)
                     _, created, _ = self.bootstrap.gen_config(args, overrides=overrides, report=self.report)
                     if not created:
                         raise ValueError("配置已由其他窗口创建，请重新打开安装向导。")
-                    marker = self.bootstrap.ROOT / "data" / ".setup_complete"
-                    marker.touch(exist_ok=True)
-                else:
-                    self.bootstrap.ensure_data()
+                folder = self.bootstrap.ensure_data()
+                if standby:
+                    self.finish("prepared", "备节点配置已保存，后台保持待命。请下载拓扑指南。")
+                    return
                 child = self.bootstrap.start_stack(self.report)
-                self.report("正在等待登录页通过健康检查")
-                limit = time.monotonic() + 60
-                while not web_ready(port):
-                    if child.poll() is not None:
-                        raise ValueError("应用启动后退出，请查看安装目录 logs/ 中的日志。")
-                    if time.monotonic() >= limit:
-                        raise ValueError("等待登录页超时，请查看安装目录 logs/ 中的日志。")
-                    time.sleep(.5)
+                self.report("正在等待本实例的启动回执")
+                wait_ready(folder, port, child)
+            if args is not None and all(cfg.get(key) for key in ("LLM_TEXT_BASE_URL", "LLM_TEXT_MODEL", "LLM_TEXT_API_KEY")):
+                (folder / ".setup_complete").touch(exist_ok=True)
             address = f"http://{LOOPBACK}:{port}"
-            with self.lock:
-                self.state.update(phase="done", message="服务已启动，登录页健康检查通过",
-                                  chat=address + "/admin/chat", console=address + "/admin/dashboard")
+            self.finish("done", "已验证本机 Web 后台。QQ 和模型状态请在登录后查看。",
+                        chat=address + "/admin/chat", console=address + "/admin/dashboard",
+                        deployment=address + "/admin/deployment")
         except subprocess.TimeoutExpired:
-            with self.lock:
-                self.state.update(phase="failed", message="准备运行环境超时，检查网络后可重试。")
+            self.finish("failed", "准备运行环境超时，检查网络后可重试。")
         except (Exception, SystemExit) as exc:
             message = str(exc) if isinstance(exc, ValueError) else "安装失败，请检查终端输出和目录权限。"
             if isinstance(exc, SystemExit):
@@ -231,8 +246,10 @@ class Installation:
                 elif reason.startswith("依赖"):
                     message = "安装 Python 依赖失败，请检查软件源是否可达。"
             print(message, flush=True)
-            with self.lock:
-                self.state.update(phase="failed", message=message)
+            self.finish("failed", message)
+        finally:
+            if acquired:
+                release_lock(installation_lock)
 
 
 def run_wizard(bootstrap, args):
@@ -270,7 +287,8 @@ def run_wizard(bootstrap, args):
             if not self.allowed(require_token=self.path != "/"):
                 return
             if self.path == "/":
-                self.respond(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                html = PAGE.read_text(encoding="utf-8").replace("<!-- TOPOLOGY_FORM -->", TOPOLOGY_FORM.read_text(encoding="utf-8"))
+                self.respond(200, html.encode("utf-8"), "text/html; charset=utf-8")
             elif self.path == "/api/status":
                 self.respond(200, installer.status())
             else:
@@ -279,7 +297,7 @@ def run_wizard(bootstrap, args):
         def do_POST(self):
             if not self.allowed(require_token=True):
                 return
-            if self.path not in {"/api/install", "/api/test-model"}:
+            if self.path not in {"/api/install", "/api/test-model", "/api/topology", "/api/stop"}:
                 self.respond(404, {"error": "页面不存在"})
                 return
             try:
@@ -292,6 +310,11 @@ def run_wizard(bootstrap, args):
                     raise ValueError("请求格式无效。")
                 if self.path == "/api/test-model":
                     self.respond(200, test_connection(data))
+                elif self.path == "/api/topology":
+                    self.respond(200, topology.archive(data), "application/zip")
+                elif self.path == "/api/stop":
+                    installer.stop()
+                    self.respond(202, installer.status())
                 else:
                     installer.start(data)
                     self.respond(202, installer.status())
@@ -303,8 +326,8 @@ def run_wizard(bootstrap, args):
         def log_message(self, *_):
             pass
 
-    if not 1024 <= args.wizard_port <= 65535 and not (args.wizard_port == 0 and bootstrap.portable_runtime()):
-        raise SystemExit("安装向导端口必须在 1024 到 65535 之间。")
+    if not 1024 <= args.wizard_port <= 65535 and args.wizard_port != 0:
+        raise SystemExit("安装向导端口须为 0（自动分配）或 1024 到 65535。")
     try:
         server = ThreadingHTTPServer((LOOPBACK, args.wizard_port), Handler)
     except OSError:
@@ -312,8 +335,12 @@ def run_wizard(bootstrap, args):
     with server:
         url = f"http://{LOOPBACK}:{server.server_port}/#{token}"
         print("在运行此脚本的电脑上打开部署向导\n" + url, flush=True)
-        if not args.no_browser:
-            webbrowser.open(url)
+        if not args.no_browser and not webbrowser.open(url):
+            print("浏览器未自动打开，请使用上方链接。", flush=True)
+            if os.name == "nt":
+                from ctypes import windll
+                Thread(target=windll.user32.MessageBoxW,
+                       args=(0, "请在浏览器打开这个本机链接：\n" + url, "QingyiPersonal", 0), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

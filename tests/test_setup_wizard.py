@@ -132,7 +132,8 @@ class WizardEndpoints(unittest.TestCase):
     def test_test_model_no_key_leak_and_error(self):
         self.login()
         import urllib.error
-        with patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('u', 401, 'x', {}, None)):
+        with patch.object(sw, 'build_opener') as opener:
+            opener.return_value.open.side_effect = urllib.error.HTTPError('u', 401, 'x', {}, None)
             r = self.client.post('/admin/api/setup/test-model',
                                  json={'base_url': 'https://a/v1', 'model': 'm', 'api_key': 'sk-supersecret'})
         body = r.get_data(as_text=True)
@@ -146,12 +147,21 @@ class WizardEndpoints(unittest.TestCase):
         resp.read.return_value = json.dumps({'id': 'x', 'choices': [{'message': {'content': 'pong'}}]}).encode()
         resp.__enter__ = lambda self_: resp
         resp.__exit__ = lambda self_, *a: False
-        with patch('urllib.request.urlopen', return_value=resp):
+        with patch.object(sw, 'build_opener') as opener:
+            opener.return_value.open.return_value = resp
             r = self.client.post('/admin/api/setup/test-model',
                                  json={'base_url': 'https://a/v1', 'model': 'm', 'api_key': 'sk-x'})
         d = r.get_json()
         self.assertTrue(d['ok'])
         self.assertEqual(d['reply_preview'], 'pong')
+
+    def test_model_config_rejects_control_characters_without_writing(self):
+        self.login()
+        prior = self.cfg.read_bytes()
+        reply = self.client.post('/admin/api/setup/save-keys',
+                                 json={'channels': {'text': {'model': 'a\nb'}}})
+        self.assertEqual(reply.status_code, 400)
+        self.assertEqual(self.cfg.read_bytes(), prior)
 
 
 if __name__ == '__main__':

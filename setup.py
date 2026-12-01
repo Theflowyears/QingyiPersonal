@@ -21,6 +21,7 @@
   python setup.py --non-interactive  # 全自动：随机管理员密码并打印一次
 """
 import argparse
+import hashlib
 import os
 import platform
 import secrets
@@ -28,7 +29,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+from deploy.startup import atomic_text, data_path, local_ready, put_stop_request, read_env, read_state, wait_ready
+from deploy.topology import load as load_topology
 
 ROOT = Path(__file__).resolve().parent
 IS_WIN = os.name == "nt"
@@ -68,10 +73,20 @@ def ensure_venv(skip, report=say):
         else:
             report("检查现有 Python 环境")
         pip = [py_in_venv(), "-m", "pip"]
+    requirements = ROOT / "requirements.txt"
+    stamp = ROOT / "venv" / ".requirements-sha256"
+    expected = hashlib.sha256(requirements.read_bytes()).hexdigest()
+    if not skip and stamp.is_file() and stamp.read_text(encoding="ascii").strip() == expected:
+        probe = run([pip[0], "-c", "import flask, httpx, websockets"], timeout=25)
+        if probe.returncode == 0:
+            report("复用已有运行环境")
+            return
     report("正在安装项目 Python 依赖")
-    r = run(pip + ["install", "--disable-pip-version-check", "-r", str(ROOT / "requirements.txt")], timeout=600)
+    r = run(pip + ["install", "--disable-pip-version-check", "--no-input", "-r", str(requirements)], timeout=600)
     if r.returncode != 0:
         raise SystemExit("依赖安装失败：%s" % (r.stderr or r.stdout)[-400:])
+    if not skip:
+        atomic_text(stamp, expected + "\n")
     report("Python 依赖已就绪")
 
 
@@ -101,7 +116,9 @@ def gen_config(args, *, overrides=None, report=say):
     text = example.read_text(encoding="utf-8")
     secret = secrets.token_hex(24)
     admin_user = args.admin_user or "admin"
-    admin_pass = args.admin_password or secrets.token_urlsafe(12)
+    admin_pass = args.admin_password or secrets.token_urlsafe(18)
+    if any(any(ord(ch) < 32 for ch in value) for value in (admin_user, admin_pass)):
+        raise ValueError("管理员名称和密码不能包含换行或控制字符。")
     updates = {
         "WEB_SECRET_KEY": secret,
         "WEB_ADMIN_USER": admin_user,
@@ -128,14 +145,17 @@ def gen_config(args, *, overrides=None, report=say):
 
 
 def ensure_data():
-    (ROOT / "data").mkdir(exist_ok=True)
-    (ROOT / "data" / "share").mkdir(exist_ok=True)
+    cfg = ROOT / "config.env"
+    folder = data_path(ROOT, read_env(cfg) if cfg.is_file() else {})
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "share").mkdir(exist_ok=True)
     (ROOT / "logs").mkdir(exist_ok=True)
+    return folder
 
 
 def napcat_mac():
     """固定 MAC：首次生成后落盘，之后复用——设备指纹稳定，QQ 不易风控。"""
-    f = ROOT / "data" / "napcat_mac.txt"
+    f = ensure_data() / "napcat_mac.txt"
     if f.exists():
         mac = f.read_text(encoding="utf-8").strip()
         if mac:
@@ -163,7 +183,7 @@ def ensure_napcat():
     mac = napcat_mac()
     say("      创建容器（固定 MAC %s）…" % mac)
     cmd = ["docker", "run", "-d", "--name", name, "--mac-address", mac,
-           "-p", "3001:3001", "-p", "6099:6099",
+           "-p", "127.0.0.1:3001:3001", "-p", "127.0.0.1:6099:6099",
            "-e", "NAPCAT_UID=1000", "-e", "NAPCAT_GID=1000",
            "--restart", "unless-stopped",
            "mlikiowa/napcat-docker:latest"]
@@ -187,11 +207,32 @@ def start_stack(report=say):
         return subprocess.Popen([py, "-X", "utf8", str(ROOT / "launcher.py")], **kw)
 
 
+def stop_stack(folder, timeout=30):
+    state = read_state(folder)
+    if state.get("phase") not in {"starting", "running"}:
+        return
+    boot_id = state["boot_id"]
+    put_stop_request(folder, boot_id)
+    limit = time.monotonic() + timeout
+    while time.monotonic() < limit:
+        current = read_state(folder)
+        if current.get("boot_id") == boot_id and current.get("phase") in {"stopped", "failed"}:
+            return
+        if current.get("boot_id") != boot_id:
+            raise ValueError("后台启动实例已变化，请重新查询状态。")
+        time.sleep(0.35)
+    raise ValueError("后台未确认停止。请查看 logs/，或用 systemctl 管理服务。")
+
+
 def main():
     ap = argparse.ArgumentParser(description="QingyiPersonal 一键部署引导")
     ap.add_argument("--napcat", action="store_true", help="创建 NapCat 容器（固定 MAC，需 docker）")
     ap.add_argument("--no-venv", action="store_true", help="不建 venv，用当前解释器")
-    ap.add_argument("--start", action="store_true", help="生成后后台启动 launcher")
+    action = ap.add_mutually_exclusive_group()
+    action.add_argument("--start", action="store_true", help="生成后后台启动")
+    action.add_argument("--stop", action="store_true", help="正常停止当前目录的后台")
+    action.add_argument("--status", action="store_true", help="检查当前目录的后台")
+    ap.add_argument("--activate-standby", action="store_true", help="人工隔离旧主后，明确启动备用节点")
     ap.add_argument("--port", type=int, default=5000, help="面板端口（默认 5000）")
     ap.add_argument("--admin-user", default="", help="面板管理员用户名（默认 admin）")
     ap.add_argument("--admin-password", default="", help="面板管理员密码（默认随机生成）")
@@ -201,8 +242,25 @@ def main():
     ap.add_argument("--wizard-port", type=int, default=8765, help="浏览器部署向导的本机端口")
     ap.add_argument("--no-browser", action="store_true", help="只打印部署向导的地址")
     args = ap.parse_args()
+    if not 1024 <= args.port <= 65535:
+        ap.error("--port must be an integer between 1024 and 65535")
 
     ensure_python()
+    config_file = ROOT / "config.env"
+    config = read_env(config_file) if config_file.is_file() else {}
+    folder = data_path(ROOT, config)
+    if args.status or args.stop:
+        if args.stop:
+            try:
+                stop_stack(folder)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+            say("后台已停止或没有待停止的实例")
+        else:
+            state = read_state(folder)
+            port = int(config.get("WEB_PORT", "5000"))
+            say("已验证本实例 Web 后台" if local_ready(folder, port) else "未就绪，上次记录：" + state.get("phase", "未启动"))
+        return
     if args.gui:
         from deploy.visual_installer import run_wizard
         run_wizard(sys.modules[__name__], args)
@@ -211,11 +269,16 @@ def main():
     say("=" * 56)
     say("QingyiPersonal 部署引导（公开白板版 · 不含任何预设人格）")
     say("=" * 56)
-    ensure_venv(args.no_venv)
-    cfg, created, creds = gen_config(args)
-    ensure_data()
+    plan, _ = load_topology(folder)
+    if args.start and plan["role"] == "standby" and not args.activate_standby:
+        raise SystemExit("当前是备节点。确认旧主已隔离后，使用 --start --activate-standby。")
+    if not portable_runtime():
+        ensure_venv(args.no_venv)
+    cfg, created, creds = gen_config(args, overrides={"ONEBOT_ENABLED": "1" if args.napcat else "0",
+                                                      "QQ_DRY_RUN": "0" if args.napcat else "1"})
+    folder = ensure_data()
     if args.mark_complete:
-        marker = ROOT / "data" / ".setup_complete"
+        marker = folder / ".setup_complete"
         marker.write_text("marked by setup.py", encoding="utf-8")
         say("      已标记初始化完成：/setup 向导将惰性（生产式部署）")
     if args.napcat:
@@ -223,7 +286,13 @@ def main():
     else:
         say("[3/4] 跳过 NapCat（未加 --napcat）。QQ 接入见 README。")
     if args.start:
-        start_stack()
+        port = int(read_env(cfg).get("WEB_PORT", args.port))
+        if not local_ready(folder, port):
+            try:
+                wait_ready(folder, port, start_stack())
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+        say("本实例 Web 就绪，模型与 QQ 状态可在后台查询。")
     else:
         say("[4/4] 未自动启动（加 --start 可后台拉起）")
 
@@ -232,7 +301,7 @@ def main():
     say("下一步：")
     if not args.start:
         say("  1. 启动：  %s launcher.py" % (py_in_venv() if (ROOT/'venv').exists() else sys.executable))
-    say("  2. 打开面板：http://127.0.0.1:%d/admin/login" % args.port)
+    say("  2. 打开面板：http://127.0.0.1:%s/admin/login" % read_env(cfg).get("WEB_PORT", "5000"))
     if created and creds:
         say("  3. 管理员登录（仅此一次打印，请记好）：")
         say("       用户名：%s" % creds["user"])

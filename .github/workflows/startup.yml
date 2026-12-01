@@ -1,0 +1,38 @@
+name: Windows and Linux startup
+
+on:
+  push:
+    paths:
+      - 'setup.py'
+      - 'launcher.py'
+      - 'deploy/**'
+      - 'website/**'
+      - 'tests/**'
+      - '.github/workflows/startup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run deployment regression tests
+        run: python tests/run_all.py test_deployment_startup test_launcher_lifecycle test_setup_script test_setup_wizard test_visual_installer test_ha_failover
+      - name: Build and test the script package
+        run: |
+          python deploy/build_visual_release.py --ref HEAD --version v0.0.0-smoke --out startup-artifacts
+          python -X utf8 tests/smoke_startup.py --setup-zip startup-artifacts/QingyiPersonal-v0.0.0-smoke-setup.zip

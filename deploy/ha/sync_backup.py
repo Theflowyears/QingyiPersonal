@@ -16,7 +16,8 @@ import ha_common  # noqa: E402
 
 CODE_DIRS = ("bot", "website", "tests", "deploy", "desktop/qq_native")
 CODE_FILES = ("launcher.py", "requirements.txt", "verify_qq_native.py")
-SKIP_NAMES = {"launcher.lock", "bot_out.log", "bot_err.log"}
+SKIP_NAMES = {"launcher.lock", ".launcher.guard", "startup.json", ".startup-stop", "deployment.json",
+              "bot_out.log", "bot_err.log"}
 
 
 def _sha256_file(path):

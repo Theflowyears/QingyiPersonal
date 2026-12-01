@@ -1,59 +1,34 @@
 # 日常运维
 
-## 状态与日志
+## 本机启动与重启
 
-```bash
-systemctl status qq-openclaw-bridge --no-pager -l
-journalctl -u qq-openclaw-bridge -n 100 --no-pager
-systemctl list-timers --all | grep -E 'openclaw|heartbeat'
+在应用目录执行以下命令。Windows 脚本版将 `python3` 换成 `py -3`，EXE 版使用目录内的 `runtime\python.exe` 或双击同一安装包。
+
+```sh
+python3 setup.py --status
+python3 setup.py --stop
+python3 setup.py --start
 ```
 
-同一台主机上跑 launcher 的部署（本仓库当前形态）服务名不同，且额外有两个定时器：
+启动回执对应当前目录的实例。浏览器和主机的旧会话不能替代当前启动验证。模型连通和 QQ 收发分别检查。在 `logs/` 查看 `setup_start.log`、`Bot.log`、`Web.log`。启动器本身的记录在 `DATA_DIR/bot_out.log`。
 
-```bash
-systemctl status qqbot --no-pager -l          # launcher + bot + web
-tail -100 /opt/qqbot/logs/Bot.log             # launcher 侧日志（systemd 还额外写 data/bot_out.log）
-systemctl list-timers --all | grep -E 'qqbot-(watchdog|probe)'
-cd /opt/qqbot && ./venv/bin/python bot/watchdog.py status
-cd /opt/qqbot && DATA_DIR=/opt/qqbot/data ./venv/bin/python bot/login_probe.py status
+## Linux 云端
+
+通过控制台「部署与备援」下载适合该节点的 unit。选已有的普通服务用户，确保它可写配置和数据。Linux 新部署默认以低权限、回环监听运行。容器与宿主机控制由部署者使用自己的权限体系管理。
+
+```sh
+systemctl status qqbot.service --no-pager
+journalctl -u qqbot.service -n 100 --no-pager
+sudo systemctl restart qqbot.service
 ```
 
-`qqbot.service` 用 `User=root` 运行，因为面板要在请求里执行 `docker inspect/cp/logs` 与 `systemctl restart`（自愈与 NapCat 二维码功能依赖它）。已启用 `NoNewPrivileges=yes` 与 `UMask=0077`；未启用 `PrivateTmp` —— `docker cp` 取二维码写的是宿主 `/tmp`，开了私有 /tmp 会让该接口读不到文件。
+如果使用原生 QQ，请核对同一用户的图形会话。使用 OneBot 时，查看容器或独立网关提供的登录状态。向导创建的容器使用回环端口。生产需要远程访问时请在回环 Web 端口前准备 HTTPS，单独核对网关访问令牌及网络边界。
 
-## 入站面守卫
+## 备份、更新和接管
 
-Docker 发布端口绕过 ufw 的 INPUT 链，所以只删 `ufw allow` 不够。本部署用 `/usr/local/sbin/qqbot-netguard.sh` 在 `DOCKER-USER` 链按外部网卡 DROP `3001/6099`，loopback 不受影响，因此 `ONEBOT_ACCESS_TOKEN` 留空也能跑；该脚本由 `docker.service` 的 `ExecStartPost` 重复施加，docker 重启后规则不会丢。复核：
+1. 备份部署侧的 `config.env`、`DATA_DIR` 和 service 文件，保留最初副本。
+2. 在隔离目录试恢复。使用 SQLite 的 `quick_check` 核对数据库，不把运行中的裸 WAL 文件当完整备份。
+3. 更新代码和依赖后先检查配置，再启动原节点。切换到另一台服务器时先确认旧主和关联 QQ 网关已经隔离。
+4. 在当前活跃节点验证 Web、模型、QQ 的实际链路。滚回代码前先保留现场的最新数据。
 
-```bash
-iptables -S DOCKER-USER          # 应看到两条 -i <eth> --dport 3001/6099 -j DROP
-ufw status numbered              # 不应再有 3001/6099/5000
-curl -m 5 -o /dev/null -w '%{http_code}\n' http://<公网IP>:5000/admin/login   # 期望超时/拒绝
-```
-
-Flask 面板只绑 `WEB_HOST=127.0.0.1`，外网一律走域名。若要把 OneBot token 也补上，需要改 NapCat 配置并重启容器，而重启容器可能触发重新扫码 —— 属于要择时、有人守着手机才能做的动作。
-
-## 日志轮转
-
-`/etc/logrotate.d/qqbot` 覆盖 `logs/*.log` 与 `data/bot_out.log`、`data/bot_err.log`，用 `copytruncate`（进程持有追加式文件句柄，不能改名重建），20 MB 触发、保留 14 份。
-
-## 更新
-
-1. 记录当前 commit 和服务状态。
-2. 备份代码目录、systemd 单元和环境文件；数据库与状态文件单独备份。
-3. 在临时目录拉取新版本并运行 `python tests/run_all.py`（隔离 `unittest` 运行器）。
-4. 使用安装器更新，它会再次生成代码备份。
-5. `python3 -m compileall -q` 后重启服务并检查日志。
-
-日常增量同步走 `sync_to_cloud.py`：它只碰 `bot/`、`website/`、`launcher.py`，永不覆盖云端 `config.env` 与 `data/`，且只重启 `qqbot`，不重启 NapCat 容器。`--dry-run` 只比 MD5，不改动服务器。
-
-## 健康判断
-
-- Bridge `active` 且没有连续重启。
-- NapCat 登录、OneBot API 与 OpenClaw TCP 可达。
-- 心跳新鲜；详细遥测允许短暂落后。
-- 模型异常率、平均延迟、队列和磁盘没有持续恶化。
-- 黑名单启用状态正确，具体 ID 不出现在网站或日志导出中。
-
-## 回滚
-
-停止服务，把当前目录改名保留，然后从安装器输出的备份目录恢复。恢复后先编译，再启动，并验证原状态文件和数据库仍在。不要用空目录覆盖状态数据。
+双机接管或独立仲裁演练按 [部署指南](DEPLOYMENT.md)继续。浏览器生成模板，实际安装、密钥分发、停机隔离和切换均由管理员执行。

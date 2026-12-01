@@ -105,6 +105,9 @@ def promote_live(*, standby_dir="/opt/qqbot-standby", live_dir="/opt/qqbot", nap
     checks = check_standby_readiness(standby_dir=standby_dir)
     if not checks["ready"]:
         raise RuntimeError("standby_not_ready: " + json.dumps(checks, ensure_ascii=False))
+    containers = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
+                                capture_output=True, text=True, check=True, timeout=15)
+    existing_napcat = "napcat" in containers.stdout.splitlines()
 
     cmd = [
         "rsync", "-a", "--delete",
@@ -115,6 +118,7 @@ def promote_live(*, standby_dir="/opt/qqbot-standby", live_dir="/opt/qqbot", nap
         "--exclude=config.us.override.env",
         "--exclude=napcat",
         "--exclude=config.env",
+        "--exclude=data/deployment.json",
         standby_dir.rstrip("/") + "/",
         live_dir.rstrip("/") + "/",
     ]
@@ -140,8 +144,7 @@ def promote_live(*, standby_dir="/opt/qqbot-standby", live_dir="/opt/qqbot", nap
 
     subprocess.run(["systemctl", "start", "qqbot"], check=True, timeout=60)
 
-    # Start fresh NapCat container on loopback ports only (owner will scan QR via emailed PNG/WebUI)
-    subprocess.run(["docker", "rm", "-f", "napcat"], capture_output=True, timeout=30)
+    # First boot uses loopback ports. An existing configured container retains its identity.
     docker_cmd = [
         "docker", "run", "-d", "--name", "napcat",
         "--restart", "unless-stopped",
@@ -157,7 +160,7 @@ def promote_live(*, standby_dir="/opt/qqbot-standby", live_dir="/opt/qqbot", nap
         "-v", os.path.join(napcat_dir, "plugins") + ":/app/napcat/plugins",
         NAPCAT_IMAGE,
     ])
-    subprocess.run(docker_cmd, check=True, timeout=60)
+    subprocess.run(["docker", "start", "napcat"] if existing_napcat else docker_cmd, check=True, timeout=60)
 
     rpo_text = "SQLite %d/ok，备份同步距今 %ds" % (checks["db_count"], checks["sync_age_sec"])
     log_f = open("/opt/qingyi-ha/qr_alert.log", "a", encoding="utf-8")

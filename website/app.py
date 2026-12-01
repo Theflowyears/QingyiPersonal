@@ -23,11 +23,15 @@ import hashlib
 import hmac
 import io
 import re
+import sys
 from urllib.parse import urlsplit
 from admin_skin import WEB_ROOT, DASHBOARD_TEMPLATE_PATH, asset_version, dashboard_page
 from project_config import SITE_DISPLAY_NAME, SITE_TAGLINE, BOT_DISPLAY_NAME, BOT_NODE_LABEL
 import visit_log
 from client_user_agent import parse_client_ua
+
+# Website workers may start with website/ as their working directory.
+sys.path.append(str(WEB_ROOT.parent))
 
 
 app = Flask(__name__)
@@ -1273,6 +1277,10 @@ _install_fun_v6(app, globals())
 
 from ceylan_dashboard import install as _install_dashboard
 _install_dashboard(app, globals())
+
+from deployment import install as install_deployment
+
+install_deployment(app)
 
 # 首次运行「快速配置向导」：仅在未完成初始化时激活（data/.setup_complete 门控），
 # 已配置的生产部署里完全惰性。见 website/setup_wizard.py。
