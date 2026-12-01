@@ -68,17 +68,25 @@ class LinuxBoundaryTests(unittest.TestCase):
     def test_child_cannot_write_project_or_escape_through_symlink(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root).chmod(0o755)
-            outside=Path(root)/"outside";outside.mkdir()
+            outside = Path(root) / "outside"
+            outside.mkdir()
             outside.chmod(0o777)
-            link=Path(root)/"link";link.symlink_to(outside,target_is_directory=True)
-            code=("from pathlib import Path\n"
-                  "for p in [%r,%r]:\n"
-                  " try:\n  (p/'escape.txt').write_text('x')\n except OSError: pass\n"
-                  % (str(ROOT/"bot"),str(link)))
-            result=cs.run_code(code,online=True,timeout=10)
-            self.assertEqual(result["status"],"pass",result.get("output"))
-            self.assertFalse((ROOT/"bot"/"escape.txt").exists())
-            self.assertFalse((outside/"escape.txt").exists())
+            link = Path(root) / "link"
+            link.symlink_to(outside, target_is_directory=True)
+            targets = (str(ROOT / "bot"), str(link))
+            code = (
+                "from pathlib import Path\n"
+                f"for target in {targets!r}:\n"
+                "    try:\n"
+                "        (Path(target) / 'escape.txt').write_text('x')\n"
+                "    except OSError:\n"
+                "        continue\n"
+                "    raise AssertionError('a write escaped the sandbox: ' + target)\n"
+            )
+            result = cs.run_code(code, online=True, timeout=10)
+            self.assertEqual(result["status"], "pass", result.get("output"))
+            self.assertFalse((ROOT / "bot" / "escape.txt").exists())
+            self.assertFalse((outside / "escape.txt").exists())
 
     def test_child_can_write_its_own_sqlite_wal(self):
         code=("import os,sqlite3\n"
