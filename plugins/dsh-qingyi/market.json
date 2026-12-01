@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "title": {
+    "en": "QingyiPersonal",
+    "zh": "清漪插件索引"
+  },
+  "plugins": [
+    {
+      "name": "dsh-qingyi-personal",
+      "author": "Theflowyears",
+      "title": {
+        "en": "QingyiPersonal",
+        "zh": "清漪个人助手"
+      },
+      "description": {
+        "en": "Local control console and direct chat links with a read-only web health check.",
+        "zh": "访问本机清漪控制台、网页私聊，按需检查后台状态。"
+      },
+      "homepage": "https://github.com/Theflowyears/QingyiPersonal",
+      "repository": {
+        "url": "https://github.com/Theflowyears/QingyiPersonal",
+        "directory": "plugins/dsh-qingyi"
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796126352,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Theflowyears/QingyiPersonal",
+            "commit": "9cc2c2abd6094039d547dff3c2bb0db5882e1740",
+            "path": "plugins/dsh-qingyi"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        }
+      ]
+    }
+  ]
+}
