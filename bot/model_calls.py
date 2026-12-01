@@ -34,7 +34,7 @@ async def text(messages, *, max_tokens, timeout, chat_fast, long_output, deep, b
             .get("content", "")
             .strip()
         )
-        return answer or reply_policy.NETWORK_ERROR
+        return llm_router._strip_think(answer) or reply_policy.NETWORK_ERROR
 
     # New path: use llm_router
     try:
@@ -183,4 +183,4 @@ async def vision(messages, *, max_tokens, timeout, chat_fast, long_output, prefe
         .strip()
     )
 
-    return answer or "唔…我脑子突然卡壳了，你再说一遍嘛"
+    return llm_router._strip_think(answer) or reply_policy.NETWORK_ERROR

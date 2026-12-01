@@ -18,6 +18,7 @@
 }
 """
 import json
+from functools import wraps
 import math
 import os
 import re
@@ -82,6 +83,16 @@ def _save(data):
     return False
 
 
+def _serialized_change(fn):
+    @wraps(fn)
+    def change(*args, **kwargs):
+        from safe_store import file_transaction
+        with file_transaction(_path()):
+            _load(force=True)
+            return fn(*args, **kwargs)
+    return change
+
+
 def _cut_clean(t, limit):
     """超长时退到最近的句号再截，避免留半截话。"""
     t = str(t or "")
@@ -117,9 +128,10 @@ def unsourced_entries(limit=8):
     return out[:int(limit)]
 
 
+@_serialized_change
 def set_source(group_id, entry_id, event_ids):
     """人工/自动给一条群事实绑定真实事件号。只改来源，不动文本。"""
-    data = _load(force=True)
+    data = _load()
     group = (data.get("groups") or {}).get(str(group_id)) or {}
     for entry in group.get("entries") or []:
         if entry.get("id") == entry_id:
@@ -129,9 +141,10 @@ def set_source(group_id, entry_id, event_ids):
     return False
 
 
+@_serialized_change
 def delete_entry(group_id, entry_id):
     """人工删除一条无法绑定来源的群事实。返回是否删到。"""
-    data = _load(force=True)
+    data = _load()
     group = (data.get("groups") or {}).get(str(group_id)) or {}
     entries = group.get("entries") or []
     keep = [e for e in entries if e.get("id") != entry_id]
@@ -141,7 +154,8 @@ def delete_entry(group_id, entry_id):
     return bool(_save(data))
 
 
-def add_entry(group_id, topic, text, ts=None, aliases=None):
+@_serialized_change
+def add_entry(group_id, topic, text, ts=None, aliases=None, *, status="active", source_event_ids=()):
     """新增一条。完全相同的不重复加。"""
     gid = str(group_id)
     txt = str(text or "").strip()
@@ -150,9 +164,10 @@ def add_entry(group_id, topic, text, ts=None, aliases=None):
     data = _load()
     g = data.setdefault("groups", {}).setdefault(gid, {"entries": [], "updated": 0})
     ents = g.setdefault("entries", [])
-    key = _norm(txt)[:80]
+    key = _norm(txt)
+    source_event_ids = [str(eid) for eid in source_event_ids if str(eid or "").strip()]
     for e in ents:
-        if _norm(e.get("text"))[:80] == key:
+        if _norm(e.get("text")) == key:
             e["hits"] = int(e.get("hits", 1)) + 1
             e["ts"] = ts or time.time()
             # 同一件事被换了种说法再说一遍：把说法收进别名，别丢
@@ -160,8 +175,14 @@ def add_entry(group_id, topic, text, ts=None, aliases=None):
                 if _a not in (e.get("aliases") or []):
                     e.setdefault("aliases", []).append(_a)
             e["aliases"] = e["aliases"][:6]
+            if source_event_ids:
+                e["source_event_ids"] = list(dict.fromkeys([*(e.get("source_event_ids") or []),
+                                                           *source_event_ids]))
+                if status == "active" and e.get("status") == "pending_review":
+                    e["status"] = "active"
             g["updated"] = time.time()
-            _save(data)
+            if not _save(data):
+                return None
             # 命中数变了但内容没变：把签名对齐，别让下一轮误判成"文件变了"去全量重建。
             # 4000 条重建要 1.5 秒，落在对话中途就是卡死。
             try:
@@ -184,17 +205,21 @@ def add_entry(group_id, topic, text, ts=None, aliases=None):
         "aliases": _als,
         "superseded": [],
     }
+    if status == "pending_review":
+        rec["status"] = status
+    if source_event_ids:
+        rec["source_event_ids"] = list(dict.fromkeys(source_event_ids))
     ents.append(rec)
     if len(ents) > MAX_ENTRIES_PER_GROUP:
-        # 只裁剪"重复次数最少且最老"的，且不裁剪带 superseded 的
-        keep = sorted(
-            range(len(ents)),
-            key=lambda i: (int(ents[i].get("hits", 1)), float(ents[i].get("ts") or 0)),
-            reverse=True,
-        )[:MAX_ENTRIES_PER_GROUP]
-        g["entries"] = [ents[i] for i in sorted(keep)]
+        active = [e for e in ents if e.get("status", "active") == "active"]
+        if len(active) > MAX_ENTRIES_PER_GROUP:
+            priority = sorted(active, key=lambda e: (int(e.get("hits", 1)), float(e.get("ts") or 0)),
+                              reverse=True)
+            for e in priority[MAX_ENTRIES_PER_GROUP:]:
+                e.update(status="archived", archived_at=time.time(), archive_reason="active_limit")
     g["updated"] = time.time()
-    _save(data)
+    if not _save(data):
+        return None
     # 增量维护索引：只给这一条分词并挂进倒排，
     # 避免下一轮 _ensure_index 看到文件变了就全量重建（400 条要 50ms+）
     try:
@@ -741,16 +766,17 @@ def _tokens(text):
 
 # ── 分层压缩 ───────────────────────────────────────
 # 人不会逐条记住上周每句话，但会记得"那阵子总在聊抽卡"。
-# 所以旧条目不是删掉，而是并成一条摘要：保留话题和大概，丢掉逐字。
-COMPRESS_DAYS = float(os.getenv("GROUP_COMPRESS_DAYS", "14"))     # 超过这个天数的开始压
-COMPRESS_KEEP = int(os.getenv("GROUP_COMPRESS_KEEP", "2"))       # 每天最多留几条原文
+# 年代较久的原始条目保留在档案中，减少日常检索候选。
+COMPRESS_DAYS = float(os.getenv("GROUP_COMPRESS_DAYS", "14"))
+COMPRESS_KEEP = int(os.getenv("GROUP_COMPRESS_KEEP", "2"))       # 每天留在活跃层的旧条目
 
 
+@_serialized_change
 def compress(group_id, days=None, keep=None):
-    """把 N 天前的条目压成摘要。返回 {merged, before, after}。"""
+    """Keep old originals and move the older, lower-priority facts to the archive."""
     gid = str(group_id)
     days = float(days if days is not None else COMPRESS_DAYS)
-    keep = int(keep if keep is not None else COMPRESS_KEEP)
+    keep = max(1, int(keep if keep is not None else COMPRESS_KEEP))
     cutoff = time.time() - days * 86400
 
     data = _load()
@@ -758,7 +784,8 @@ def compress(group_id, days=None, keep=None):
     if not g:
         return {"merged": 0}
     ents = g.get("entries") or []
-    old = [e for e in ents if float(e.get("ts") or 0) < cutoff]
+    old = [e for e in ents if e.get("status", "active") == "active"
+           and max(float(e.get("ts") or 0), float(e.get("revived_at") or 0)) < cutoff]
     if len(old) < 8:
         return {"merged": 0}      # 太少，压了没意义
 
@@ -768,56 +795,19 @@ def compress(group_id, days=None, keep=None):
         day = time.strftime("%Y-%m-%d", time.localtime(float(e.get("ts") or 0)))
         buckets.setdefault(day, []).append(e)
 
-    keep_ids = set()
-    new_entries = []
-    merged = 0
-    for day, rows in buckets.items():
-        if len(rows) <= keep:
-            continue
-        # 每天留下最重要的 keep 条原文
+    archived = 0
+    now = time.time()
+    for rows in buckets.values():
         rows_sorted = sorted(rows, key=lambda r: -_importance(r))
-        for r in rows_sorted[:keep]:
-            keep_ids.add(str(r.get("id")))
-        rest = rows_sorted[keep:]
-        # 其余并成一条：取出现最多的话题 + 几条代表句
-        topics = {}
-        for r in rest:
-            tp = str(r.get("topic") or "其他")
-            topics[tp] = topics.get(tp, 0) + 1
-        top_topics = sorted(topics.items(), key=lambda x: -x[1])[:5]
-        sample = "；".join(str(r.get("text") or "")[:20] for r in rest[:3])
-        txt = ("%s 那阵子主要在聊：%s。%s"
-               % (day, "、".join(t for t, _ in top_topics), sample))[:380]
-        rec = {
-            "id": secrets.token_hex(4),
-            "topic": "往期摘要",
-            "text": txt,
-            "ts": max(float(r.get("ts") or 0) for r in rest),
-            "hits": 1,
-            "compressed": True,
-            "merged_from": len(rest),
-            "superseded": [],
-        }
-        new_entries.append(rec)
-        merged += len(rest)
-
-    if not merged:
-        return {"merged": 0}
-
-    before = len(ents)
-    remain = [e for e in ents if str(e.get("id")) in keep_ids
-              or float(e.get("ts") or 0) >= cutoff]
-    g["entries"] = remain + new_entries
-    g["updated"] = time.time()
-    _save(data)
-    # 压缩后在这里就把索引重建好，别留到下一轮对话里再付这 1-2 秒
-    try:
-        _rebuild_index(data)
-    except Exception:
+        for row in rows_sorted[keep:]:
+            row.update(status="archived", archived_at=now, archive_reason="age_compaction")
+            archived += 1
+    if archived:
+        g["updated"] = now
+        if not _save(data):
+            return {"merged": 0, "archived": 0, "ok": False}
         _INDEX["sig"] = None
-    print("[群记忆] 压缩 %d 条 -> %d 条摘要（原文 %d 条保留 %d 条）"
-          % (before, len(g["entries"]), merged, len(remain)), flush=True)
-    return {"merged": merged, "before": before, "after": len(g["entries"])}
+    return {"merged": 0, "archived": archived, "before": len(ents), "after": len(ents)}
 
 
 def _index_add(gid, rec):
@@ -1081,7 +1071,9 @@ def build_context(group_id, query="", budget=None, include_archived=False):
             return ""
         idx = None
 
-    limit = int(budget or CONTEXT_BUDGET)
+    limit = CONTEXT_BUDGET if budget is None else max(0, int(budget))
+    if limit <= 0:
+        return ""
     q = str(query or "").strip()
     _fb = False          # 这一轮是不是走的兜底（没检索命中）
 
@@ -1151,6 +1143,7 @@ def build_context(group_id, query="", budget=None, include_archived=False):
     used = 0
     _picked = []
     limit = max(200, limit - len(_HEAD))
+    cands = [e for e in cands if e.get("status") != "pending_review"]
     if not include_archived:
         # 默认不端归档：预算要留给「她最近真的在用」的东西。
         # 但条目一条都没删，include_archived=True 就能原样查回来。

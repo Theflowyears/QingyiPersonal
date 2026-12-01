@@ -116,22 +116,48 @@ async def get(city):
                 return {**cached[1], "stale": True}
             return None
         finally:
-            _inflight.pop(slot, None)
+            with _cache_lock:
+                _inflight.pop(slot, None)
 
-    if slot not in _inflight:
-        _inflight[slot] = asyncio.create_task(refresh())
-    return await asyncio.shield(_inflight[slot])
+    with _cache_lock:
+        task = _inflight.get(slot)
+        if task is None:
+            task = asyncio.create_task(refresh())
+            _inflight[slot] = task
+    return await asyncio.shield(task)
 
 
-def render(city, data, question=""):
-    if not data:
-        return f"{city}的天气暂时没查到。"
+def forecast_day(question):
     query = str(question or "")
     if re.search(r"下(?:个)?(?:周|星期|礼拜)|(?:未来|接下来)?(?:一周|[四五六七八九十4-9]\s*天)|大后天", query):
+        return None
+    if "后天" in query:
+        return 2
+    return 1 if re.search(r"明天|明早|明晚|明日", query) else 0
+
+
+def cold_followup(city, data, address=""):
+    if data.get("stale") or data.get("city") != city:
+        return ""
+    real = _number(data.get("now_temp"), -100, 70)
+    feels = _number(data.get("feels"), -120, 85)
+    if real is None or (feels if feels is not None else real) > 16:
+        return ""
+    who = (str(address).strip() + "，") if address else ""
+    degree = f"现在才 {real}℃" if real <= 16 else f"现在 {real}℃，体感只有 {feels}℃"
+    return f"{who}你那边（{city}）{degree}，出门记得穿暖一点。"
+
+
+def render(city, data, question="", *, place=None):
+    place = place or city
+    if not data:
+        return f"{place}的天气暂时没查到。"
+    offset = forecast_day(question)
+    if offset is None:
         return f"我这里只能查到{city}今天到后天的天气。"
-    offset = 2 if "后天" in query else 1 if "明天" in query or "明早" in query else 0
     label = ("今天", "明天", "后天")[offset]
-    forecasts = data.get("forecast") or []
+    forecast = data.get("forecast")
+    forecasts = forecast if isinstance(forecast, list) else []
     if not forecasts:
         forecasts = [{"min": data.get("today_min"), "max": data.get("today_max"), "rain": data.get("rain_chance")},
                      {"min": data.get("tomorrow_min"), "max": data.get("tomorrow_max")}]
@@ -140,13 +166,18 @@ def render(city, data, question=""):
     if not offset and data.get("now_temp") is not None:
         desc = data.get("desc") or ""
         parts.append(f"现在 {data['now_temp']}℃" + (f"，{desc}" if desc else ""))
+        feels = _number(data.get("feels"), -120, 85)
+        if feels is not None and feels != _number(data["now_temp"], -100, 70):
+            parts.append(f"体感 {feels}℃")
     if day.get("min") is not None and day.get("max") is not None:
         parts.append(f"{label} {day['min']}–{day['max']}℃")
     if day.get("rain") is not None:
         parts.append(f"{label}最高降雨概率 {day['rain']}%")
         if _number(day["rain"], 0, 100) is not None and int(day["rain"]) >= 60:
             parts.append("出门带把伞比较稳妥")
+    if not offset and day.get("max") is None and isinstance(forecast, str) and forecast.strip():
+        parts.append(re.sub(r"\s+", " ", forecast.strip())[:90].rstrip("。"))
     if not parts:
-        return f"{city}{label}的预报暂时没查到。"
+        return f"{place}{label}的预报暂时没查到。"
     tail = "（近期缓存）" if data.get("stale") else ""
-    return f"{city}，" + "，".join(parts) + "。" + tail
+    return f"{place}，" + "，".join(parts) + "。" + tail

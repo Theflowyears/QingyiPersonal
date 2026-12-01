@@ -219,6 +219,9 @@ class EmojiRouteTests(unittest.TestCase):
             os.environ["DATA_DIR"] = self._old
 
     def test_returns_builtin_and_stickers(self):
+        self.assertEqual(self.client.get("/admin/api/bot/emojis").status_code, 401)
+        with self.client.session_transaction() as s:
+            s["ceylan_admin"] = True
         d = json.loads(self.client.get("/admin/api/bot/emojis").data.decode("utf-8"))
         self.assertIn("emojis", d)
         self.assertIn("stickers", d)

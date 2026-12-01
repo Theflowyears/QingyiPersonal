@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import setup
-from deploy.visual_installer import validate
+from deploy.visual_installer import test_connection as probe_connection, validate
 
 
 class VisualInstallationTests(unittest.TestCase):
@@ -54,3 +54,14 @@ class VisualInstallationTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     setup.write_config(cfg, "WEB_PORT=5003\n")
                 self.assertEqual(cfg.read_bytes(), original)
+
+    def test_probe_only_sends_sample_to_the_chosen_model(self):
+        with patch("deploy.visual_installer.build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
+            model = {"model_url": "http://127.0.0.1:7777/v1", "model_key": "fixture-key", "model_name": "fixture"}
+            self.assertEqual(probe_connection(model), {"message": "模型连接成功"})
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:7777/v1/chat/completions")
+            self.assertEqual(request.get_header("Authorization"), "Bearer fixture-key")
+            self.assertNotIn(b"fixture-key", request.data)

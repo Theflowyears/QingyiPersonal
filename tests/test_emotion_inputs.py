@@ -139,11 +139,15 @@ class ResultEventsTests(unittest.TestCase):
 
     def test_group_audio_and_drawing_keep_event_scope_at_the_bridge_boundary(self):
         import asyncio
+        import wave
         import qq_openclaw_bridge as b
         import asr, tts, image_gen
         from unittest.mock import AsyncMock
-        audio = Path(self.tmp.name) / 'input.wav'
-        audio.write_bytes(b'fixture')
+        audio = Path(self.tmp.name) / 'share' / 'input.wav'
+        audio.parent.mkdir()
+        with wave.open(str(audio), 'wb') as stream:
+            stream.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            stream.writeframes(b'\0\0' * 80)
         async def run():
             with patch.object(asr, 'configured', return_value=True), \
                  patch.object(asr, '_transcribe_impl', return_value={'ok': True, 'text': 'heard'}):

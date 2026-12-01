@@ -12,9 +12,9 @@ import socket
 import subprocess
 from threading import Lock, Thread
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import webbrowser
 
 
@@ -22,25 +22,61 @@ PAGE = Path(__file__).with_suffix(".html")
 LOOPBACK = "127.0.0.1"
 
 
+def field(data, name, limit):
+    raw = data.get(name, "")
+    if not isinstance(raw, str) or len(raw) > limit or any(ord(c) < 32 for c in raw):
+        raise ValueError("请检查输入长度与格式。")
+    return raw.strip()
+
+
+def endpoint(value, local_scheme, secure_scheme):
+    try:
+        url = urlsplit(value)
+        return bool(url.hostname and not url.username and not url.password and not url.fragment and not url.query
+                    and (url.port is None or url.port > 0)
+                    and (url.scheme == secure_scheme or
+                         url.scheme == local_scheme and url.hostname in (LOOPBACK, "localhost", "::1")))
+    except ValueError:
+        return False
+
+
+def model_config(data):
+    base = field(data, "model_url", 255).rstrip("/")
+    key = field(data, "model_key", 255)
+    model = field(data, "model_name", 160)
+    if any((base, key, model)) and (not all((base, key, model)) or not endpoint(base, "http", "https")
+                                  or base.endswith("/chat/completions") or not key.isascii()):
+        raise ValueError("请完整填写模型配置。基础地址应以 /v1 等路径结尾。")
+    return base, key, model
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def test_connection(data):
+    base, key, model = model_config(data)
+    if not base:
+        raise ValueError("请先填写 API 基础地址、模型名和密钥。")
+    payload = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 32}
+    request = Request(base + "/chat/completions", json.dumps(payload).encode(),
+                      {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=12) as response:
+            result = json.loads(response.read(65537))
+            if not isinstance(result, dict) or not result.get("choices"):
+                raise ValueError("模型服务返回了无法识别的结果。")
+    except HTTPError as exc:
+        raise ValueError("模型服务拒绝了测试请求（HTTP %d）。请核对地址、模型和密钥。" % exc.code) from None
+    except (OSError, URLError, json.JSONDecodeError, UnicodeError):
+        raise ValueError("模型连接测试失败。请检查地址和网络。") from None
+    return {"message": "模型连接成功"}
+
+
 def validate(data):
-    def field(name, limit):
-        raw = data.get(name, "")
-        if not isinstance(raw, str) or len(raw) > limit or any(ord(c) < 32 for c in raw):
-            raise ValueError("请检查输入长度与格式。")
-        return raw.strip()
-
-    def endpoint(value, local_scheme, secure_scheme):
-        try:
-            url = urlsplit(value)
-            return bool(url.hostname and not url.username and not url.password and not url.fragment and not url.query
-                        and (url.port is None or url.port > 0)
-                        and (url.scheme == secure_scheme or
-                             url.scheme == local_scheme and url.hostname in (LOOPBACK, "localhost", "::1")))
-        except ValueError:
-            return False
-
-    user = field("username", 48) or "admin"
-    password = field("password", 128)
+    user = field(data, "username", 48) or "admin"
+    password = field(data, "password", 128)
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", user):
         raise ValueError("管理员账号只能用字母、数字、点、下划线和短横线。")
     if len(password) < 12 or password[0] in "\"'" or password[-1] in "\"'":
@@ -51,29 +87,38 @@ def validate(data):
             raise ValueError
     except (TypeError, ValueError):
         raise ValueError("Web 端口应为 1024 到 65535。") from None
-    base, key, model = field("model_url", 255).rstrip("/"), field("model_key", 255), field("model_name", 160)
-    if any((base, key, model)) and (not all((base, key, model)) or not endpoint(base, "http", "https")
-                                  or base.endswith("/chat/completions")):
-        raise ValueError("请完整填写模型配置。基础 URL 应以 /v1 等路径结尾。")
-    onebot, token = field("onebot_url", 255), field("onebot_token", 255)
+    base, key, model = model_config(data)
+    onebot, token = field(data, "onebot_url", 255), field(data, "onebot_token", 255)
     if (onebot and not endpoint(onebot, "ws", "wss")) or (token and not onebot):
         raise ValueError("OneBot 请填写本机 ws 地址或远程 wss 地址。")
-    name = field("name", 48) or "QQ AI 助手"
+    native = data.get("native_config")
+    if native is not None:
+        from desktop.qq_native.transport import parse_config
+
+        if onebot or not isinstance(native, dict):
+            raise ValueError("请选择原生 QQ 或外部 OneBot 其中一种。")
+        try:
+            parse_config(native)
+        except (TypeError, ValueError, OSError):
+            raise ValueError("原生 QQ 配置未通过校验，请检查账号、会话和控件配置。") from None
+    name = field(data, "name", 48) or "QQ AI 助手"
     overrides = {
         "BOT_DISPLAY_NAME": name,
         "BOT_SELF_NAME": name,
         "BOT_PERSONA_NAME": name,
         "WEB_HOST": LOOPBACK,
         "WEB_PORT": str(port),
-        "ONEBOT_ENABLED": "1" if onebot else "0",
+        "ONEBOT_ENABLED": "1" if onebot or native is not None else "0",
         "ONEBOT_WS": onebot,
         "ONEBOT_ACCESS_TOKEN": token,
-        "QQ_DRY_RUN": "0" if onebot else "1",
+        "QQ_DRY_RUN": "0" if onebot or native is not None else "1",
         "LLM_TEXT_BASE_URL": base,
         "LLM_TEXT_API_KEY": key,
         "LLM_TEXT_MODEL": model,
     }
-    return argparse.Namespace(admin_user=user, admin_password=password, port=port), overrides
+    if native is not None:
+        overrides.update(ONEBOT_BACKEND_MODE="native", QQ_NATIVE_CONFIG="")
+    return argparse.Namespace(admin_user=user, admin_password=password, port=port, native=native), overrides
 
 
 def configured_port(path):
@@ -141,12 +186,22 @@ class Installation:
         try:
             if args is not None or not web_ready(port):
                 check_port(port)
-                self.bootstrap.ensure_venv(False, self.report)
+                if self.bootstrap.portable_runtime():
+                    self.report("正在使用安装包自带的 Python 后台")
+                else:
+                    self.bootstrap.ensure_venv(False, self.report)
                 if args is not None:
+                    self.bootstrap.ensure_data()
+                    if args.native is not None:
+                        path = self.bootstrap.ROOT / "data" / "qq_native" / "config.json"
+                        path.parent.mkdir(mode=0o700, exist_ok=True)
+                        if not path.is_file():
+                            self.bootstrap.write_config(path, json.dumps(args.native, ensure_ascii=False) + "\n")
+                        elif json.loads(path.read_text(encoding="utf-8")) != args.native:
+                            raise ValueError("安装目录已有另一份原生 QQ 配置，请先核对。")
                     _, created, _ = self.bootstrap.gen_config(args, overrides=overrides, report=self.report)
                     if not created:
                         raise ValueError("配置已由其他窗口创建，请重新打开安装向导。")
-                    self.bootstrap.ensure_data()
                     marker = self.bootstrap.ROOT / "data" / ".setup_complete"
                     marker.touch(exist_ok=True)
                 else:
@@ -224,19 +279,22 @@ def run_wizard(bootstrap, args):
         def do_POST(self):
             if not self.allowed(require_token=True):
                 return
-            if self.path != "/api/install":
+            if self.path not in {"/api/install", "/api/test-model"}:
                 self.respond(404, {"error": "页面不存在"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 1 <= length <= 8192 or self.headers.get_content_type() != "application/json":
+                if not 1 <= length <= 65536 or self.headers.get_content_type() != "application/json":
                     raise ValueError("请求格式无效。")
                 self.connection.settimeout(5)
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise ValueError("请求格式无效。")
-                installer.start(data)
-                self.respond(202, installer.status())
+                if self.path == "/api/test-model":
+                    self.respond(200, test_connection(data))
+                else:
+                    installer.start(data)
+                    self.respond(202, installer.status())
             except (json.JSONDecodeError, UnicodeError):
                 self.respond(400, {"error": "请求格式无效。"})
             except (OSError, ValueError) as exc:
@@ -245,7 +303,7 @@ def run_wizard(bootstrap, args):
         def log_message(self, *_):
             pass
 
-    if not 1024 <= args.wizard_port <= 65535:
+    if not 1024 <= args.wizard_port <= 65535 and not (args.wizard_port == 0 and bootstrap.portable_runtime()):
         raise SystemExit("安装向导端口必须在 1024 到 65535 之间。")
     try:
         server = ThreadingHTTPServer((LOOPBACK, args.wizard_port), Handler)

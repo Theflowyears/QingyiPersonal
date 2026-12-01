@@ -15,11 +15,15 @@ from zoneinfo import ZoneInfo
 
 import sqlite3
 import psutil
+import threading
 import time
 import os
 import csv
+import hashlib
+import hmac
 import io
 import re
+from urllib.parse import urlsplit
 from admin_skin import WEB_ROOT, DASHBOARD_TEMPLATE_PATH, asset_version, dashboard_page
 from project_config import SITE_DISPLAY_NAME, SITE_TAGLINE, BOT_DISPLAY_NAME, BOT_NODE_LABEL
 import visit_log
@@ -30,15 +34,12 @@ app = Flask(__name__)
 
 app.secret_key = os.environ["CEYLAN_SECRET_KEY"]
 
-# Localhost/dev uses plain HTTP; forcing Secure cookies there breaks login sessions.
-# Enable Secure cookies only when explicitly requested (e.g. behind an HTTPS reverse proxy).
-_IS_LOCAL = os.environ.get("WEB_HOST", "127.0.0.1") in ("127.0.0.1", "localhost", "::1")
-
 app.config.update(
-    SESSION_COOKIE_SECURE=(os.environ.get("FORCE_SECURE_COOKIES", "0") == "1") and not _IS_LOCAL,
+    SESSION_COOKIE_SECURE=(os.environ.get("FORCE_SECURE_COOKIES", "0") == "1"),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=1800,
+    MAX_CONTENT_LENGTH=int(os.environ.get("WEB_MAX_UPLOAD_BYTES", str(16 * 1024 * 1024))),
 )
 
 
@@ -58,6 +59,37 @@ OBSERVER_HASH = os.environ.get("CEYLAN_OBSERVER_HASH", "")
 RETENTION_DAYS = 30
 
 LOGIN_FAILURES = {}
+_STATUS_LOCK = threading.Lock()
+_STATUS_CACHE = {"ts": 0.0, "data": None}
+_STATUS_TTL = 5.0
+_PUBLIC_RATE_LOCK = threading.Lock()
+_PUBLIC_RATE = {}
+
+
+def _allow_public_write(ip, limit=60, window=60.0):
+    now = time.monotonic()
+    key = str(ip or "-")
+    with _PUBLIC_RATE_LOCK:
+        hits = [t for t in _PUBLIC_RATE.get(key, ()) if now - t < window]
+        if len(hits) >= limit:
+            _PUBLIC_RATE[key] = hits
+            return False
+        hits.append(now)
+        _PUBLIC_RATE[key] = hits
+        if len(_PUBLIC_RATE) > 2048:
+            for k in list(_PUBLIC_RATE)[:512]:
+                if k != key:
+                    _PUBLIC_RATE.pop(k, None)
+        return True
+
+
+def _csv_safe(value):
+    if value is None or isinstance(value, (int, float)):
+        return value
+    s = str(value)
+    if s.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + s
+    return s
 
 
 def db():
@@ -125,26 +157,26 @@ def init_db():
 init_db()
 
 
+def _trusted_proxies():
+    extra = {x.strip() for x in os.getenv("TRUSTED_PROXY_IPS", "").split(",") if x.strip()}
+    return {"127.0.0.1", "::1"} | extra
+
+
 def real_ip():
-    ip = request.headers.get(
-        "CF-Connecting-IP"
-    )
+    peer = (request.remote_addr or "").strip()
+    if peer in _trusted_proxies():
+        ip = request.headers.get("CF-Connecting-IP")
+        if ip:
+            return ip.strip()[:64]
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64]
+    return (peer or "unknown")[:64]
 
-    if ip:
-        return ip[:64]
 
-    forwarded = request.headers.get(
-        "X-Forwarded-For",
-        ""
-    )
-
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-
-    return (
-        request.remote_addr
-        or "unknown"
-    )[:64]
+def _visit_token(visit_id):
+    secret = str(app.secret_key or "").encode("utf-8")
+    return hmac.new(secret, ("visit:" + str(visit_id or "")).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def clean(value, maximum):
@@ -169,6 +201,13 @@ def cleanup_old_rows(conn):
 
 @app.route("/api/status")
 def status():
+    if not session.get("ceylan_admin"):
+        return jsonify({"error": "unauthorized"}), 401
+    now_m = time.monotonic()
+    with _STATUS_LOCK:
+        if _STATUS_CACHE["data"] is not None and (now_m - _STATUS_CACHE["ts"]) < _STATUS_TTL:
+            return jsonify(_STATUS_CACHE["data"])
+
     memory = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
 
@@ -210,7 +249,7 @@ def status():
     except Exception:
         pass
 
-    return jsonify({
+    payload = {
         "cpu": round(psutil.cpu_percent(interval=0.15), 1),
         "cpu_count": cpu_count,
         "memory": round(memory.percent, 1),
@@ -229,8 +268,12 @@ def status():
         "net_recv_mb": round(net_recv / 1048576, 1),
         "procs": proc_count,
         "services": svc,
-        "uptime": int(time.time() - psutil.boot_time())
-    })
+        "uptime": int(time.time() - psutil.boot_time()),
+    }
+    with _STATUS_LOCK:
+        _STATUS_CACHE["ts"] = time.monotonic()
+        _STATUS_CACHE["data"] = payload
+    return jsonify(payload)
 
 
 # 服务端自动记录访问：不依赖前端 beacon。
@@ -289,6 +332,8 @@ def _hook_visit():
 
 @app.post("/api/visit")
 def record_visit():
+    if not _allow_public_write(real_ip()):
+        return jsonify({"ok": False, "error": "rate_limited"}), 429
 
     data = request.get_json(
         silent=True
@@ -431,13 +476,22 @@ def record_visit():
     conn.commit()
     conn.close()
 
+    owned = list(session.get("owned_visit_ids") or [])
+    if visit_id and visit_id not in owned:
+        owned.append(visit_id)
+        session["owned_visit_ids"] = owned[-20:]
+
     return jsonify({
-        "ok": True
+        "ok": True,
+        "visit_token": _visit_token(visit_id),
     })
 
 
 @app.post("/api/visitor-location")
 def save_location():
+    caller_ip = real_ip()
+    if not _allow_public_write(caller_ip):
+        return jsonify({"ok": False, "error": "rate_limited"}), 429
 
     data = request.get_json(
         silent=True
@@ -447,6 +501,14 @@ def save_location():
         data.get("visit_id"),
         80
     )
+    if not visit_id:
+        return jsonify({"ok": False, "error": "invalid visit_id"}), 400
+
+    owned = list(session.get("owned_visit_ids") or [])
+    tok = str(data.get("visit_token") or "").strip()
+    tok_ok = bool(tok) and hmac.compare_digest(tok, _visit_token(visit_id))
+    if visit_id not in owned and not tok_ok:
+        return jsonify({"ok": False, "error": "forbidden"}), 403
 
     try:
         lat = float(
@@ -498,13 +560,14 @@ def save_location():
         accuracy=?,
         address=?,
         location_shared=1
-    WHERE visit_id=?
+    WHERE visit_id=? AND ip=?
     """, (
         lat,
         lon,
         accuracy,
         address,
-        visit_id
+        visit_id,
+        caller_ip
     ))
 
     conn.commit()
@@ -557,17 +620,60 @@ def _current_role():
     return session.get("ceylan_role") or "admin"
 
 
+_OBSERVER_SENSITIVE_READS = {
+    "/admin/api/bot/napcat/qr",
+    "/admin/api/bot/photo",
+    "/admin/api/bot/photo/file",
+    "/admin/api/bot/wishes",
+    "/admin/api/bot/custom-memory",
+    "/admin/clipboard",
+    "/admin/api/clipboard",
+}
+
+
+def _same_origin_host(url_str, host):
+    parsed = urlsplit(str(url_str or "").strip())
+    netloc = parsed.netloc.lower()
+    if not netloc:
+        return True
+    if netloc == host:
+        return True
+    if ":" not in host:
+        req_host = (urlsplit("http://" + host).hostname or "").lower()
+        return bool(req_host and (parsed.hostname or "").lower() == req_host)
+    return False
+
+
+@app.before_request
+def _admin_csrf_origin_gate():
+    # 对所有管理端写请求统一做跨站 Origin / Sec-Fetch-Site 校检，覆盖各扩展子模块。
+    if not request.path.startswith("/admin") or request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if request.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
+        return jsonify({"error": "csrf_origin"}), 403
+    host = (request.host or "").strip().lower()
+    origin = (request.headers.get("Origin") or "").strip()
+    if origin:
+        if not _same_origin_host(origin, host):
+            return jsonify({"error": "csrf_origin"}), 403
+    else:
+        ref = (request.headers.get("Referer") or "").strip()
+        if ref and not _same_origin_host(ref, host):
+            return jsonify({"error": "csrf_origin"}), 403
+    return None
+
+
 @app.before_request
 def _observer_readonly_gate():
-    # 观察员能看整个面板，但任何写操作都不放行 —— 门禁在视图之前，
-    # 各扩展模块里的几十个 POST/PUT/DELETE 不需要逐个改。
+    # 观察员能看整个面板，但任何写操作与私人敏感数据读取都不放行。
     if _current_role() != "observer":
         return None
     if request.method in ("GET", "HEAD", "OPTIONS"):
-        # 登录二维码拿到手就能扫码接管她的 QQ，这不是「观察」的一部分。
-        if request.path == "/admin/api/bot/napcat/qr":
-            return jsonify({"error": "observer_readonly",
-                            "message": "观察员账号不能获取 QQ 登录二维码"}), 403
+        if request.path in _OBSERVER_SENSITIVE_READS or request.path.startswith("/admin/api/clipboard/"):
+            if request.path.startswith("/admin/api/"):
+                return jsonify({"error": "observer_readonly",
+                                "message": "观察员账号无权读取私人数据或登录凭据"}), 403
+            return Response("观察员账号无权访问该私人页面", status=403, mimetype="text/plain")
         return None
     if request.path == "/admin/login":
         return None  # 允许换账号登录（仍要凭据）
@@ -734,6 +840,15 @@ def admin_login():
         LOGIN_FAILURES[
             ip
         ] = record
+        if len(LOGIN_FAILURES) > 2048:
+            for k in [k for k, v in list(LOGIN_FAILURES.items()) if v.get("until", 0) <= now]:
+                if k != ip:
+                    LOGIN_FAILURES.pop(k, None)
+            while len(LOGIN_FAILURES) > 2048:
+                oldest = next((k for k in LOGIN_FAILURES if k != ip), None)
+                if oldest is None:
+                    break
+                LOGIN_FAILURES.pop(oldest, None)
 
         time.sleep(0.7)
 
@@ -881,23 +996,23 @@ def admin_export():
     for r in rows:
 
         writer.writerow([
-            r["ts"],
-            r["ip"],
-            r["country"],
-            r["colo"],
-            r["path"],
-            r["referrer"],
-            r["platform"],
-            r["language"],
-            r["timezone"],
-            r["screen"],
-            r["viewport"],
+            _csv_safe(r["ts"]),
+            _csv_safe(r["ip"]),
+            _csv_safe(r["country"]),
+            _csv_safe(r["colo"]),
+            _csv_safe(r["path"]),
+            _csv_safe(r["referrer"]),
+            _csv_safe(r["platform"]),
+            _csv_safe(r["language"]),
+            _csv_safe(r["timezone"]),
+            _csv_safe(r["screen"]),
+            _csv_safe(r["viewport"]),
             r["lat"],
             r["lon"],
             r["accuracy"],
-            r["address"],
+            _csv_safe(r["address"]),
             r["location_shared"],
-            r["ua"]
+            _csv_safe(r["ua"]),
         ])
 
 

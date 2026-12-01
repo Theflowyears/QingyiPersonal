@@ -46,6 +46,10 @@ def py_in_venv():
     return str(ROOT / "venv" / ("Scripts/python.exe" if IS_WIN else "bin/python"))
 
 
+def portable_runtime():
+    return IS_WIN and Path(sys.executable).resolve() == (ROOT / "runtime" / "python.exe").resolve()
+
+
 def ensure_python():
     if sys.version_info < (3, 10):
         raise SystemExit("需要 Python 3.10+，当前 %s" % platform.python_version())
@@ -173,14 +177,14 @@ def ensure_napcat():
 
 def start_stack(report=say):
     report("启动机器人和 Web 控制台")
-    py = py_in_venv() if (ROOT / "venv").exists() else sys.executable
+    py = py_in_venv() if not portable_runtime() and Path(py_in_venv()).is_file() else sys.executable
     with (ROOT / "logs" / "setup_start.log").open("a", encoding="utf-8") as stream:
         kw = {"stdout": stream, "stderr": stream, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
         if IS_WIN:
             kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
         else:
             kw["start_new_session"] = True
-        return subprocess.Popen([py, str(ROOT / "launcher.py")], **kw)
+        return subprocess.Popen([py, "-X", "utf8", str(ROOT / "launcher.py")], **kw)
 
 
 def main():

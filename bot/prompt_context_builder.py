@@ -99,44 +99,52 @@ def append_group_context_messages(
     return updated_images
 
 
-def append_private_history_messages(
-    messages: list,
-    *,
-    text: str,
-    history,
-    hist_tail_rows: list,
-    prev_hist_ts: float,
-    is_silence_fn,
-) -> None:
-    """Append private chat turns with a 2-hour temporal discontinuity marker."""
+_HISTORY_GAP = 7200
+_PAST_REFERENCE = re.compile(r"(?:刚才|你说的|之前说|上次|上回|前面|接着|那件事|那句话|那个话题|还记得)")
+_MEDIA_ONLY = re.compile(r"(?:\s*\[(?:图片|表情包?|动画表情|语音|视频|文件|sticker|image)\]\s*)+", re.I)
+_ASK_FOR_STICKER = re.compile(r"(?:发|来|给|丢|甩|想要|有没有).{0,10}(?:表情包|贴纸|斗图)|^斗图[。!?！？]*$")
+
+
+def wants_sticker(text):
+    return bool(_ASK_FOR_STICKER.search(str(text or "").strip()))
+
+
+def private_turn_history(history, rows, previous, text, *, now=None):
+    """Select and clean the contiguous part of this same private conversation."""
+    from reply_policy import is_degraded_reply
+    from reply_text import _is_silence
+    from self_correct import audit
+
     past = list(history)
-    if past and past[-1] == ("user", text):
-        past = past[:-1]
-    now_hist = time.time()
-    split_idx = None
-    if len(hist_tail_rows) >= 2:
-        offset = len(past) - len(hist_tail_rows)
-        for ri in range(1, len(hist_tail_rows)):
-            t0_r = float(hist_tail_rows[ri - 1].get("ts") or 0.0)
-            t1_r = float(hist_tail_rows[ri].get("ts") or 0.0)
-            if t0_r and t1_r and (t1_r - t0_r) >= 7200:
-                cand_idx = offset + ri
-                if 0 < cand_idx <= len(past):
-                    split_idx = cand_idx
-    if split_idx is None and prev_hist_ts and (now_hist - float(prev_hist_ts)) >= 7200 and past:
-        split_idx = len(past)
-    gap_note = (
-        "（时间分割：上面的历史对话发生在较早之前（超过两小时），切勿把旧对话里提到过的图片、"
-        "照片或情绪当成对方刚刚发给你的；只以分割线之后、尤其是对方本轮实际发来的消息为准。）"
-    )
-    for pi, (role, content) in enumerate(past):
-        if split_idx is not None and pi == split_idx:
-            messages.append({"role": "system", "content": gap_note})
-        if not is_silence_fn(content):
-            c_txt = "[之前发过一张图]" if (role == "user" and str(content).strip() == "[图片]") else content
-            messages.append({"role": role, "content": c_txt})
-    if split_idx == len(past) and past:
-        messages.append({"role": "system", "content": gap_note})
+    if not past:
+        return []
+    last = float(previous or 0)
+    now = time.time() if now is None else now
+    if last and now - last >= _HISTORY_GAP:
+        past = past[-4:] if _PAST_REFERENCE.search(text) else []
+    else:
+        # The deque and append-only log can have different lengths after compaction.
+        # Attach timestamps only while both sources describe the same suffix.
+        newer = last
+        for offset, (turn, row) in enumerate(zip(reversed(past), reversed(rows))):
+            if turn != (row.get("role"), row.get("content")):
+                break
+            stamp = float(row.get("ts") or 0)
+            if stamp and newer and newer - stamp >= _HISTORY_GAP:
+                past = past[len(past) - offset:]
+                break
+            newer = stamp
+
+    selected = []
+    for role, value in past[-12:]:
+        body = str(value or "").strip()
+        if role == "assistant":
+            body, _ = audit(body)
+            if _is_silence(body) or is_degraded_reply(body):
+                continue
+        if role in {"user", "assistant"} and body and not _MEDIA_ONLY.fullmatch(body):
+            selected.append((role, body))
+    return selected
 
 
 def build_image_hint(*, text: str, image_urls, pixel_urls, meaning_card: str, scene: str, session: str) -> str:
@@ -335,6 +343,7 @@ def build_turn_hints(
         )
 
     is_personal_scene = (not group_id) or str(user_key).startswith(("whisper", "wish"))
+    everyday_private = is_personal_scene and not (task_now or flirt_now or intimate_mode or image_urls)
     master_ids = {str(x) for x in (deps.get("master_qq_ids") or ())}
     if (is_personal_scene and not str(user_key).startswith(("whisper", "wish"))
             and str(speaker_id) in master_ids and re.search(r"悄悄话|愿望墙|愿望栏", text)):
@@ -360,11 +369,21 @@ def build_turn_hints(
         except Exception as exc:
             print("[看图笔记] 注入失败 " + type(exc).__name__, flush=True)
 
-    for hint_key in ("food_budget_hint", "tail_budget_hint"):
+    for hint_key in (() if everyday_private else ("food_budget_hint", "tail_budget_hint")):
         try:
             fresh_hint += deps[hint_key]()
         except Exception:
             pass
+
+    ws_scope = ("group:" + str(group_id)) if group_id else ("private:" + str(speaker_id or user_key))
+    live_mood = "calm"
+    try:
+        import affect_engine as _ae_cb
+        _aff_cb = _ae_cb.current_affect(scope=ws_scope)
+        if _aff_cb.get("mood") and float(_aff_cb.get("intensity") or 0.0) >= 0.25:
+            live_mood = str(_aff_cb.get("plan_mood") or "calm")
+    except Exception:
+        live_mood = "calm"
 
     plan_obj = {}
     cp_mod = None
@@ -387,6 +406,7 @@ def build_turn_hints(
             text,
             scene=scene,
             talk_level=deps["talk_level"](),
+            mood=live_mood,
             has_image=bool(image_urls),
             drawing=drawing_now,
             mentioned=bool(mentioned),
@@ -401,21 +421,19 @@ def build_turn_hints(
         print("[决策] 失败 " + type(exc).__name__, flush=True)
         len_roll = "mid"
 
-    try:
-        fresh_hint += deps["open_hint"](session_key=user_key)
-    except Exception:
-        pass
-
     expression_source = "surface"
     try:
-        tone_hint, expression_source = deps["reply_tone_hint"]()
+        tone_fn = deps["reply_tone_hint"]
+        try:
+            tone_hint, expression_source = tone_fn(scope=ws_scope)
+        except TypeError:
+            tone_hint, expression_source = tone_fn()
         fresh_hint += tone_hint
     except Exception:
         pass
 
     try:
         import runtime_kernel_bridge as _rkb
-        ws_scope = ("group:" + str(group_id)) if group_id else ("private:" + str(speaker_id or user_key))
         ws_blk = _rkb.working_state_block(ws_scope)
         if ws_blk:
             fresh_hint += ws_blk
@@ -423,14 +441,27 @@ def build_turn_hints(
         print("[工作状态] 注入失败 " + type(exc).__name__, flush=True)
 
     try:
+        fresh_hint += deps["open_hint"](session_key=user_key)
         fresh_hint += deps["fatigue_hint"](deps["recent_topics"](group_id))
+        if len_roll in ("short", "mid"):
+            fresh_hint += deps["human_style_hint"](group_id)
     except Exception:
         pass
 
+    if self_ask is None and not task_now:
+        try:
+            import life_line as _ll_now
+            _living = _ll_now.render_living_snippet(session_id=ws_scope)
+            if _living:
+                fresh_hint += "\n\n" + _living
+        except Exception:
+            pass
+
     try:
-        human_hint = deps["human_style_hint"](group_id)
-        if human_hint and len_roll in ("short", "mid"):
-            fresh_hint += human_hint
+        import cognition_runtime as _cr_ctx
+        _mind = _cr_ctx.render_living_mind_block(ws_scope, speaker_id=str(speaker_id or ""))
+        if _mind:
+            fresh_hint += _mind
     except Exception:
         pass
 
@@ -445,13 +476,19 @@ def build_turn_hints(
         print("[知识库] 注入失败 " + str(exc)[:60], flush=True)
 
     sticker_hint = ""
-    if not explicit_long and not flirt_now and not intimate_mode:
-        sticker_hint = deps["sticker_choice_hint"]() or (
-            "\n\n【表情包】如果这会儿甩一张表情包正合适"
-            "（对方说了好笑的事、你在无语、你想卖萌装可怜、气氛正好），"
-            "就在回复最后单独写一个标记：[[斗图]]。"
-            "不需要就别写。平均四五条回复里最多一次，别每条都用。"
-        )
+    _distress_turn = bool(re.search(
+        r"(?:痛苦(?!面具)|难受|心里不好受|撑不住|熬不住|快崩溃|喘不过气)",
+        str(text or ""),
+    ))
+    if not explicit_long and not flirt_now and not intimate_mode and not _distress_turn:
+        from vision_notes import StickerRef
+        requested = wants_sticker(text)
+        has_sticker_in = any(isinstance(ref, StickerRef) for ref in image_urls)
+        casual_chat = (not task_now and not self_ask and not image_urls)
+        if requested or has_sticker_in or casual_chat:
+            sticker_hint = deps["sticker_choice_hint"]()
+        if requested and not sticker_hint:
+            sticker_hint = "\n\n对方这次在要表情包。想发送可以在回复附上 [[斗图]]。"
 
     addr_hint = _build_addressing_hint(group_id, str(speaker_id or ""), speaker_nick, text, deps)
 
@@ -465,24 +502,31 @@ def build_turn_hints(
     elif context_note and str(context_note).strip():
         ctx_hint = (
             "\n\n【当前群里的最近对话】\n"
-            "（标注「清漪（你）」的那几条就是你自己刚发出去的话，别当成别人说的）\n"
+            "标注为你自己的发言可以接着说。\n"
             + str(context_note).strip()
-            + "\n\n【接着自己的话往下说】\n"
-            "你自己问出去的话（比如「你们还没困吗」），别人来接的时候要顺着接回来，"
-            "别像没问过一样另起一个不相干的话头，也别否认自己刚说过。"
-            "同一轮里前后别自相矛盾；真改了主意就说出改了什么。\n"
-            "\n你在这个对话流里可插可不插。"
-            "若这个话题你已经接过、或者插不上、或者只是重复别人说过的话，"
-            "就只输出标记 [[沉默]] 闭嘴，等群友自己聊。"
-            "没人需要你一直说话；安静旁观也是对的。"
+            + "\n接眼前这句话。别人接了你刚说的内容，就继续聊那件事。"
         )
+        if not mentioned:
+            ctx_hint += " 只是旁听且没有什么想补充时，输出 [[沉默]]。"
 
     aff_hint = ""
-    try:
-        import affection as _af3
-        aff_hint = _af3.hint(speaker_id or "", speaker_nick or "")
-    except Exception as exc:
-        print("[好感] 取提示失败 " + type(exc).__name__, flush=True)
+    if speaker_id:
+        try:
+            import affect_engine as _ae_rel
+            rel_txt = _ae_rel.relational_attitude_hint(
+                str(speaker_id), str(speaker_nick or ""),
+                is_master=(str(speaker_id) in master_ids),
+            )
+            if rel_txt:
+                aff_hint = "\n\n" + rel_txt
+        except Exception:
+            pass
+    if re.search(r"好感(?:度|分)?|亲密度", text):
+        try:
+            import affection as _af3
+            aff_hint = (aff_hint + _af3.hint(speaker_id or "", speaker_nick or "")) if aff_hint else _af3.hint(speaker_id or "", speaker_nick or "")
+        except Exception as exc:
+            print("[好感] 取提示失败 " + type(exc).__name__, flush=True)
 
     time_hint = ""
     try:
@@ -558,10 +602,11 @@ def build_turn_hints(
             "被问到你自己的事，先答那件事，别拿对方怎么称呼你当话题。"
         )
     else:
-        life_rule = "玩偶是身份设定，不代表现实身体：不能声称去海底挣钱、睡醒、刚吃过饭等没有事件依据的经历。"
+        life_rule = "玩偶是身份设定，不代表现实身体：不能声称去海底挣钱、睡醒、刚吃过饭等没有依据的经历；此刻居住地日常与真实情绪感受可以自然提起。"
 
     return {
-        "plan_rendered": cp_mod.render(plan_obj) if (plan_obj and cp_mod) else "",
+        "plan_rendered": (cp_mod.render(plan_obj) if plan_obj and cp_mod
+                          else conversation_state.render_support(dialogue_state)),
         "fresh_hint": fresh_hint,
         "sticker_hint": sticker_hint,
         "addr_hint": addr_hint,

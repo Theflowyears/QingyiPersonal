@@ -59,13 +59,28 @@ def _load_env_files():
 
 
 _ENV_SOURCE = _load_env_files()
-DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
-STATE_FILE = DATA_DIR / "watchdog_state.json"
+_DEFAULT_DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
+_DEFAULT_STATE_FILE = _DEFAULT_DATA_DIR / "watchdog_state.json"
+_DEFAULT_STATUS_FILE = _DEFAULT_DATA_DIR / "bot_status.json"
+DATA_DIR = _DEFAULT_DATA_DIR
+STATE_FILE = _DEFAULT_STATE_FILE
 BOT_LOG = Path("/opt/qqbot/logs/Bot.log")
 # bot 自己写的心跳状态（桥接是否在线、最近一次收到时间）
-STATUS_FILE = DATA_DIR / "bot_status.json"
+STATUS_FILE = _DEFAULT_STATUS_FILE
 REMIND_EVERY = int(os.getenv("WATCHDOG_REMIND_SECONDS", "1800"))   # 30 分钟
 SILENT_MINUTES = int(os.getenv("WATCHDOG_SILENT_MINUTES", "5"))
+
+
+def _data_dir():
+    return Path(os.getenv("DATA_DIR", "./data")) if DATA_DIR == _DEFAULT_DATA_DIR else Path(DATA_DIR)
+
+
+def _state_file():
+    return (_data_dir() / "watchdog_state.json") if STATE_FILE == _DEFAULT_STATE_FILE else Path(STATE_FILE)
+
+
+def _status_file():
+    return (_data_dir() / "bot_status.json") if STATUS_FILE == _DEFAULT_STATUS_FILE else Path(STATUS_FILE)
 
 
 def _env(k, d=""):
@@ -74,8 +89,9 @@ def _env(k, d=""):
 
 def _load_state():
     try:
-        if STATE_FILE.is_file():
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        sf = _state_file()
+        if sf.is_file():
+            return json.loads(sf.read_text(encoding="utf-8"))
     except Exception:
         pass
     return {"status": "ok", "issues": [], "since": 0, "last_push": 0, "log": []}
@@ -83,9 +99,9 @@ def _load_state():
 
 def _save_state(st):
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1),
-                              encoding="utf-8")
+        _data_dir().mkdir(parents=True, exist_ok=True)
+        _state_file().write_text(json.dumps(st, ensure_ascii=False, indent=1),
+                                 encoding="utf-8")
     except Exception:
         pass
 
@@ -123,8 +139,9 @@ def _bot_connected_recently(minutes=SILENT_MINUTES):
     """
     # ① 权威来源：状态文件
     try:
-        if STATUS_FILE.is_file():
-            st = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        st_path = _status_file()
+        if st_path.is_file():
+            st = json.loads(st_path.read_text(encoding="utf-8"))
             rec = str(st.get("received_at") or "")
             bridge = str(st.get("bridge") or "").lower()
             if rec and bridge in ("online", "offline"):
@@ -230,6 +247,11 @@ def collect_issues(web=None):
 
     if not _service_active("qqbot"):
         issues.append(("error", "qqbot_down", "qqbot 服务未运行", True))
+    elif ob_mode == "native":
+        ok, _ = _bot_connected_recently()
+        if not ok:
+            issues.append(("warn", "bot_disconnected",
+                           "bot 与 %s 的连接断了（正在重连）" % ob_name, False))
     else:
         if not _port_open(ob_port, host=ob_host):
             issues.append(("warn", "napcat_down",
@@ -500,7 +522,18 @@ def status():
     web = _web_health()
     issues = collect_issues(web)
     ob_host, ob_port, ob_name, ob_mode = _onebot_endpoint()
-    ob_label = "NapCat 3001" if (ob_mode == "napcat" or (ob_mode == "auto" and ob_port == 3001 and ob_host == "127.0.0.1")) else ("%s %d" % (ob_name, ob_port))
+    if ob_mode == "native":
+        bot_ok = _bot_connected_recently()[0]
+        transport_items = [
+            {"name": "%s（本机桌面）" % ob_name, "ok": bot_ok},
+            {"name": "bot ↔ 桌面通道", "ok": bot_ok},
+        ]
+    else:
+        ob_label = "NapCat 3001" if (ob_mode == "napcat" or (ob_mode == "auto" and ob_port == 3001 and ob_host == "127.0.0.1")) else ("%s %d" % (ob_name, ob_port))
+        transport_items = [
+            {"name": ob_label, "ok": _port_open(ob_port, host=ob_host)},
+            {"name": "bot ↔ %s" % ("NapCat" if ob_mode == "napcat" else "OneBot"), "ok": _bot_connected_recently()[0]},
+        ]
     return {
         "status": "ok" if not issues else "bad",
         "web": web,
@@ -508,8 +541,7 @@ def status():
                     "auto_fix": f} for l, c, d, f in issues],
         "checklist": [
             {"name": "qqbot 服务", "ok": _service_active("qqbot")},
-            {"name": ob_label, "ok": _port_open(ob_port, host=ob_host)},
-            {"name": "bot ↔ %s" % ("NapCat" if ob_mode == "napcat" else "OneBot"), "ok": _bot_connected_recently()[0]},
+            *transport_items,
             {"name": "后台源站 HTTP", "ok": web["local"]["ok"]},
             {"name": "公网入口（服务器线路）", "ok": web["public"]["ok"]},
         ],

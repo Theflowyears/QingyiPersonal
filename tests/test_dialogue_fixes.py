@@ -103,8 +103,8 @@ class ImageInContextTests(unittest.TestCase):
 class SelfContinuityTests(unittest.TestCase):
     def test_context_tells_her_to_continue_her_own_thread(self):
         src = _read("qq_openclaw_bridge.py") + "\n" + _read("prompt_context_builder.py")
-        self.assertIn("接着自己的话往下说", src)
-        self.assertIn("别否认自己刚说过", src)
+        self.assertIn("别人接了你刚说的内容，就继续聊那件事", src)
+        self.assertIn("标注为你自己的发言可以接着说", src)
 
 
 class InterjectionTests(unittest.TestCase):

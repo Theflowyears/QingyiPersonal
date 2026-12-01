@@ -225,7 +225,7 @@ class PromptInjectionTests(Fixture, unittest.TestCase):
                   encoding="utf-8") as f:
             p_src = f.read()
         self.assertIn("sticker_choice_hint", b_src)
-        self.assertIn('sticker_hint = deps["sticker_choice_hint"]() or (', p_src)
+        self.assertIn('sticker_hint = deps["sticker_choice_hint"]()', p_src)
 
     def test_choice_hint_lists_meanings_with_their_author(self):
         sid = self.put(meaning="无语凝噎", human=True)

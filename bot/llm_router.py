@@ -266,17 +266,15 @@ def list_models() -> list[dict]:
 # ============================================================
 
 import re as _re
-_THINK_BLOCK = _re.compile(r"(?is)<think[^>]*>.*?</think[^>]*>|(?:<think|(?:</think))", _re.I)
-_THINK_TAG = _re.compile(r"<think[^>]*>?|</think[^>]*>?", _re.I)
+_THINK_BLOCK = _re.compile(r"(?is)<think(?:\s[^>]*>|>|$).*?(?:</think\s*>|$)")
+_ORPHAN_THINK_END = _re.compile(r"(?is)^.*</think\s*>")
 
 
 def _strip_think(text):
     """清掉正文里泄漏的思考标签/思考块，防止污染群聊回复。"""
     if not text:
         return text
-    cleaned = _THINK_BLOCK.sub("", text)
-    cleaned = _THINK_TAG.sub("", cleaned)
-    return cleaned.strip()
+    return _ORPHAN_THINK_END.sub("", _THINK_BLOCK.sub("", text)).strip()
 
 def config_default_effort(model_config: Optional[ModelConfig]) -> str:
     """取模型配置自身的思考强度；无配置时返回 Default（空串）。"""

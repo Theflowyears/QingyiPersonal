@@ -50,18 +50,22 @@ button:disabled{opacity:.5;cursor:wait}
           <label>管理员账号<input name="username" value="admin" autocomplete="username" maxlength="48" required></label>
           <label>管理员密码<input name="password" type="password" placeholder="至少 12 位" minlength="12" maxlength="128" autocomplete="new-password" required></label>
         </div>
-        <details>
-          <summary>文本模型</summary>
+        <details open>
+          <summary>连接模型 API</summary>
           <p class="hint">可稍后在控制台配置。填写时请提供 OpenAI 兼容的基础地址、模型名和密钥。</p>
           <label>API 基础地址<input name="model_url" type="url" placeholder="https://example.com/v1" maxlength="255"></label>
           <label>模型名<input name="model_name" maxlength="160"></label>
           <label>API 密钥<input name="model_key" type="password" maxlength="255"></label>
+          <button id="test-model" type="button">测试模型</button>
+          <p class="hint" id="model-result" role="status"></p>
         </details>
         <details>
           <summary>QQ / OneBot 接入</summary>
           <p class="hint">填入已部署的 OneBot v11 正向 WebSocket 地址。留空时只启动网页直连。</p>
           <label>WebSocket 地址<input name="onebot_url" type="url" placeholder="ws://127.0.0.1:3001" maxlength="255"></label>
           <label>访问令牌<input name="onebot_token" type="password" maxlength="255"></label>
+          <label>原生 QQ 配置文件<input id="native-config" type="file" accept=".json,application/json"></label>
+          <p class="hint">已有原生适配器配置时可选用 JSON 文件。官方 QQ 需先登录。原生模式和外部 OneBot 任选其一。</p>
         </details>
       </fieldset>
       <button id="submit" type="submit" disabled>安装并启动</button>
@@ -120,6 +124,11 @@ button:disabled{opacity:.5;cursor:wait}
     const entries = Object.fromEntries(new FormData(event.target));
     $('submit').disabled = true;
     try {
+      const native = $('native-config').files[0];
+      if (native) {
+        if (native.size > 48 * 1024) throw new Error('原生 QQ 配置须小于 48 KB');
+        entries.native_config = JSON.parse(await native.text());
+      }
       const data = await request('/api/install', entries);
       posted = true;
       for (const input of event.target.querySelectorAll('input[type=password]')) input.value = '';
@@ -128,6 +137,20 @@ button:disabled{opacity:.5;cursor:wait}
     } catch (error) {
       $('status').textContent = error.message;
       $('submit').disabled = false;
+    }
+  });
+  $('test-model').addEventListener('click', async () => {
+    const fields = new FormData($('install'));
+    $('test-model').disabled = true;
+    $('model-result').textContent = '正在请求模型';
+    try {
+      const data = await request('/api/test-model', Object.fromEntries(
+        ['model_url','model_name','model_key'].map(name => [name, fields.get(name)])));
+      $('model-result').textContent = data.message;
+    } catch (error) {
+      $('model-result').textContent = error.message;
+    } finally {
+      $('test-model').disabled = false;
     }
   });
   if (!token) $('status').textContent = '请从终端重新打开完整的安装链接。';

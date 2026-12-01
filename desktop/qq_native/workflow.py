@@ -13,9 +13,13 @@ from .driver import DesktopError, DesktopNotInvoked, MAX_VALUE
 
 
 READ_FEATURES = {"chat.read", "space.read"}
-STATE_FEATURES = {"profile.signature", "profile.avatar", "space.like", "space.visibility"}
+STATE_FEATURES = {"profile.signature", "profile.avatar", "profile.nickname", "profile.description",
+                  "space.like", "space.visibility", "space.edit"}
 EVENT_FEATURES = {"chat.private", "chat.group", "chat.forward", "space.publish", "space.comment"}
 FEATURES = READ_FEATURES | STATE_FEATURES | EVENT_FEATURES
+PRIVATE_POSTS = {"space.publish", "space.edit"}
+PRIVATE_AUDIENCES = frozenset({"仅自己可见", "仅自己", "私密", "私密（仅自己可见）", "私密（仅自己）"})
+_AUDIENCE_PICKERS = frozenset({"可见范围", "谁可以看", "谁能看见", "设置可见范围"})
 LINE_BREAK = re.compile(r"\r\n?|\n")
 
 
@@ -25,22 +29,34 @@ def _text(value, maximum=MAX_VALUE, *, empty=False):
 
 
 def _selector(value):
-    return _text(value, 180) and value not in {"id:", "name:"}
+    return (_text(value, 180) and value not in {"id:", "name:"}
+            and (not value.startswith("class:") or bool(re.fullmatch(r"[a-zA-Z_][\w-]{0,79}", value[6:], re.ASCII))))
 
 
 def _selector_key(value):
-    return value if value.startswith(("id:", "name:")) else "name:" + value
+    return value if value.startswith(("id:", "name:", "class:")) else "name:" + value
 
 
-def validate(plan):
+def validate(plan, *, legacy_retirement=False):
     if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != 1:
         raise ValueError("Expected a version 1 workflow plan.")
     feature = plan.get("feature")
     if not isinstance(feature, str) or feature not in FEATURES:
         raise ValueError("Unsupported workflow feature.")
+    private_post = feature in PRIVATE_POSTS and not (
+        legacy_retirement and feature == "space.publish" and "audience" not in plan
+    )
     fields = {"version", "feature", "account", "target", "receipt"}
     if feature not in READ_FEATURES:
         fields.update({"operation_id", "fields", "submit", "expected"})
+        if private_post:
+            fields.add("audience")
+            if feature == "space.edit":
+                fields.add("owner")
+        if feature in EVENT_FEATURES and "receipt_order" in plan:
+            if plan["receipt_order"] not in ("oldest_first", "newest_first"):
+                raise ValueError("The receipt order must match the visible timeline.")
+            fields.add("receipt_order")
     elif "line_mode" in plan:
         if plan["line_mode"] not in ("snapshot", "terminated"):
             raise ValueError("The polling line mode must be snapshot or terminated.")
@@ -48,7 +64,7 @@ def validate(plan):
     if set(plan) != fields:
         raise ValueError("Unexpected or missing workflow fields.")
     guards = {}
-    for key in ("account", "target"):
+    for key in (("account", "target", "owner") if feature == "space.edit" else ("account", "target")):
         guard = plan[key]
         if (not isinstance(guard, dict) or set(guard) != {"control", "equals"}
                 or not _selector(guard["control"]) or not _text(guard["equals"], 200)):
@@ -79,10 +95,38 @@ def validate(plan):
         raise ValueError("Editable controls must be distinct from guards, the submit control and the receipt.")
     if len(action_keys) != 2 or action_keys & guard_keys:
         raise ValueError("The submit control, guards and receipt must be distinct.")
+    if private_post:
+        _validate_private_post(plan, edit_keys | guard_keys | action_keys)
     return guards
 
 
-def load_plan(path):
+def _validate_private_post(plan, used):
+    audience = plan["audience"]
+    if (not isinstance(audience, dict) or set(audience) not in ({"control", "equals"}, {"control", "equals", "pick"})
+            or not _selector(audience["control"]) or _selector_key(audience["control"]) in used
+            or not isinstance(audience["equals"], str) or audience["equals"] not in PRIVATE_AUDIENCES
+            or _selector_key(audience["control"]) in {"name:" + label for label in PRIVATE_AUDIENCES}):
+        raise ValueError("A private post requires a distinct control proving the selected self-only audience.")
+    if "pick" in audience:
+        pick = audience["pick"]
+        reserved = used | {_selector_key(audience["control"])}
+        if (not isinstance(pick, str) or pick not in _AUDIENCE_PICKERS
+                or "name:" + pick in reserved or "name:" + audience["equals"] in reserved):
+            raise ValueError("Use a separate visible audience picker and an exact self-only option.")
+    account = plan["account"]["equals"]
+    owner = plan.get("owner", plan["target"])["equals"]
+    if not re.fullmatch(r"[1-9][0-9]{4,15}", account) or account != owner:
+        raise ValueError("A private post requires the exact QQ number of the signed-in account and space owner.")
+    if plan["feature"] == "space.edit" and (plan["target"]["equals"] == account
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{5,96}", plan["target"]["equals"])):
+        raise ValueError("An edit requires the stable identifier of a specific owned post.")
+    visibility, separator, body = plan["expected"].partition("\t")
+    if (not separator or visibility not in PRIVATE_AUDIENCES or not body.strip() or LINE_BREAK.search(body)
+            or "\t" in body or list(plan["fields"].values()) != [body]):
+        raise ValueError("The receipt must contain a private label and the exact prepared post on the same record.")
+
+
+def load_plan(path, *, legacy_retirement=False):
     maximum = 192 * 1024
     with Path(path).open("rb") as file:
         data = file.read(maximum + 1)
@@ -94,7 +138,7 @@ def load_plan(path):
             raise ValueError("The workflow repeats a JSON object key.")
         return result
     plan = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
-    validate(plan)
+    validate(plan, legacy_retirement=legacy_retirement)
     return plan
 
 
@@ -129,15 +173,28 @@ def _lock(state):
         os.close(handle)
 
 
-def _verified(feature, expected, baseline_length, baseline_digest, observed):
-    if feature in STATE_FEATURES:
-        return observed == expected
-    if len(observed) <= baseline_length or _digest(observed[:baseline_length]) != baseline_digest:
-        return False
-    suffix = observed[baseline_length:]
-    if baseline_length and observed[baseline_length - 1] not in "\r\n" and not suffix.startswith(("\r", "\n")):
-        return False
-    return LINE_BREAK.split(suffix).count(expected) == 1
+def _verified(plan, baseline_length, baseline_digest, observed):
+    if plan["feature"] in STATE_FEATURES:
+        return observed == plan["expected"]
+    new_lines = _new_lines(plan, observed, baseline_length, baseline_digest)
+    return new_lines is not None and new_lines.count(plan["expected"]) == 1
+
+
+def _new_lines(plan, observed, baseline_length, baseline_digest):
+    size = len(observed) - baseline_length
+    if size < 0:
+        return None
+    newest_first = plan.get("receipt_order") == "newest_first"
+    added, retained = ((observed[:size], observed[size:]) if newest_first else
+                       (observed[baseline_length:], observed[:baseline_length]))
+    if _digest(retained) != baseline_digest:
+        return None
+    if not added:
+        return []
+    preceding, following = (added, retained) if newest_first else (retained, added)
+    if preceding and following and preceding[-1] not in "\r\n" and following[0] not in "\r\n":
+        return None
+    return LINE_BREAK.split(added)
 
 
 def _reply(plan, status, **fields):
@@ -158,10 +215,11 @@ def _init_journal(db):
         db.execute("CREATE INDEX IF NOT EXISTS action_pending_scope ON action(scope) WHERE phase='armed'")
 
 
-def run(driver, pid, plan, *, apply=False, state=None):
+def run(driver, pid, plan, *, apply=False, state=None, verify_receipt=None):
     guards = validate(plan)
     feature = plan["feature"]
     receipt = plan["receipt"]
+    audience = {plan["audience"]["control"]: plan["audience"]["equals"]} if feature in PRIVATE_POSTS else {}
 
     def read(selector):
         return driver.request(pid, "read", selector, guards=guards)
@@ -169,7 +227,7 @@ def run(driver, pid, plan, *, apply=False, state=None):
     if feature in READ_FEATURES:
         return _reply(plan, "observed", value=read(receipt))
     if not apply:
-        read(receipt)
+        driver.request(pid, "read", receipt, guards={**guards, **audience})
         return _reply(plan, "scope_verified")
     if state is None:
         raise ValueError("An explicit journal path is required for mutations.")
@@ -177,7 +235,7 @@ def run(driver, pid, plan, *, apply=False, state=None):
     state = Path(state).resolve()
     state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = plan["operation_id"]
-    fingerprint = _fingerprint(plan)
+    fingerprint = _fingerprint(plan) if verify_receipt is None else _digest("guarded-receipt:" + _fingerprint(plan))
     scope = _digest(json.dumps([plan[item]["equals"] for item in ("account", "target")]))
     with _lock(state):
         if not state.exists():
@@ -193,7 +251,8 @@ def run(driver, pid, plan, *, apply=False, state=None):
                 if row[1]:
                     return _reply(plan, "verified", replay=True, submit_attempted=False, evidence=row[4])
                 if row[4] == "armed":
-                    return _reconcile(db, driver, pid, plan, guards, row[2], row[3], attempted=False)
+                    return _reconcile(db, driver, pid, plan, guards, row[2], row[3],
+                                      attempted=False, verify_receipt=verify_receipt)
                 if row[4] == "retired":
                     return _reply(plan, "unknown", replay=True, submit_attempted=False,
                                   reason="retired_without_receipt")
@@ -206,6 +265,11 @@ def run(driver, pid, plan, *, apply=False, state=None):
 
             baseline = read(receipt)
             size, digest = len(baseline), _digest(baseline)
+            if row and feature in EVENT_FEATURES:
+                new_lines = _new_lines(plan, baseline, row[2], row[3])
+                if new_lines is None or plan["expected"] in new_lines:
+                    return _reply(plan, "unknown", replay=True, submit_attempted=False,
+                                  reason="preflight_receipt_changed")
             satisfied = feature in STATE_FEATURES and baseline == plan["expected"]
             phase = "already_satisfied" if satisfied else "preparing"
             with db:
@@ -219,7 +283,16 @@ def run(driver, pid, plan, *, apply=False, state=None):
                 return _reply(plan, "verified", replay=False, submit_attempted=False, evidence=phase)
             try:
                 for selector, value in sorted(plan["fields"].items()):
-                    driver.request(pid, "write", selector, value, guards=guards)
+                    write_guards = guards
+                    if audience:
+                        unchanged = {**guards, receipt: baseline}
+                        original = driver.request(pid, "read", selector, guards=unchanged)
+                        if feature == "space.publish" and original and (not row or original != value):
+                            raise DesktopError("The space composer has an existing draft.")
+                        unchanged[selector] = original
+                        _prepare_audience(driver, pid, plan["audience"], unchanged)
+                        write_guards = {**unchanged, **audience}
+                    driver.request(pid, "write", selector, value, guards=write_guards)
                     if read(selector) != value:
                         raise DesktopError("A prepared field did not match its intended value.")
                 if read(receipt) != baseline:
@@ -227,7 +300,7 @@ def run(driver, pid, plan, *, apply=False, state=None):
             except DesktopError:
                 return _reply(plan, "not_submitted", replay=False, submit_attempted=False,
                               reason="preparation_unverified")
-            submit_guards = {**guards, **plan["fields"], receipt: baseline}
+            submit_guards = {**guards, **audience, **plan["fields"], receipt: baseline}
             with db:
                 db.execute("UPDATE action SET phase='armed' WHERE id=?", (key,))
             try:
@@ -240,12 +313,20 @@ def run(driver, pid, plan, *, apply=False, state=None):
             except DesktopError:
                 return _reply(plan, "unknown", replay=False, submit_attempted=True,
                               reason="submit_ack_unavailable")
-            return _reconcile(db, driver, pid, plan, guards, size, digest, attempted=True)
+            return _reconcile(db, driver, pid, plan, guards, size, digest,
+                              attempted=True, verify_receipt=verify_receipt)
+
+
+def _prepare_audience(driver, pid, audience, guards):
+    actual = driver.request(pid, "read", audience["control"], guards=guards)
+    if actual != audience["equals"] and "pick" in audience:
+        driver.request(pid, "invoke", "name:" + audience["pick"], guards=guards)
+        driver.request(pid, "invoke", "name:" + audience["equals"], guards=guards)
 
 
 def retire(plan, state):
     """Release a pending scope while preserving the uncertain operation ID."""
-    validate(plan)
+    validate(plan, legacy_retirement=True)
     if plan["feature"] in READ_FEATURES:
         raise ValueError("Only a pending mutation can be retired.")
     state = Path(state).resolve(strict=True)
@@ -261,15 +342,18 @@ def retire(plan, state):
     return _reply(plan, "retired", evidence="outcome_unknown")
 
 
-def _reconcile(db, driver, pid, plan, guards, size, digest, *, attempted):
+def _reconcile(db, driver, pid, plan, guards, size, digest, *, attempted, verify_receipt):
     deadline = time.monotonic() + (2 if attempted else 0)
     while True:
         try:
             observed = driver.request(pid, "read", plan["receipt"], guards=guards)
+            verified = _verified(plan, size, digest, observed)
+            if verified and verify_receipt is not None:
+                verified = verify_receipt(observed, size)
         except DesktopError:
             return _reply(plan, "unknown", replay=not attempted, submit_attempted=attempted,
                           reason="receipt_unavailable")
-        if _verified(plan["feature"], plan["expected"], size, digest, observed):
+        if verified:
             with db:
                 db.execute("UPDATE action SET verified=1, phase='receipt_observed' WHERE id=?",
                            (plan["operation_id"],))

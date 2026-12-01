@@ -105,7 +105,6 @@ class WiredIntoAskTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(b, "_mark_talk"), \
                 patch.object(b, "_fatigue_touch"), \
                 patch.object(b, "_spawn", side_effect=spawn), \
-                patch.object(b, "STICKER_PROB", 0), \
                 patch.object(b, "get_persona_context", return_value=""), \
                 patch.object(b, "call_openclaw", side_effect=model), \
                 patch.object(b, "_hold_bubble", new=AsyncMock(return_value=False)), \

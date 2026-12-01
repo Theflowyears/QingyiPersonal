@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -12,9 +13,9 @@ internal static class NativeDesktop
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "fixture")
+        if (args.Length == 1 && (args[0] == "fixture" || args[0] == "transport-fixture"))
         {
-            ShowFixture();
+            ShowFixture(args[0] == "transport-fixture");
             return 0;
         }
         var encoding = new UTF8Encoding(false);
@@ -44,6 +45,8 @@ internal static class NativeDesktop
 
     private static bool Matches(AutomationElement.AutomationElementInformation current, string selector)
     {
+        if (selector.StartsWith("class:", StringComparison.Ordinal))
+            return current.ClassName == selector.Substring(6);
         if (selector.StartsWith("id:", StringComparison.Ordinal))
             return current.AutomationId == selector.Substring(3);
         if (selector.StartsWith("name:", StringComparison.Ordinal)) selector = selector.Substring(5);
@@ -75,8 +78,10 @@ internal static class NativeDesktop
                                                      AutomationPattern required)
     {
         var byId = selector.StartsWith("id:", StringComparison.Ordinal);
-        var key = byId ? AutomationElement.AutomationIdProperty : AutomationElement.NameProperty;
-        var value = byId ? selector.Substring(3)
+        var byClass = selector.StartsWith("class:", StringComparison.Ordinal);
+        var key = byId ? AutomationElement.AutomationIdProperty
+                        : byClass ? AutomationElement.ClassNameProperty : AutomationElement.NameProperty;
+        var value = byId ? selector.Substring(3) : byClass ? selector.Substring(6)
                          : selector.StartsWith("name:", StringComparison.Ordinal) ? selector.Substring(5) : selector;
         var filter = new AndCondition(process, new PropertyCondition(key, value));
         var matches = new List<AutomationElement>();
@@ -102,13 +107,18 @@ internal static class NativeDesktop
         if (matches.Count != 1)
             throw new InvalidOperationException("The named control is missing or ambiguous.");
         var control = matches[0];
+        var window = guards.Count == 0 ? null : ScopeWindow(control, pid);
         var resolved = new List<KeyValuePair<AutomationElement, string>>();
         foreach (var guard in guards)
         {
             var nodes = FindExact(roots, process, guard.Key, null);
             if (nodes.Count != 1)
                 throw new InvalidOperationException("The account or target could not be verified.");
-            if (operation != "read" && Automation.Compare(nodes[0], control))
+            var guardWindow = ScopeWindow(nodes[0], pid);
+            if (window == null || guardWindow == null || !Automation.Compare(window, guardWindow))
+                throw new InvalidOperationException("A guard belongs to a different window.");
+            if (operation != "read" && Automation.Compare(nodes[0], control)
+                    && !(operation == "write" && guard.Key == name))
                 throw new InvalidOperationException("Cannot act on a guard control.");
             if (resolved.Exists(previous => Automation.Compare(previous.Key, nodes[0])))
                 throw new InvalidOperationException("Guard selectors resolve to the same control.");
@@ -140,6 +150,16 @@ internal static class NativeDesktop
         return null;
     }
 
+    private static AutomationElement ScopeWindow(AutomationElement element, int pid)
+    {
+        for (int i = 0; i < 80 && element != null && element.Current.ProcessId == pid; i++)
+        {
+            if (element.Current.ControlType == ControlType.Window) return element;
+            element = TreeWalker.RawViewWalker.GetParent(element);
+        }
+        return null;
+    }
+
     private static void VerifyGuards(IEnumerable<KeyValuePair<AutomationElement, string>> guards)
     {
         foreach (var guard in guards)
@@ -152,10 +172,25 @@ internal static class NativeDesktop
     {
         var process = new PropertyCondition(AutomationElement.ProcessIdProperty, pid);
         var roots = AutomationElement.RootElement.FindAll(TreeScope.Children, process);
-        if (operation != "probe" && operation != "catalog")
+        bool raw = operation == "raw-probe" || operation == "raw-catalog";
+        bool withCatalog = operation == "catalog" || operation == "raw-catalog";
+        if (!raw && operation != "probe" && !withCatalog)
             return Operate(roots, process, pid, operation, name, value, guards, ref dispatchStarted);
         var queue = new Queue<AutomationElement>();
-        foreach (AutomationElement root in roots) queue.Enqueue(root);
+        if (raw)
+        {
+            using (var selected = Process.GetProcessById(pid))
+            {
+                if (selected.MainWindowHandle != IntPtr.Zero)
+                {
+                    var main = AutomationElement.FromHandle(selected.MainWindowHandle);
+                    if (main.Current.ProcessId == pid) queue.Enqueue(main);
+                }
+            }
+        }
+        else
+            foreach (AutomationElement root in roots) queue.Enqueue(root);
+        int rootCount = queue.Count;
         var roles = new Dictionary<string, int>();
         var catalog = new List<object>();
         int values = 0, text = 0, invokable = 0;
@@ -177,10 +212,10 @@ internal static class NativeDesktop
             if (hasValue) values++;
             if (hasText) text++;
             if (canInvoke) invokable++;
-            if (operation == "catalog" && (!String.IsNullOrEmpty(current.Name) || !String.IsNullOrEmpty(current.AutomationId)))
+            if (withCatalog && (!String.IsNullOrEmpty(current.Name) || !String.IsNullOrEmpty(current.AutomationId)))
                 catalog.Add(new { role = role, name = current.Name, id = current.AutomationId,
                                   value = hasValue, text = hasText, invoke = canInvoke });
-            foreach (AutomationElement child in element.FindAll(TreeScope.Children, process))
+            foreach (AutomationElement child in Children(element, process, raw))
             {
                 if (visited + queue.Count >= limit)
                 {
@@ -191,9 +226,24 @@ internal static class NativeDesktop
             }
         }
         bool complete = !truncated && queue.Count == 0;
-        return new { roots = roots.Count, controls = visited, roles = roles, complete = complete,
+        return new { roots = rootCount, controls = visited, roles = roles, complete = complete,
+                     view = raw ? "raw" : "process",
                      patterns = new { value = values, text = text, invoke = invokable },
-                     catalog = operation == "catalog" ? catalog : null };
+                     catalog = withCatalog ? catalog : null };
+    }
+
+    private static IEnumerable<AutomationElement> Children(AutomationElement element,
+                                                            AutomationCondition process, bool raw)
+    {
+        if (raw)
+        {
+            var walker = TreeWalker.RawViewWalker;
+            for (var child = walker.GetFirstChild(element); child != null; child = walker.GetNextSibling(child))
+                yield return child;
+        }
+        else
+            foreach (AutomationElement child in element.FindAll(TreeScope.Children, process))
+                yield return child;
     }
 
     private static TextBox AddField(StackPanel panel, string name, string text, bool readOnly)
@@ -204,29 +254,52 @@ internal static class NativeDesktop
         return field;
     }
 
-    private static void ShowFixture()
+    private static void ShowFixture(bool transport)
     {
         var panel = new StackPanel();
         var input = AddField(panel, "Input", "", false);
         var result = AddField(panel, "Result", "initial", true);
         var count = AddField(panel, "Apply count", "0", true);
-        AddField(panel, "Account", "test-account", true);
-        AddField(panel, "Target", "test-target", true);
+        AddField(panel, "Account", transport ? "80001" : "test-account", true);
+        var target = AddField(panel, "Target", transport ? "80002" : "test-target", true);
         AddField(panel, "Ambiguous", "first", false);
         AddField(panel, "Ambiguous", "second", false);
-        var history = AddField(panel, "History", "previous event", true);
+        var history = AddField(panel, "History", transport ? "Peer: baseline" : "previous event", true);
         history.AcceptsReturn = true;
         var apply = new Button { Content = "Apply" };
         var send = new Button { Content = "Send" };
         var finish = new Button { Content = "Finish history line" };
+        TextBox authors = transport ? AddField(panel, "Authors", "80002", true) : null;
         int clicks = 0;
         apply.Click += delegate { result.Text = input.Text; count.Text = (++clicks).ToString(); };
-        send.Click += delegate { history.Text += "\n" + input.Text; };
+        send.Click += delegate {
+            history.Text += "\n" + (transport ? "Self: " : "") + input.Text;
+            if (authors != null) authors.Text += "\n80001";
+        };
         finish.Click += delegate { history.Text += "\n"; };
         panel.Children.Add(apply);
         panel.Children.Add(send);
         panel.Children.Add(finish);
-        new Window { Title = "QQ native driver test fixture", Content = panel, Width = 420,
-                     Height = 460, ShowInTaskbar = false }.ShowDialog();
+        if (transport)
+        {
+            var incoming = new Button { Content = "Inject peer message" };
+            incoming.Click += delegate {
+                history.Text += "\nPeer: inbound " + target.Text;
+                authors.Text += "\n80002";
+            };
+            var group = new Button { Content = "Switch to fixture group" };
+            group.Click += delegate {
+                target.Text = "80003";
+                history.Text = "Peer: group baseline";
+                authors.Text = "80002";
+            };
+            panel.Children.Add(incoming);
+            panel.Children.Add(group);
+        }
+        // This window is driven only by UI Automation. Keep desktop input from triggering its buttons.
+        var window = new Window { Title = "QQ native driver test fixture", Content = panel, Width = 420,
+                                  Height = 460, ShowInTaskbar = false, ShowActivated = false,
+                                  Focusable = false, IsHitTestVisible = false };
+        new Application().Run(window);
     }
 }

@@ -14,8 +14,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ha_common  # noqa: E402
 
-CODE_DIRS = ("bot", "website", "tests", "deploy")
-CODE_FILES = ("launcher.py", "requirements.txt")
+CODE_DIRS = ("bot", "website", "tests", "deploy", "desktop/qq_native")
+CODE_FILES = ("launcher.py", "requirements.txt", "verify_qq_native.py")
 SKIP_NAMES = {"launcher.lock", "bot_out.log", "bot_err.log"}
 
 
@@ -47,7 +47,7 @@ def _sqlite_backup(src_db, dst_db):
 def stage_snapshot(src_root, stage_dir, *, napcat_root="/opt/napcat"):
     """Build a WAL-free, session-safe backup snapshot into `stage_dir`.
 
-    - Copies code directories (`bot/`, `website/`, `tests/`, `deploy/`) and `launcher.py`/`requirements.txt`.
+    - Copies the runtime, tests, deployment scripts, and native QQ package.
     - Snapshots every `.db` inside `<src_root>/data` using `sqlite3.backup()` (skipping raw `-wal`/`-shm`).
     - Copies non-db files in `<src_root>/data` and `config.env`.
     - Copies `<napcat_root>/config` and `<napcat_root>/plugins`, STRICTLY excluding `<napcat_root>/qq`.

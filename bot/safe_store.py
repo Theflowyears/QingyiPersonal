@@ -14,23 +14,48 @@ import tempfile
 import threading
 
 _REPLACE_LOCK = threading.Lock()
+_TX_LOCKS = {}
+_TX_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(path):
+    key = os.path.abspath(os.fspath(path))
+    with _TX_LOCKS_GUARD:
+        lock = _TX_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _TX_LOCKS[key] = lock
+        return lock
 
 
 @contextmanager
 def file_transaction(path):
-    """Serialize a read/modify/write across processes using a stable sidecar."""
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    fd = os.open(os.fspath(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+    """Serialize a read/modify/write within and across processes using a sidecar lock."""
+    abs_path = os.path.abspath(os.fspath(path))
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    with _path_lock(abs_path):
+        fd = os.open(abs_path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
 
 
 def preserve_corrupt(path):
@@ -52,7 +77,7 @@ def preserve_corrupt(path):
         return ""
 
 
-def atomic_write_json(path, data):
+def atomic_write_json(path, data, mode=None):
     """tmp 写满 → flush+fsync → 原子替换。断电也不会留半个主文件。"""
     tmp = None
     try:
@@ -64,6 +89,11 @@ def atomic_write_json(path, data):
             json.dump(data, f, ensure_ascii=False, indent=1, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
+        if mode is not None:
+            try:
+                os.chmod(tmp, mode)
+            except OSError:
+                pass
         with _REPLACE_LOCK:
             os.replace(tmp, path)
         return True

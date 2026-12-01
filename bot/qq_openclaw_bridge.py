@@ -11,7 +11,7 @@ import reply_review
 import private_inbox
 from outgoing_sanitize import echoes_prompt
 from prompt_snapshot import remember_prompt_snapshot
-from reply_prompt import compose_user_prompt, prepare_system_messages
+from reply_prompt import compose_turn_context, prepare_system_messages, proactive_messages
 from tool_intent import _VOICE_ASK, _VOICE_NOT
 from reply_text import (
     _drop_stale_affection, _is_silence, _strip_transcript_meta,
@@ -88,57 +88,30 @@ MASTER_DISPLAY_NAME = (os.getenv("MASTER_DISPLAY_NAME", "主人") or "主人").s
 
 
 def build_addressee_hint(speaker_id, nickname="", fixed_call="", relation=""):
-    """决定称呼：主人 / 特殊身份 / 固定称呼 / 用户。"""
+    """Provide the actual addressee, relationship warmth, and boundaries."""
     sid = str(speaker_id or "").strip()
     nick = str(nickname or "").strip()
     fixed = str(fixed_call or "").strip()
     rel = str(relation or "").strip()
     if sid and sid in MASTER_QQ_IDS:
         return (
-            "\n\n【谁在跟你说话 · 最重要】\n"
-            "现在说话的是你的主人（QQ " + sid + "）。\n"
-            "- 你必须叫 TA「" + MASTER_DISPLAY_NAME + "」或「主人」，二者任选；绝对不许叫「用户」。\n"
-            "- 不许给主人乱起外号，也不许用私人作品里的称呼叫她。\n"
-            "- 主人的事务性委托认真办理、如实交代；安全隐私和个人边界不让位，不拿「算力告急」「准点收工」推脱已接受的事。\n"
-            "- 语气亲近服帖，可以保留自己的口癖（呐、唔、诶嘿）。\n"
-            "- 主人交代的事优先级最高，要记牢。"
+            "\n\n现在说话的是你的「" + MASTER_DISPLAY_NAME + "」（主人）。"
+            "你们之间最亲近熟络，说话可以带着亲近、依赖、撒娇或小情绪，需要称呼时叫「"
+            + MASTER_DISPLAY_NAME + "」或直接顺着接话都行。个人边界和隐私照常守住。"
         )
-    # 特殊身份（比如主人的对象）：优先级仅次于主人
+    address = fixed or nick
     if rel:
-        _who = fixed or nick or "这位"
+        who = address or "这位"
         return (
-            "\n\n【谁在跟你说话 · 重要】\n"
-            "对方是「" + _who + "」，" + rel + "。\n"
-            "- 称呼用「" + _who + "」，也可以叫「姐姐」；不许叫「用户」，不许另起外号。\n"
-            "- 她的话要认真听，优先级仅次于主人；不许顶嘴、不许用「算力告急」「准点收工」推脱。\n"
-            "- 对主人的另一半要有分寸：别没大没小，别开过火的玩笑。\n"
-            "- 不许把别的群友的名字安到 TA 身上。"
+            "\n\n现在说话的是「" + who + "」，你们的关系是「" + rel + "」。"
+            "称呼用「" + who + "」，态度亲近又有分寸，别把别人的名字或事情混到她头上。"
         )
-
-    # 已固定的称呼优先，压掉"叫用户"和"从昵称取字"这些备选，避免和名册打架
-    if fixed:
+    if address:
         return (
-            "\n\n【谁在跟你说话】\n"
-            "对方是群里的「" + fixed + "」，这就是 TA 的称呼。\n"
-            "- 只能叫 TA「" + fixed + "」，不许叫「用户」，不许从昵称另取字，不许起外号。\n"
-            "- 不许把别的群友的名字安到 TA 身上。\n"
-            "- 正常朋友相处，可以吐槽、可以懒。"
+            "\n\n现在说话的是熟人「" + address + "」（平常直接接话，需要称呼就叫「"
+            + address + "」）。朋友相处可以开玩笑、吐槽、发小脾气或嘴硬。"
         )
-
-    extra = ""
-    if nick:
-        extra = (
-            "- 这个人的群昵称是「" + nick + "」，可以从中取一两字当称呼（例如昵称里的名字部分），\n"
-            "  但只能取昵称里真实存在的字，不许编造别的外号。\n"
-        )
-    return (
-        "\n\n【谁在跟你说话】\n"
-        "对方不是你的主人，是普通群友。\n"
-        "- 称呼 TA 为「用户」；若记忆里已有 TA 的名字或称呼，就沿用那个。\n"
-        + extra
-        + "- 不许给人乱起没根据的外号。\n"
-        + "- 正常朋友相处，可以吐槽、可以懒。"
-    )
+    return "\n\n对方是朋友，像平时那样自然接话，可以吐槽、开玩笑或表达情绪。"
 
 
 # 群聊关键词触发
@@ -310,9 +283,10 @@ async def _submit_chat(ws, action, params, action_id="", *, logical_key=None, pa
     scene = ('private:' if 'user_id' in params else 'group:') + str(recipient)
     evidence = _action_evidence(scene, evidence)
     return await conversation_delivery.submit(
-        lambda verb, payload: _chat_response(ws, verb, payload),
+        lambda verb, payload, **options: _chat_response(ws, verb, payload, **options),
         action, params, scene, evidence, action_id=action_id, logical_key=logical_key,
         part=part, parts=parts, delivery_payload=delivery_payload,
+        bind_operation=getattr(ws, "native_text_only", False) is True,
     )
 
 
@@ -336,14 +310,17 @@ async def _submit_media(ws, action, params, *, topic_qq=None, label='[媒体]'):
         return await _submit_chat(ws, action, params, aid, evidence=evidence)
 
 
-async def _chat_response(ws, action, params):
+async def _chat_response(ws, action, params, *, operation_key=None):
     import napcat_channel as nc
     transport = ws
     while getattr(transport, "ws", None) is not None and transport.ws is not transport:
         transport = transport.ws
+    options = {}
+    if operation_key is not None and getattr(transport, "native_text_only", False) is True:
+        options["operation_key"] = operation_key
     if nc.channel.connected and nc.channel.ws is transport:
-        return await nc.channel.call(action, params, timeout=15)
-    return await onebot_call(ws, action, params, timeout=15)
+        return await nc.channel.call(action, params, timeout=15, **options)
+    return await onebot_call(ws, action, params, timeout=15, **options)
 
 
 def _serialized_delivery(group=False):
@@ -407,6 +384,20 @@ def _record_delivered(key, text):
                                      message_event_id=_ev[0] if _ev else "")
     except Exception as exc:
         print('[人格] accepted journal failed ' + type(exc).__name__, flush=True)
+    try:
+        import cognition_runtime
+        _sess = ("group:" + str(pending.get("group_id"))) if pending.get("group_id") else (
+            "private:" + str(pending.get("speaker_id") or "")
+        )
+        cognition_runtime.capture_turn_commitments_and_goals(
+            str(pending.get("user_text") or ""),
+            text,
+            session=_sess,
+            speaker_id=str(pending.get("speaker_id") or ""),
+            event_ids=_ev if "_ev" in locals() else (),
+        )
+    except Exception:
+        pass
     rows = histories[key]
     if not rows or rows[-1] != ("assistant", text):
         rows.append(("assistant", text))
@@ -598,31 +589,28 @@ async def process_memory_requests():
                     results = json.load(f) or {}
             except Exception:
                 results = {}
-        done = []
         for rid, req in reqs.items():
             if rid in results:
-                done.append(rid)
                 continue
             kind = req.get("kind")
             target = req.get("key") or req.get("group_id")
             ok = False
             try:
                 if kind == "group" and target:
-                    ok = await compact_group_memory_once(target, force=True)
+                    target = str(target).removeprefix("group-")
+                    if target and target not in BLOCKED_GROUP_IDS:
+                        ok = await compact_group_memory_once(target, force=True)
                 elif target:
                     ok = await compact_private_memory(target, force=True)
             except Exception as e:
                 print("[记忆重建失败] " + str(e)[:120], flush=True)
             results[rid] = {"ok": ok, "ts": time.time(), "target": target}
-            done.append(rid)
-        if done:
-            os.makedirs(MEMORY_DIR, exist_ok=True)
-            with open(MEMORY_REQ_FILE, "w", encoding="utf-8") as f:
-                json.dump({k: v for k, v in reqs.items() if k not in results}, f, ensure_ascii=False)
-            tmp = MEMORY_RESP_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(results, f, ensure_ascii=False)
-            os.replace(tmp, MEMORY_RESP_FILE)
+        from safe_store import atomic_write_json, file_transaction
+        with file_transaction(MEMORY_REQ_FILE):
+            with open(MEMORY_REQ_FILE, encoding="utf-8") as f:
+                pending = json.load(f) or {}
+            if atomic_write_json(MEMORY_RESP_FILE, results):
+                atomic_write_json(MEMORY_REQ_FILE, {k: v for k, v in pending.items() if k not in results})
     except Exception as e:
         print("[记忆请求处理异常] " + str(e)[:100], flush=True)
 
@@ -825,12 +813,12 @@ def save_group_memory_state():
             },
         }
 
-        tmp = GROUP_MEMORY_STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(GROUP_MEMORY_STATE_FILE)
+        from safe_store import atomic_write_json
+        return atomic_write_json(GROUP_MEMORY_STATE_FILE, state)
 
     except Exception as e:
         print(f"[群长期记忆保存失败] {e}", flush=True)
+        return False
 
 
 @ceylan_runtime.state_io
@@ -866,14 +854,15 @@ def load_group_memory_state():
         print(f"[群长期记忆加载失败] {e}", flush=True)
 
 
-def format_messages_for_memory(group_id, since_seq=0, limit=140):
+def format_messages_for_memory(group_id, since_seq=0, limit=140, *, from_start=False):
     group_id = str(group_id)
     msgs = list(group_message_cache.get(group_id, []))
 
     if since_seq:
         msgs = [m for m in msgs if int(m.get("seq", 0)) > int(since_seq)]
 
-    msgs = msgs[-limit:]
+    # An advancing cursor must consume the earliest pending window first.
+    msgs = msgs[:limit] if from_start else msgs[-limit:]
 
     lines = []
     max_seq = int(since_seq or 0)
@@ -894,8 +883,9 @@ def format_messages_for_memory(group_id, since_seq=0, limit=140):
                 name = _mmL2.label(group_id, m.get("user_id"), m.get("nickname")) or "群友"
             except Exception:
                 name = m.get("nickname") or m.get("user_id") or "群友"
-        text = str(m.get("text") or "").strip()
-        ts = str(m.get("time") or "")
+        text = re.sub(r"\s+", " ", str(m.get("text") or "")).strip()
+        name = re.sub(r"\s+", " ", str(name)).strip()
+        ts = re.sub(r"\s+", " ", str(m.get("time") or "")).strip()
 
         img_count = len(list(m.get("image_urls") or []))
         img_note = f" [图片数={img_count}]" if img_count else ""
@@ -924,7 +914,7 @@ def build_group_memory_context(group_id, query="", budget=None):
         import group_memory_store as _gms
         ctx = _gms.build_context(group_id, query=query,
                                  budget=int(budget if budget is not None else GROUP_MEMORY_CONTEXT_MAX_CHARS))
-        if ctx:
+        if ctx or _gms.get_entries(group_id):
             return ctx
     except Exception as e:
         print("[群事实库] 读取上下文失败 " + str(e)[:60], flush=True)
@@ -968,24 +958,23 @@ def _aliases_for(entry_text, topic, raw_window, limit=4):
 
 
 async def compact_group_memory_once(group_id, force=False):
+    async with ceylan_runtime.conversation_lock("group-memory:" + str(group_id)):
+        return await _compact_group_memory_locked(group_id, force=force)
+
+
+async def _compact_group_memory_locked(group_id, force=False):
     group_id = str(group_id)
 
     last_seq = int(group_memory_last_seq.get(group_id, 0))
     old_summary = (group_memory_summary.get(group_id) or "").strip()
 
-    if force:
-        # 强制重建：用全部缓存重新生成，不受 last_seq 限制。
-        # 否则面板点"刷新"时只要没有新消息就一直返回失败。
+    raw_text, max_seq, new_count = format_messages_for_memory(
+        group_id, since_seq=last_seq, limit=GROUP_MEMORY_RAW_LIMIT, from_start=True,
+    )
+    if force and not new_count:
+        # 没有增量时，手动整理可以重看最近一批。
         raw_text, max_seq, new_count = format_messages_for_memory(
-            group_id,
-            since_seq=0,
-            limit=GROUP_MEMORY_RAW_LIMIT
-        )
-    else:
-        raw_text, max_seq, new_count = format_messages_for_memory(
-            group_id,
-            since_seq=last_seq,
-            limit=GROUP_MEMORY_RAW_LIMIT
+            group_id, limit=GROUP_MEMORY_RAW_LIMIT,
         )
 
     if not raw_text.strip():
@@ -998,6 +987,9 @@ async def compact_group_memory_once(group_id, force=False):
             flush=True
         )
         return False
+    shown_seqs = {int(seq) for seq in re.findall(r"^seq=(\d+) \[", raw_text, re.M)}
+    sources = {row.get("seq"): row["event_id"] for row in group_message_cache.get(group_id, [])
+               if row.get("seq") in shown_seqs and row.get("event_id") and not row.get("is_bot")}
 
     # 名册：写进压缩提示词，并用于输出后校正，防止摘要里冒出群名片
     _roster_lines = []
@@ -1033,7 +1025,8 @@ async def compact_group_memory_once(group_id, force=False):
         # 撞在窗口外就会重复记一条。20 条 ≈ 1600 字输入，压缩是后台任务
         # （deepseek-flash，缓存命中 95%），不占群聊响应时间。
         # 再宽就危险：给 40 条时模型会忍不住全部重述，一次吐 9000+ token。
-        _existing = _gms.get_entries(group_id)[-20:]
+        _existing = [entry for entry in _gms.get_entries(group_id)
+                     if entry.get("status") != "pending_review"][-20:]
     except Exception:
         _existing = []
     _existing_txt = ""
@@ -1070,7 +1063,8 @@ async def compact_group_memory_once(group_id, force=False):
 6. 只输出 JSON，不要解释，不要代码块。
 
 输出格式：
-{{"new": [{{"topic": "人名或话题", "text": "一句话事实"}}], "supersede": [{{"id": "已有条目id", "text": "更新后的说法"}}]}}
+{{"new": [{{"topic": "人名或话题", "text": "一句话事实", "source_seqs": [实际引用的seq]}}], "supersede": [{{"id": "已有条目id", "text": "待核对的说法", "source_seqs": [实际引用的seq]}}]}}
+每条只填真正支持它的 seq，不能把整批聊天当作一条事实的来源。
 
 【已有条目】（只用于判断是否矛盾；id 用于 supersede）
 {_roster_block}
@@ -1111,14 +1105,25 @@ async def compact_group_memory_once(group_id, force=False):
     text = text.replace(_fence + "json", "").replace(_fence, "").strip()
     _a = text.find("{")
     _b = text.rfind("}")
-    got = {}
+    got = None
     if _a >= 0 and _b > _a:
         try:
             got = json.loads(text[_a:_b + 1])
         except Exception:
-            got = {}
-    if not isinstance(got, dict):
-        got = {}
+            pass
+    if (not isinstance(got, dict) or not all(isinstance(got.get(key), list)
+            for key in ("new", "supersede"))):
+        print("[群长期记忆] 摘要结果格式无效，保留游标以便重试", flush=True)
+        return False
+    if any(not isinstance(row, dict) or not isinstance(row.get("text"), str)
+           or not row["text"].strip() for key in ("new", "supersede") for row in got[key]):
+        print("[群长期记忆] 摘要存在不完整条目，保留游标以便重试", flush=True)
+        return False
+    def row_sources(item):
+        seqs = item.get("source_seqs")
+        if not isinstance(seqs, list):
+            return []
+        return list(dict.fromkeys(sources[s] for s in seqs if type(s) is int and s in sources))
 
     def _fix_names(t):
         for _nick, _call in sorted(_nick2call.items(), key=lambda x: -len(x[0])):
@@ -1127,51 +1132,50 @@ async def compact_group_memory_once(group_id, force=False):
         return t
 
     added = 0
-    replaced = 0
+    review_count = 0
+    existing_ids = {str(e.get("id") or "") for e in _existing}
     try:
         import group_memory_store as _gms2
         for item in (got.get("new") or []):
-            if not isinstance(item, dict):
-                continue
             _t = _fix_names(str(item.get("text") or "").strip())
-            if not _t:
-                continue
             _topic = str(item.get("topic") or "其他").strip()
-            _gms2.add_entry(group_id, _topic, _t,
-                            aliases=_aliases_for(_t, _topic, raw_text))
-            added += 1
+            evidence = row_sources(item)
+            status = "active" if evidence else "pending_review"
+            if not _gms2.add_entry(group_id, _topic, _t, aliases=_aliases_for(_t, _topic, raw_text),
+                                   status=status, source_event_ids=evidence):
+                return False
+            if evidence:
+                added += 1
+            else:
+                review_count += 1
         for item in (got.get("supersede") or []):
-            if not isinstance(item, dict):
-                continue
             _eid = str(item.get("id") or "").strip()
             _t = _fix_names(str(item.get("text") or "").strip())
-            if _eid and _t and _gms2.supersede_entry(group_id, _eid, _t):
-                replaced += 1
-        # 整理：合并重复条目（只合并同主题、高相似度的，信息只增不减）
-        try:
-            _gms2.merge_duplicates(group_id)
-        except Exception as _me:
-            print("[群事实库] 合并失败 " + str(_me)[:60], flush=True)
-        try:
-            _gms2.tidy_entries(group_id)
-        except Exception as _te:
-            print("[群事实库] 整理失败 " + str(_te)[:60], flush=True)
-        try:
-            _gms2.trim_food_noise(group_id)
-        except Exception as _fe:
-            print("[群事实库] 压噪失败 " + str(_fe)[:60], flush=True)
+            # The summarizer can report conflicting claims, but cannot replace an
+            # attributed fact on its own. Keep the competing claim as a separate record.
+            if _eid in existing_ids and _t:
+                if not _gms2.add_entry(group_id, "待核对", _t,
+                                       aliases=_aliases_for(_t, "待核对", raw_text), status="pending_review",
+                                       source_event_ids=row_sources(item)):
+                    return False
+                review_count += 1
         summary = _gms2.render_summary(group_id)
-        print("[群事实库] group=%s 新增 %d 条，覆盖 %d 条，现有 %d 条"
-              % (group_id, added, replaced, len(_gms2.get_entries(group_id))), flush=True)
+        print("[群事实库] group=%s 新增 %d 条，待核对 %d 条，现有 %d 条"
+              % (group_id, added, review_count, len(_gms2.get_entries(group_id))), flush=True)
     except Exception as e:
         print("[群事实库] 写入失败 " + str(e)[:100], flush=True)
         return False
 
-    group_memory_summary[group_id] = summary
-    group_memory_last_seq[group_id] = max_seq
+    old_update = group_memory_last_update_ts.get(group_id, 0)
+    group_memory_summary[group_id] = summary or old_summary
+    group_memory_last_seq[group_id] = max(last_seq, max_seq)
     group_memory_last_update_ts[group_id] = time.time()
 
-    save_group_memory_state()
+    if save_group_memory_state() is False:
+        group_memory_summary[group_id] = old_summary
+        group_memory_last_seq[group_id] = last_seq
+        group_memory_last_update_ts[group_id] = old_update
+        return False
 
     print(
         f"[群长期记忆已更新] group={group_id} new_count={new_count} "
@@ -1489,13 +1493,13 @@ async def periodic_group_memory_compaction():
                     _gms2.rebuild_if_pending()
                 except Exception:
                     pass
-                # 分层压缩：把两周前的旧条目并成摘要，别让它们占满上限
+                # 归档较旧的条目，保留原文和来源。
                 try:
                     import group_memory_store as _gms
                     _cr = _gms.compress(gid)
-                    if _cr.get("merged"):
-                        print("[群记忆] group=%s 压缩旧条目 %d 条 -> 现有 %d 条"
-                              % (gid, _cr["merged"], _cr.get("after") or 0), flush=True)
+                    if _cr.get("archived"):
+                        print("[群记忆] group=%s 归档旧条目 %d 条，原文已保留"
+                              % (gid, _cr["archived"]), flush=True)
                 except Exception as _ce:
                     print("[群记忆] 压缩失败 " + type(_ce).__name__, flush=True)
                 ok = await compact_group_memory_once(gid, force=False)
@@ -1517,7 +1521,7 @@ async def periodic_group_memory_compaction():
 BOT_PERSONA_MODE = os.getenv("BOT_PERSONA_MODE", "whale").strip().lower()
 
 
-def load_bootstrap_prompt():
+def load_bootstrap_prompt(*, conversational=False):
     # 显式外部 BOOTSTRAP.md 优先（允许用户完全自定义）
     try:
         text = Path(os.getenv("OPENCLAW_BOOTSTRAP_FILE", str(DATA_DIR / "BOOTSTRAP.md"))).read_text(encoding="utf-8").strip()
@@ -1542,9 +1546,10 @@ def load_bootstrap_prompt():
     if _pmode == "whale":
         try:
             import whale_persona
-            return whale_persona.build_persona_block() + (f"\n你在群里的名字是「{BOT_SELF_NAME}」，"
-                f"本名{ BOT_PERSONA_NAME }、外号{BOT_DISPLAY_NAME}，都是你自己。"
-                f"别人叫你任何一个都算叫你。")
+            return whale_persona.build_persona_block() + (
+                f"\n你在群里的名字是「{BOT_SELF_NAME}」，本名{BOT_PERSONA_NAME}、"
+                f"外号{BOT_DISPLAY_NAME}，都是你自己。别人叫你任何一个都算叫你。"
+            )
         except Exception as e:
             print(f"[人设] 加载清漪失败，回退通用助手: {e}", flush=True)
 
@@ -1686,7 +1691,7 @@ def _scrub_tail_trope(answer):
 # 聊天可以短、可以糊弄；但提需求就得真去办事，不能用「我不知道」打发。
 _I_WEATHER = re.compile(
     r"天气|气温|下雨|会不会雨|带伞|冷不冷|热不热|几度|多少度|穿什么"
-    r"|晴天|阴天|台风|降温|升温|下雪|雾霾|潮不潮|晒不晒"
+    r"|晴天|阴天|台风|降温|升温|下雪|雾霾|潮不潮|晒不晒|(?:冷|热)[吗么嘛]"
 )
 _I_SUMMARY = re.compile(
     r"总结|汇总|梳理|整理一下|归纳|刚才(都)?聊|前面(都)?说|之前(都)?聊"
@@ -1712,6 +1717,8 @@ _CITIES = (
 )
 # 她们常在的地方
 _CITY_ALIAS = {"主城": "重庆", "山城": "重庆", "魔都": "上海", "帝都": "北京", "鹏城": "深圳"}
+_WEATHER_SIDE = re.compile(r"([你我])(?:那边|这边|那里|这里|那儿|这儿|那|这|家里|家|的住处)")
+_CURRENT_CITY = re.compile(r"(?:^|[，。！？,!?；;\s])我(?:现在|目前|今天|这会儿)?在\s*([^，。！？,!?；;\s]+)")
 
 
 def _home_city_name():
@@ -1722,19 +1729,50 @@ def _home_city_name():
         return "香港"
 
 
-def _pick_city(text, default=None):
-    """从问句里认出要问哪个地方的天气。"""
+def _known_weather_city(text):
     t = str(text or "")
-    names = {**dict.fromkeys(_CITIES), **_CITY_ALIAS}
+    names = {**dict.fromkeys((*_CITIES, _home_city_name())), **_CITY_ALIAS}
     present = [(t.index(name), -len(name), alias or name) for name, alias in names.items() if name in t]
-    if present:
-        return min(present)[2]
+    return min(present)[2] if present else ""
+
+
+def _weather_side(text):
+    for clause in re.split(r"[，。！？,!?；;\n]+", str(text or "")):
+        weather = _I_WEATHER.search(clause)
+        if not weather:
+            continue
+        subjects = list(_WEATHER_SIDE.finditer(clause[:weather.start()]))
+        if subjects:
+            return "bot" if subjects[-1][1] == "你" else "speaker"
+    return ""
+
+
+def _reported_weather_city(text):
+    match = _CURRENT_CITY.search(str(text or ""))
+    if not match:
+        return ""
+    names = {**dict.fromkeys((*_CITIES, _home_city_name())), **_CITY_ALIAS}
+    name = max((name for name in names if match[1].startswith(name)), key=len, default="")
+    return (names[name] or name) if name else ""
+
+
+def _pick_city(text, default=None):
+    """Resolve the requested location without treating a pronoun as a city."""
+    t = str(text or "")
+    side = _weather_side(t)
+    if side == "bot":
+        return _home_city_name()
+    if side == "speaker":
+        return _reported_weather_city(t)
+    known = _known_weather_city(t)
+    if known:
+        return known
+    t = re.sub(r"^(?:(?:今天|明天|后天|明早|现在)\s*)+", "", t.strip())
     city = re.search(r"^(?:(?:请|麻烦|帮我|给我)?(?:查询|查一下|查下|查|看看)?)\s*"
                      r"([\u4e00-\u9fff]{2,9}?)(?:市|县|区)?(?:这边|那边)?(?:今天|明天|后天|明早|现在)?(?:的)?"
                      r"(?:天气|气温|下雨)", t.strip())
-    if city and city[1] not in {"今天", "明天", "后天", "现在", "这边", "那边", "这里", "你那", "会不会"}:
+    if city and not re.search(r"^(?:你|我|会不会|今天|明天|后天|现在|这里|那里|这边|那边)", city[1]):
         return city[1]
-    # 「这儿/这边/家里/你那」这类，就按她的居住地（香港）
     return _home_city_name() if default is None else default
 
 
@@ -1791,7 +1829,7 @@ def _classify_intent(text, speaker_is_master=False):
 
     if not network_forbidden(text) and _I_WEATHER.search(t) and (_is_question(t) or _explicit_lookup(t)
             or re.search(r"(?:报|看看|看下|查|问).{0,6}(?:天气|气温)|带伞|穿什么", t)):
-        return "weather", {"city": _pick_city(t)}
+        return "weather", {"city": _pick_city(t), "side": _weather_side(t)}
 
     if not explain and re.search(r"占卜|起.{0,2}卦|算.{0,2}卦", t):
         return "divine", {}
@@ -1952,6 +1990,76 @@ async def _fetch_weather_impl(city):
     return await get(city)
 
 
+def _weather_owner(user_key, speaker_id, group_id):
+    if group_id is not None:
+        return False
+    direct_owner = os.getenv("DIRECT_CHAT_MASTER_QQ", "").strip()
+    return (user_key == "direct-master" or _is_master(speaker_id)
+            or bool(direct_owner and str(speaker_id or "") == direct_owner))
+
+
+async def _answer_scoped_weather(text, info, user_key, speaker_id, group_id):
+    import life_line
+    import local_weather
+    import weather_locations
+
+    side = info.get("side")
+    city = info.get("city")
+    home = _home_city_name()
+    owner = _weather_owner(user_key, speaker_id, group_id)
+    speaker_city = _reported_weather_city(text)
+    if not speaker_city and group_id is None:
+        speaker_city = weather_locations.speaker_city(weather_locations.load(), speaker_id, owner)
+    if side == "speaker":
+        city = speaker_city
+        if not city:
+            return "你在哪个城市呀？我帮你看看那边的天气。"
+    if side == "contact" and (not owner or not city):
+        return "想查哪个城市的天气呀？"
+    if side == "bot":
+        label = f"我这边（{city}）"
+    elif side == "speaker":
+        label = f"你那边（{city}）"
+    elif side == "contact":
+        label = f"{info['contact']}那边（{city}）"
+    else:
+        label = city
+    scope = {"session": f"group:{group_id}" if group_id else str(user_key),
+             "visibility": "group" if group_id else "private"}
+    today = local_weather.forecast_day(text) == 0
+    compare = (side == "bot" and today and speaker_city
+               and speaker_city.casefold() != city.casefold())
+
+    async def lookup(target):
+        try:
+            return await _fetch_weather(target, **scope)
+        except Exception as exc:
+            print("[天气] 查询不可用 " + type(exc).__name__, flush=True)
+            return None
+
+    async def primary():
+        if city == home and today:
+            try:
+                cached = life_line.get_ambient_weather(max_age=2700)
+            except (ValueError, OSError, TypeError) as exc:
+                print("[天气] 居住地缓存不可用 " + type(exc).__name__, flush=True)
+                cached = None
+            if cached and cached.get("city") == city and cached.get("now_temp") is not None:
+                return cached
+        return await lookup(city)
+
+    if compare:
+        data, other = await asyncio.gather(primary(), lookup(speaker_city))
+    else:
+        data, other = await primary(), None
+    answer = local_weather.render(city, data, text, place=label)
+    if data and not data.get("stale") and other:
+        followup = local_weather.cold_followup(speaker_city, other, MASTER_DISPLAY_NAME if owner else "")
+        if followup:
+            answer += "\n" + followup
+    return answer
+
+
 def _weather_prompt(city, got):
     """把真实天气给她，让她用自己的话讲。"""
     if not got:
@@ -2085,14 +2193,14 @@ def _open_hint(answer_seed="", session_key=None):
     from collections import Counter
     # 生产只看当前会话实际送达记录；无 key 的旧测试接口仍可用。
     if session_key is None:
-        recent = _OPEN_HISTORY[-6:]
+        recent = _OPEN_HISTORY[-8:]
     elif str(session_key).startswith("group-"):
         recent = [str(m.get("text") or "") for m in
                   list(group_message_cache.get(str(session_key)[6:], []))
-                  if m.get("is_bot")][-6:]
+                  if m.get("is_bot")][-8:]
     else:
         recent = [str(c) for r, c in list(histories.get(session_key) or [])
-                  if r == "assistant"][-6:]
+                  if r == "assistant"][-8:]
     recent = [_open_lead(t) or re.sub(r"[\s，。！？、…~～,.!?]+", "", t)[:8]
               for t in recent]
     dup = ""
@@ -2164,45 +2272,15 @@ async def _config_aware_sleep(read, step=_SLEEP_STEP):
 
 
 # ── 3. 情绪基线 ──────────────────────────────────────
-# 真人不会每句话都情绪饱满。她有个底子，而且这个底子会持续一会儿。
-_MOODS = {
-    "平静": "没什么起伏，说话淡淡的，不主动起哄。",
-    "开心": "心情不错，话里带点轻快，愿意接梗。",
-    "无聊": "提不起劲，回得短，懒得多说。",
-    "不爽": "有点烦躁，说话带刺但还不至于翻脸。",
-    "困": "节奏放缓、少用夸张语气，仍须回应当前问题，不降低办事与事实要求。"
-}
-_MOOD_STATE = {"mood": "平静", "since": 0.0, "hold": 0}
-
-
-def _mood_now():
-    """取当前情绪。有一定概率换，换一次能维持好几轮。"""
-    st = _MOOD_STATE
-    if st["hold"] > 0:
-        st["hold"] -= 1
-        return st["mood"]
-    if random.random() < 0.20:      # 20% 概率切换
-        st["mood"] = random.choice(list(_MOODS))
-        st["hold"] = random.randint(2, 5)
-    return st["mood"]
-
-
-def _mood_hint():
-    m = _mood_now()
-    desc = _MOODS.get(m, "")
-    return ("\n\n【表达节奏参考 · %s】\n%s\n"
-            "这只是语气参考，不是经历或真实情绪；不改变本轮裁决、内容正确性与任务完整性。\n" % (m, desc))
-
-
-def _reply_tone_hint():
+def _reply_tone_hint(scope=None):
     try:
         import expression_gate
-        block, source = expression_gate.reply_tone()
+        block, source = expression_gate.reply_tone(scope=scope)
         if block:
             return block, source
     except Exception as exc:
         print("[情感接管] 回复语气读取失败 " + type(exc).__name__, flush=True)
-    return _mood_hint(), "surface"
+    return "", "surface"
 
 
 # ── 4. 记忆疲劳：重复的话会腻，隔久了又会想提 ──────────
@@ -2532,14 +2610,7 @@ def _time_block(user_key, idle_seconds=None):
     gap = _gap_text(sec)
     if gap:
         lines.append(gap + "。")
-    # 精简版：时间和隔多久说清楚了，规则两句带过（原来 200 字，现在约 115 字）
-    lines.append(
-        "别报具体时间。隔了两三小时就带一句时间感（「好些时候没见你了」），"
-        "刚聊完就顺着说、别重新打招呼；深夜放软一点。")
-    # 模型的训练记忆会把「今年」当成未来：她因此说过「2026年还没到，
-    # 所以还没有诺贝尔文学奖得主」——年份是现在，不是还没发生。
-    lines.append("今年就是 %d 年，别说「%d 年还没到」；具体事件是否发生必须查证。"
-                 % (now.year, now.year))
+    lines.append("时间只用来理解对话。对方说的事和时间有关时再提。")
     return "\n".join(lines)
 
 
@@ -3354,8 +3425,8 @@ def _needs_fresh_info(text):
         return True
     return bool(weak_time.search(t) and ask.search(t))
 
-def get_system_prompt():
-    _base = load_bootstrap_prompt() + """
+def get_system_prompt(*, conversational=False):
+    _base = load_bootstrap_prompt(conversational=conversational) + """
 
 【群聊要点】（表情规范见上文，不重复）
 - 你在 QQ 群/私聊里，自己知道身份，别报文件名、别自称模型。
@@ -3385,7 +3456,7 @@ def get_system_prompt():
         import memory_depth as _md0
         _ident = _md0.identity_block()
         if _ident:
-            _base = _base + (chr(10) * 2) + _ident
+            _base += "\n\n" + _ident
     except Exception as _ie:
         print("[身份层] 注入失败 " + type(_ie).__name__, flush=True)
     return _base
@@ -3859,6 +3930,94 @@ def note_group_human_activity(group_id):
     st["next_topic_at"] = now + random.uniform(IDLE_TOPIC_MIN_SECONDS, IDLE_TOPIC_MAX_SECONDS)
 
 
+def _idle_topic_history_path():
+    return Path(os.getenv("DATA_DIR", "./data")) / "persona" / "idle_topic_history.json"
+
+
+def _idle_topic_history_load():
+    try:
+        p = _idle_topic_history_path()
+        if p.is_file():
+            got = json.loads(p.read_text(encoding="utf-8")) or {}
+            if isinstance(got, dict):
+                return got
+    except Exception:
+        pass
+    return {}
+
+
+def _idle_topic_history_save(data):
+    try:
+        p = _idle_topic_history_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+        return True
+    except Exception:
+        return False
+
+
+def _idle_topic_recent_for(gid, *, now=None, window_s=86400):
+    at = float(time.time() if now is None else now)
+    cutoff = at - float(window_s)
+    rows = (_idle_topic_history_load().get(str(gid)) or [])[-30:]
+    used_ids = set()
+    texts = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if float(row.get("ts") or 0.0) < cutoff:
+            continue
+        for eid in (row.get("event_ids") or ()):
+            if str(eid or "").strip():
+                used_ids.add(str(eid))
+        txt = str(row.get("text") or "").strip()
+        if txt:
+            texts.append(txt)
+    return used_ids, texts
+
+
+def _idle_topic_mark_sent(gid, event_ids, text, *, source="life", now=None):
+    at = float(time.time() if now is None else now)
+    data = _idle_topic_history_load()
+    key = str(gid)
+    rows = [r for r in (data.get(key) or []) if isinstance(r, dict)][-29:]
+    rows.append({
+        "ts": at,
+        "event_ids": [str(x) for x in (event_ids or ()) if str(x or "").strip()],
+        "text": str(text or "")[:200],
+        "source": str(source or "life"),
+    })
+    data[key] = rows
+    return _idle_topic_history_save(data)
+
+
+def _norm_topic_text(text):
+    return re.sub(r"[\s，,。！？!?~～、:：\"'“”‘’「」…·]+", "", str(text or ""))
+
+
+def _idle_topic_too_similar(candidate, recent_texts):
+    from difflib import SequenceMatcher
+    c = _norm_topic_text(candidate)
+    if not c:
+        return True
+    c_bi = {c[i:i + 2] for i in range(max(0, len(c) - 1))} if len(c) >= 2 else {c}
+    for old in (recent_texts or ()):
+        o = _norm_topic_text(old)
+        if not o:
+            continue
+        if c == o or (len(c) >= 6 and (c in o or o in c)):
+            return True
+        if SequenceMatcher(None, c, o, autojunk=False).ratio() >= 0.65:
+            return True
+        o_bi = {o[i:i + 2] for i in range(max(0, len(o) - 1))} if len(o) >= 2 else {o}
+        union = len(c_bi | o_bi)
+        if union and (len(c_bi & o_bi) / union) >= 0.42:
+            return True
+    return False
+
+
 async def idle_topic_worker(ws):
     """后台循环：群冷场够久了就主动起个话题。"""
     if not IDLE_TOPIC_ENABLED:
@@ -3897,6 +4056,11 @@ async def idle_topic_worker(ws):
                 _unans = int(st.get("unanswered", 0))
                 if _unans >= IDLE_TOPIC_MAX_UNANSWERED:
                     continue
+                # 深夜不无缘无故在冷群刷存在感（00:30–08:30 香港时间）
+                _hk_t = time.gmtime(now + 8 * 3600)
+                _hk_f = _hk_t.tm_hour + _hk_t.tm_min / 60.0
+                if 0.5 <= _hk_f < 8.5:
+                    continue
                 ok = await _start_topic(ws, gid)
                 st["next_topic_at"] = time.time() + random.uniform(IDLE_TOPIC_MIN_SECONDS, IDLE_TOPIC_MAX_SECONDS)
                 if ok:
@@ -3917,51 +4081,126 @@ async def _start_topic(ws, group_id):
 
 
 async def _start_topic_locked(ws, group_id):
-    """主动起一个话题（冷场时用）。"""
+    """主动起一个话题（冷场时用，结合当前时间、真实生活线索与实时情绪）。"""
     try:
-        # 冷场开话题不能拿旧聊天当依据：那会让她接着十分钟前的话头说，显得极其突兀。
-        # 这里只取"最后一条消息是多久以前"，不复述任何旧内容。
-        cache = list(group_message_cache.get(group_id, []))[-12:]
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Hong_Kong")
+        now_dt = datetime.now(tz)
+
+        cache = list(group_message_cache.get(group_id, []))[-16:]
         _last_ts = 0.0
         for _m in reversed(cache):
             _last_ts = float(_m.get("ts") or 0)
             if _last_ts:
                 break
         _idle_min = int((time.time() - _last_ts) / 60) if _last_ts else 0
-        # ── 开场必须有内容依据 ──
-        # 旧提示词写着「只讲确有依据的见闻」，却一条材料都没给 —— 等于让她自由发挥。
-        # 酸奶链、以及「刚刷到个离谱新闻，你们看没看」都是这么来的：机会（安静 N 分钟）
-        # 被当成了内容来源。机会只能允许开口，不能提供话题。
-        # 现在把真正记下来的生活片段摆进来；一条都没有就沉默，不硬聊。
-        _material = []
+
+        used_ids, hist_texts = _idle_topic_recent_for(group_id)
+        recent_bot_msgs = [str(m.get("text") or "").strip() for m in cache if m.get("is_bot") and m.get("text")]
+        dedupe_texts = hist_texts + recent_bot_msgs[-10:]
+
+        # 多来源采集“还没在群里说过、又合当下时段”的真实素材
+        candidates = []
+        chosen_ids = []
+
+        # ① 实时情绪触发（真开心/真不爽/委屈/被逗时）
+        _aff = {}
+        try:
+            import affect_engine as _ae_idle
+            _aff = _ae_idle.current_affect(scope="group:" + str(group_id))
+            _trig = _aff.get("trigger") or {}
+            _tid = str(_trig.get("id") or "")
+            if (_aff.get("mood") != "calm"
+                    and float(_aff.get("intensity") or 0.0) >= 0.30
+                    and _tid and _tid not in used_ids):
+                candidates.append("[当下心情] " + str(_trig.get("summary") or _aff["mood"]))
+                chosen_ids.append(_tid)
+        except Exception:
+            pass
+
+        # ② 当下时段生活线 + 香港实时天气/动态（严格跳过已过期时段和已消费事件）
+        _life_rows = []
+        _beat_label = ""
         try:
             import life_line as _ll2
-            _material = _ll2.recent_lives(limit=3, days=1, session_id="group:" + str(group_id))
+            _, _beat_label = _ll2.current_beat_id(now=now_dt)
+            _life_rows = _ll2.fresh_topic_candidates(group_id, now=now_dt, used_ids=used_ids, limit=3)
+            for _row in _life_rows:
+                _t = str(_row.get("text") or "").strip()
+                if _t and not _idle_topic_too_similar(_t, dedupe_texts):
+                    candidates.append("[%s %s] %s" % (_row.get("clock", now_dt.strftime("%H:%M")), _row.get("kind", "life"), _t))
+                    if str(_row.get("event_id") or ""):
+                        chosen_ids.append(str(_row["event_id"]))
         except Exception as _mle:
             print("[冷场开话题] 素材读取失败 " + type(_mle).__name__, flush=True)
-        if not _material:
-            print("[冷场开话题] group=%s 没有可分享的真实内容，这轮沉默" % group_id, flush=True)
+
+        # ③ 过去 24 小时内公开的知识库/B站新发现（且本群没提过）
+        try:
+            import knowledge_base as _kb_idle
+            _cut = time.time() - 86400
+            for _it in reversed(_kb_idle.load()[-30:]):
+                if not _kb_idle.is_active(_it):
+                    continue
+                if str(_it.get("visibility") or "") != "public":
+                    continue
+                if float(_it.get("ts") or 0.0) < _cut:
+                    continue
+                _kid = "kb:" + str(_it.get("id") or _it.get("title") or "")[:32]
+                _title = str(_it.get("title") or "").strip()
+                _fact = str(_it.get("content") or _it.get("summary") or "").strip()[:80]
+                if not _title or _kid in used_ids:
+                    continue
+                if _idle_topic_too_similar(_title, dedupe_texts):
+                    continue
+                candidates.append("[最近看过/记住的] 《%s》%s" % (_title[:24], ("：" + _fact) if _fact else ""))
+                chosen_ids.append(_kid)
+                break
+        except Exception:
+            pass
+
+        if not candidates:
+            print("[冷场开话题] group=%s 没有未说过的新鲜真实素材，这轮沉默" % group_id, flush=True)
             return False
-        _material_text = "\n".join(
-            "- %s %s" % (m.get("clock", ""), m.get("text", ""))
-            for m in reversed(_material))
-        prompt = (
-            "这个群已经安静 " + str(_idle_min) + " 分钟了，你想开口说一句。\n\n"
-            "你只能基于下面这几件**你自己今天真实记下来的**事来说：\n"
-            + _material_text + "\n\n"
+
+        _tone_blk = ""
+        try:
+            import expression_gate as _eg_idle
+            _tone_blk = _eg_idle.tone_block(scope="group:" + str(group_id))
+        except Exception:
+            pass
+
+        _avoid_block = ""
+        if dedupe_texts:
+            _avoid_block = (
+                "\n\n【你最近在这个群里刚说过的开场或话 · 绝对不许重复或换个字面再说一遍】\n"
+                + "\n".join("- " + x[:50] for x in dedupe_texts[-6:])
+            )
+
+        _material_text = "\n".join("- " + c for c in candidates[:3])
+        _user_prompt = (
+            "现在是香港时间 %s（%s），这个群已经安静 %d 分钟了，你想随口说一句。\n\n"
+            "下面这几件是此刻真正新鲜、你还没在这个群提过的素材：\n"
+            "%s%s\n\n"
             "要求：\n"
-            "1. 只输出一句话，十几二十字，口语，别像公告。\n"
-            "2. 只能围绕上面其中一条说；找不到合适的角度就输出 [[沉默]]。\n"
-            "3. 【绝对不许】说「刚刷到」「看到个新闻」这类你没有来源的见闻；\n"
-            "   出门、买东西、见人的事一个字都不许编。\n"
-            "4. 不要@人，不要说自己在活跃气氛。\n"
-            "5. 【绝对不要】接着之前的聊天说，也不要提他们说过的任何事。\n"
-            "6. 带表情要节制。\n\n"
-            "请直接输出你要说的那句话："
+            "1. 用你自己平时的真人微信/QQ群口吻说一两句（十几到三十来字），像随手冒泡吐槽、感叹或抛个接得住的话题；绝不能像在背日记流水账。\n"
+            "2. 严格贴合现在的时刻（%s），绝不准说不符合当前时间的时段词（例如晚上绝对不许说「下午如何如何」）。\n"
+            "3. 只能基于上面的素材或当下心情发挥；没有依据的外部新闻、出门见闻一个字都不许编。\n"
+            "4. 绝对不许和前面刚说过的话撞车、改写复读；没觉得顺口想说的就只输出 [[沉默]]。\n"
+            "5. 不要@人，不要说自己在活跃气氛。\n\n"
+            "直接输出你要发进群的那句话："
+            % (now_dt.strftime("%H:%M"), _beat_label or "此刻", _idle_min,
+               _material_text, _avoid_block, now_dt.strftime("%H:%M"))
         )
+        _sys = get_system_prompt() + ("\n" + _tone_blk if _tone_blk else "")
+        _msgs = [
+            {"role": "system", "content": _sys},
+            {"role": "user", "content": _user_prompt},
+        ]
         ans = await call_openclaw(
-            [{"role": "user", "content": prompt}],
-            max_tokens=150, timeout=90, chat_fast=True
+            _msgs,
+            max_tokens=160, timeout=90, chat_fast=True
         )
         ans = (ans or "").strip()
         if not ans or _is_silence(ans) or len(ans) > 200:
@@ -3969,29 +4208,47 @@ async def _start_topic_locked(ws, group_id):
         for pre in ("回复：", "输出：", "说："):
             if ans.startswith(pre):
                 ans = ans[len(pre):].strip()
-        ans = strip_emoji(ans)
+        if echoes_prompt(ans, _msgs):
+            return False
+        from self_correct import audit
+        ans = audit(strip_emoji(ans))[0].strip()
+        if not ans or _is_silence(ans):
+            return False
+        if _idle_topic_too_similar(ans, dedupe_texts):
+            print("[冷场开话题] group=%s 草稿与最近说话重复，跳过：%s" % (group_id, ans[:36]), flush=True)
+            return False
+
         current = list(group_message_cache.get(group_id, []))
         if current and float(current[-1].get("ts") or 0) > _last_ts:
             return False
-        # 「这个群安静了 N 分钟」就是她开口的真实依据，落账并挂到发出去那句上。
-        # 以前 _idle_min 只进了提示词、证据却是空的，生成式开场白全成了无据动作。
+
         _basis = ""
         try:
             import self_model as _sm
             _basis = _sm.record_event(
                 "idle_topic", session="group:" + str(group_id),
                 source="idle_topic_worker", visibility="group",
-                payload={"idle_minutes": _idle_min})
+                payload={"idle_minutes": _idle_min, "beat": _beat_label})
         except Exception as _be:
             print("[证据链] 冷场观察写入失败 " + type(_be).__name__, flush=True)
-        # 证据：冷场观测（为什么这时候开口）+ 用到的那条生活片段（内容从哪来）。
-        # 以前只有前者，所以动作有"机会"没有"内容"，事后无法回答她凭什么说这句。
-        _ev = [str(m.get("event_id")) for m in _material if str(m.get("event_id") or "")]
+
+        _ev = [str(m.get("event_id")) for m in _life_rows if str(m.get("event_id") or "")]
+        if _aff.get("evidence_ids"):
+            _ev.extend(str(e) for e in _aff["evidence_ids"] if str(e))
         if _basis:
             _ev.insert(0, _basis)
         accepted = await send_group_msg(
             ws, group_id, None, ans, mention=False,
             evidence=_ev or None) is True
+        if accepted:
+            _idle_topic_mark_sent(group_id, chosen_ids, ans, source="idle")
+            try:
+                import cognition_runtime
+                cognition_runtime.record_outward_action(
+                    "idle_topic", "group_message", topic=ans[:48],
+                    reason="冷场开话题", evidence=_ev or ())
+            except Exception:
+                pass
         print('[冷场开话题] group=%s -> %s' % (group_id, '接受' if accepted else '未接受'), flush=True)
         return accepted
     except Exception as e:
@@ -3999,16 +4256,34 @@ async def _start_topic_locked(ws, group_id):
         return False
 
 
-def schedule_auto_reply(ws, group_id, speaker_id=""):
+def schedule_auto_reply(ws, group_id, speaker_id="", text=""):
     """收到群消息后调用：防抖排队，等群里说完再决定接话。"""
     if not GROUP_AUTO_REPLY_ENABLED:
         return
     group_id = str(group_id)
     st = _auto_reply_state.setdefault(group_id, {"task": None, "last_reply": 0.0})
-    # 每收到一条人类消息累加一次；攒够 GROUP_AUTO_REPLY_EVERY 条才轮到她开口。
-    # 这一步以前漏了：human_since 永远是 0，worker 里 0 < EVERY 就直接 return，
-    # 表现就是完全不主动接话。
-    _cnt = int(st.get("human_since", 0)) + 1
+    # 每收到一条人类消息累加一次；情绪波动或命中高兴趣话题时额外加速响应。
+    _boost = 0
+    try:
+        import affect_engine
+        _cur_aff = affect_engine.current_affect(scope="group:" + group_id)
+        if _cur_aff.get("mood") not in ("neutral", "", None) and float(_cur_aff.get("intensity") or 0.0) >= 0.45:
+            _boost = 2
+    except Exception:
+        pass
+    if _boost == 0 and text:
+        try:
+            import persona_growth
+            _pg = persona_growth.load()
+            _low = str(text or "").lower()
+            for _tag in list(_pg.get("likes") or [])[:12] + list(_pg.get("curious") or [])[:8]:
+                _t = str(_tag or "").strip().lower()
+                if len(_t) >= 2 and _t in _low:
+                    _boost = 2
+                    break
+        except Exception:
+            pass
+    _cnt = int(st.get("human_since", 0)) + 1 + _boost
     st["human_since"] = _cnt
     st["last_msg_ts"] = time.time()
     _is_master = str(speaker_id or "").strip() in MASTER_QQ_IDS
@@ -4351,43 +4626,27 @@ async def transcribe_voice_segments(voice_recs, *, session="", visibility="priva
     out = []
     for _rc in voice_recs[:2]:
         _p = ""
-        # 优先用现成的本地路径
-        _local = str(_rc.get("path") or "")
-        if _local and os.path.isfile(_local):
-            _p = _local
-        else:
-            # 让 NapCat 把语音转成 wav 取下来
-            try:
-                import napcat_channel
-                _f = str(_rc.get("file") or "")
-                if _f and napcat_channel.channel.connected:
-                    resp = await napcat_channel.channel.call(
-                        "get_record", {"file": _f, "out_format": "wav"}, timeout=30.0)
-                    _d = (resp or {}).get("data") or {}
-                    _lp = str(_d.get("file") or "")
-                    if _lp and os.path.isfile(_lp):
-                        _p = _lp
-            except Exception as _ve:
-                print("[语音转写] 取语音失败 " + type(_ve).__name__, flush=True)
+        _is_temp = False
+        try:
+            import napcat_channel
+            _p, _is_temp = await napcat_channel.fetch_record_file(_rc, timeout=30.0)
+        except Exception as _ve:
+            print("[语音转写] 取语音失败 " + type(_ve).__name__, flush=True)
 
         if not _p:
             continue
         try:
             _r = await asr.transcribe_async(_p, session=session, visibility=visibility)
+            if isinstance(_r, dict) and _r.get("ok") and _r.get("text"):
+                out.append(str(_r["text"]))
         except Exception as _ae:
             print("[语音转写] 识别异常 " + type(_ae).__name__, flush=True)
-            continue
-        if _r.get("ok") and _r.get("text"):
-            out.append(str(_r["text"]))
-
-    # 临时文件清掉
-    for _rc in voice_recs[:2]:
-        _lp = str(_rc.get("path") or "")
-        if _lp.endswith(".asr.wav"):
-            try:
-                os.remove(_lp)
-            except Exception:
-                pass
+        finally:
+            if _is_temp and _p and os.path.isfile(_p):
+                try:
+                    os.remove(_p)
+                except OSError:
+                    pass
 
     if not out:
         return ""
@@ -4608,6 +4867,20 @@ def record_group_message(event, text, image_urls=None):
                     "g:%s:seq:%d" % (group_id, group_message_seq[group_id])))
         _note_valence_candidate(_eid, "group_message", "group:" + group_id, text,
                                 _evidence, at=event.get("time") or time.time())
+        try:
+            import affect_engine as _ae_gm
+            _ae_gm.on_message(
+                text,
+                session="group:" + group_id,
+                speaker_id=user_id,
+                speaker_nick=nickname,
+                addressed_to_self=(_evidence.get("addressed_to_self") is True),
+                is_master=(user_id in MASTER_QQ_IDS),
+                event_id=str(_eid or ""),
+                now=event.get("time"),
+            )
+        except Exception:
+            pass
         # 这条消息就是她接下来那句话的原因。不挂上，事后只能看到一堆
         # 无来由的动作（线上 111 条动作 0 条带证据就是这么来的）。
         import trigger_ledger
@@ -6842,37 +7115,31 @@ async def _curiosity_share(cu, ws=None):
         cu.record_share(topic, sent=False)
         print("[主动分享] 《%s》没留下具体内容，不讲" % topic[:16], flush=True)
         return False
-    if kind == "watch":
-        scene = "你刚在 B 站刷到一个视频《" + topic + "》。你看到的和你自己的看法：\n"
-    elif kind == "photo":
-        scene = "你刚看到一张图，是关于《" + topic + "》的。你看下来是这样：\n"
-    else:
-        scene = "你刚自己花工夫把《" + topic + "》弄明白了。你知道的是：\n"
-    share_instruction = (
-        "现在只有主人在私聊里。你想跟他说一句这个吗？\n"
-        "- 想说：按你平时的口气说一到两句，说你自己的看法、哪儿觉得有意思；"
-        "别提搜索、别提「刚查了」、别解释过程；\n"
-        "- 没什么好说的（其实挺无聊、或跟主人不相干）：只输出 [[不说]]。"
-    )
     try:
-        share_messages = [
-            {"role": "system", "content": get_system_prompt()},
-            {"role": "user", "content": scene + fact + "\n\n" + share_instruction},
-        ]
+        share_mood = ""
+        try:
+            import expression_gate as _eg_sh
+            share_mood = _eg_sh.tone_block(scope="private:" + str(master))
+        except Exception:
+            pass
+        share_messages = proactive_messages(get_system_prompt(), kind="share", material={
+            "标题": topic, "来源": kind, "内容": fact,
+        }, mood_hint=share_mood)
         out = p.get("rendered_text") or await call_openclaw(
             share_messages, max_tokens=160, timeout=60, chat_fast=True)
-        if echoes_prompt(out, share_messages, injected=share_instruction):
+        if echoes_prompt(out, share_messages):
             print("[主动分享] 草稿复述内部提示，弃用", flush=True)
             out = ""
     except Exception as exc:
         out = ""
         print("[主动分享] 生成异常 " + type(exc).__name__, flush=True)
-    line = scrub_silence(strip_emoji(str(out or ""))).strip()
-    if "不说" in line:
+    if str(out or "").strip() in ("[[不说]]", "[不说]", "【不说】") or _is_silence(out):
         # 这是**她自己的决定**：看过了，不想讲。算讲过，同一条话题不再提。
         cu.record_share(topic, sent=False)
         print("[主动分享] 她自己决定不说（[[不说]]），这条不再提", flush=True)
         return False
+    from self_correct import audit
+    line = audit(strip_emoji(out or ""))[0].strip()
     if not _lane_answer_usable(line, 300):
         # 这是**系统没成**：模型故障、答案被过滤或兜底句。不能算她讲过 ——
         # 否则一次故障就替她把一件真搞懂的事永久闭嘴了。
@@ -6891,10 +7158,6 @@ async def _curiosity_share(cu, ws=None):
             print("[主动分享] 生成失败（第 %d 次），话题留着下次再讲：%s"
                   % (tries, (line or "空回答")[:20]), flush=True)
         return False
-    if kind == "watch":
-        show = re.search(r"《([^》]{1,50})》", topic)
-        if show and show.group(1) not in line:
-            line = "说的是《" + show.group(1) + "》的解说。" + line
     if cu.share_evidence(p, master) != evidence:
         cu.block_share_source(topic)
         print("[主动分享] 生成期间来源失效，停止发送", flush=True)
@@ -6920,6 +7183,14 @@ async def _curiosity_share(cu, ws=None):
         print('[主动分享] 未确认接受，结果=%s；仅明确失败允许重试' % state, flush=True)
         return False
     cu.record_share(topic)
+    try:
+        import cognition_runtime
+        cognition_runtime.record_outward_action(
+            "curiosity_share", "private_share", recipient_qq=str(master),
+            topic=topic, reason="好奇度分享",
+            evidence=(evidence,) if isinstance(evidence, str) else (evidence or ()))
+    except Exception:
+        pass
     _world_note("share", topic[:40], "主动讲了", detail=line[:200],
                 scene="private", ref=kind)
     print("[主动分享] 私聊讲了一条《%s》（来源 %s）" % (topic[:20], kind), flush=True)
@@ -6940,39 +7211,34 @@ def _friend_nick_map(friends):
             for f in (friends or [])}
 
 
-def _speakers_from_groups(window_s=1800):
-    """最近这段时间谁在群里说过话 —— 她主动找人的「话头」。"""
+def _recent_group_topics(window_s=1800):
+    from proactive_dm import topic_excerpt
+
     now = time.time()
     out = {}
-    for _gid, msgs in list((group_message_cache or {}).items()):
-        for m in list(msgs or [])[-40:]:
+    for msgs in list(group_message_cache.values()):
+        for row in list(msgs)[-60:]:
             try:
-                if m.get("is_bot"):
-                    continue
-                uid = str(m.get("user_id") or "")
-                ts = float(m.get("ts") or m.get("ts_epoch") or 0)
-            except Exception:
+                uid = str(row.get("user_id") or "")
+                stamp = float(row.get("ts") or row.get("ts_epoch") or 0)
+            except (TypeError, ValueError):
                 continue
-            if uid and ts and (now - ts) <= window_s:
-                out[uid] = max(out.get(uid, 0.0), ts)
+            if not uid or row.get("is_bot") or not 0 <= now - stamp <= window_s:
+                continue
+            if uid in out and stamp <= out[uid]["ts"]:
+                continue
+            body = topic_excerpt(row.get("text"))
+            if body:
+                out[uid] = {"text": body, "ts": stamp, "event_id": row.get("event_id")}
     return out
 
 
+def _speakers_from_groups(window_s=1800):
+    return {uid: row["ts"] for uid, row in _recent_group_topics(window_s).items()}
+
+
 def _last_group_row_of(uid, window_s=1800):
-    """那个人最近在群里说的最后一句（连着它的事件号一起给）。"""
-    now = time.time()
-    for _gid, msgs in list((group_message_cache or {}).items()):
-        for m in reversed(list(msgs or [])[-60:]):
-            try:
-                if m.get("is_bot") or str(m.get("user_id") or "") != str(uid):
-                    continue
-                ts = float(m.get("ts") or m.get("ts_epoch") or 0)
-                txt = str(m.get("text") or "").strip()
-            except Exception:
-                continue
-            if txt and ts and (now - ts) <= window_s:
-                return m
-    return {}
+    return _recent_group_topics(window_s).get(str(uid), {})
 
 
 def _last_group_line_of(uid, window_s=1800):
@@ -6980,26 +7246,31 @@ def _last_group_line_of(uid, window_s=1800):
     return str(_last_group_row_of(uid, window_s).get("text") or "")[:60]
 
 
-async def _dm_private_history(uid, n=3):
+async def _dm_private_history(uid):
+    import history_log
+    import proactive_dm
+    import self_model
+
     try:
-        import history_log as _hl
-        rows = _hl.tail("private-user-" + str(uid), n)
-        return "\n".join("%s：%s" % (r.get("role"), str(r.get("content"))[:80])
-                         for r in rows)
-    except Exception:
-        return ""
+        cutoff = time.time() - 14 * 86400
+        for row in reversed(history_log.tail("private-user-" + str(uid), 12)):
+            if row.get("role") != "user" or float(row.get("ts") or 0) < cutoff:
+                continue
+            text = proactive_dm.topic_excerpt(row.get("content"))
+            if text:
+                events = self_model.retrieval_events(text, ["private:" + str(uid)], limit=10)
+                event_id = next((e["id"] for e in events if str(e.get("actor_qq")) == str(uid)
+                                 and proactive_dm.topic_excerpt(e.get("text")) == text), "")
+                return {"text": text, "event_id": event_id}
+    except Exception as exc:
+        print("[主动私聊] 私聊话题读取失败 " + type(exc).__name__, flush=True)
+    return {}
 
 
 async def friend_dm_worker(ws=None):
-    """她主动去私聊朋友（好感 >15 且确实是好友）。
-
-    决策全在 proactive_dm（纯函数、可测）：时间窗、每天 2~4 次、间隔、
-    每人几天内只找一次、优先刚在群里说话的人。
-    这里只负责「说什么」和「发」，以及把每一步都写进日志 ——
-    和主动分享一样，每道没过去的门都要出声，否则没人知道她为什么没找人。
-    """
+    """她主动去私聊朋友或主人：既按生活节奏找久违的朋友，也由真实情绪触发主动分享/吐槽/委屈。"""
     await asyncio.sleep(240)
-    print("[主动私聊] worker 已启动（每天 2~4 次，9–23 点，好感>15 的好友）", flush=True)
+    print("[主动私聊] worker 已启动（生活节奏 + 情绪驱动，9–23 点）", flush=True)
     while True:
         try:
             import proactive_dm as _pdm
@@ -7009,13 +7280,28 @@ async def friend_dm_worker(ws=None):
                 friends = await _soc.get_friends()
                 scores = {str(x.get("uid")): float(x.get("score") or 0)
                           for x in _aff.snapshot()}
-                # 主人走「好奇度分享」那条线，这条朋友线不再找他 ——
-                # 否则他会同时收到两种主动私聊，而线上真出现过把别人的八卦发给他。
+                speakers = _speakers_from_groups()
+                friend_ids = [f["user_id"] for f in friends]
+
+                # ① 强烈真实情绪先看一眼（生气/委屈/特别开心/想分享）
+                impulse = _pdm.decide_emotion_outreach(
+                    time.time(), friend_ids, scores,
+                    master_ids=MASTER_QQ_IDS, recent_speakers=speakers,
+                )
+                if impulse and float(impulse.get("intensity") or 0) >= 0.45:
+                    sent = await _send_emotion_dm(ws, impulse, friends, scores)
+                    if sent:
+                        await asyncio.sleep(int(os.getenv("PROACTIVE_DM_POLL_SECONDS", "300")))
+                        continue
+
+                # ② 常规朋友私聊线（群里刚说话 / 好感>15 且好几天没聊）
                 _skip = set(MASTER_QQ_IDS) if PROACTIVE_DM_SKIP_MASTER else set()
-                d = _pdm.decide(time.time(), [f["user_id"] for f in friends],
-                                scores, _speakers_from_groups(), exclude=_skip)
+                d = _pdm.decide(time.time(), friend_ids, scores, speakers, exclude=_skip)
                 if not d.get("ok"):
                     print("[主动私聊] %s" % d.get("reason"), flush=True)
+                    # ③ 常规线没到点或没别人时，允许轻度暖意/情绪驱动找主人或亲近朋友
+                    if impulse:
+                        await _send_emotion_dm(ws, impulse, friends, scores)
                 else:
                     nick = _friend_nick_map(friends).get(str(d["uid"]), d["uid"])
                     claimed = _pdm.claim(d)
@@ -7027,7 +7313,118 @@ async def friend_dm_worker(ws=None):
         except Exception as e:
             print("[主动私聊] 主循环异常 " + type(e).__name__ + ": " + str(e)[:80],
                   flush=True)
-        await asyncio.sleep(int(os.getenv("PROACTIVE_DM_POLL_SECONDS", "600")))
+        await asyncio.sleep(int(os.getenv("PROACTIVE_DM_POLL_SECONDS", "300")))
+
+
+async def _send_emotion_dm(ws, impulse, friends=None, scores=None):
+    """由真实情绪触发的主动私聊（找主人吐槽/分享，或找亲近群友接话）。"""
+    import affect_engine
+    ws = _resolve_ws(ws)
+    if ws is None:
+        print("[情绪私聊] 连接没就绪，暂缓", flush=True)
+        return False
+    uid = str((impulse or {}).get("target_uid") or "").strip()
+    if not uid:
+        return False
+    if _consent_blocks(uid, 'send_private_msg'):
+        print('[情绪私聊] 同意边界拒绝', flush=True)
+        return False
+
+    is_master = bool(impulse.get("is_master")) or (uid in MASTER_QQ_IDS)
+    nick = MASTER_DISPLAY_NAME if is_master else _friend_nick_map(friends or []).get(uid, uid)
+    name_map, aliases = {}, {str(nick)}
+    for f in (friends or []):
+        for n in (f.get("nickname"), f.get("remark")):
+            n = str(n or "").strip()
+            if len(n) >= 2:
+                name_map.setdefault(n, str(f.get("user_id") or ""))
+            if str(f.get("user_id")) == uid and len(n) >= 2:
+                aliases.add(n)
+
+    mood_zh = {
+        "angry": "有点生气、窝火",
+        "annoyed": "有点不爽、想吐槽",
+        "sulking": "有点小委屈、别扭",
+        "excited": "特别开心、藏不住得意",
+        "happy": "心情不错、想找人聊聊",
+        "shy": "有点害羞又开心",
+    }.get(str(impulse.get("mood") or ""), "有点感触")
+
+    material = {
+        "对方是谁": "主人（最亲近的人）" if is_master else nick,
+        "此刻心情": mood_zh,
+        "起因": str(impulse.get("reason") or ""),
+    }
+    if impulse.get("text_excerpt"):
+        material["刚才听到的"] = str(impulse["text_excerpt"])
+    try:
+        import life_line as _ll_edm
+        w = _ll_edm.get_ambient_weather()
+        if w and w.get("summary"):
+            material["香港天气参考"] = str(w["summary"])[:80]
+    except Exception:
+        pass
+
+    mood_tone = ""
+    try:
+        import expression_gate as _eg_edm
+        mood_tone = _eg_edm.tone_block(scope="private:" + uid) or impulse.get("reason") or ""
+    except Exception:
+        mood_tone = str(impulse.get("reason") or "")
+
+    try:
+        messages = proactive_messages(get_system_prompt(), kind="emotion", material=material, mood_hint=mood_tone)
+        out = await call_openclaw(messages, max_tokens=160, timeout=60, chat_fast=True)
+        if echoes_prompt(out, messages):
+            out = ""
+    except Exception as e:
+        print("[情绪私聊] 生成失败 " + type(e).__name__, flush=True)
+        return False
+
+    if str(out or "").strip() in ("[[不说]]", "[不说]", "【不说】") or _is_silence(out):
+        affect_engine.mark_outreach_declined(impulse.get("impulse_id"))
+        print("[情绪私聊] 她这次不想开口，已记录", flush=True)
+        return False
+
+    from self_correct import audit
+    line = audit(strip_emoji(out or ""))[0].strip()
+    if not _lane_answer_usable(line, 300):
+        print("[情绪私聊] 草稿不可用，暂缓", flush=True)
+        return False
+
+    if not is_master:
+        import proactive_dm as _pdm
+        wrong = _pdm.addressee_conflict(line, aliases, name_map)
+        if wrong:
+            print("[情绪私聊] 称呼冲突（%s），停发" % wrong[:12], flush=True)
+            return False
+
+    try:
+        accepted = await send_private_msg(
+            ws, uid, line,
+            reason="情绪主动私聊：" + str(impulse.get("mood") or ""),
+            evidence=list(impulse.get("evidence_ids") or ()) or None,
+        )
+        if accepted is not True:
+            print("[情绪私聊] 未确认发送", flush=True)
+            return False
+    except Exception as e:
+        print("[情绪私聊] 发送失败 " + type(e).__name__, flush=True)
+        return False
+
+    affect_engine.mark_outreach_sent(impulse.get("impulse_id"), uid)
+    try:
+        import cognition_runtime
+        cognition_runtime.record_outward_action(
+            "emotion_outreach", "private_dm", recipient_qq=str(uid),
+            topic=f"{nick[:16]}:{impulse.get('mood') or ''}",
+            reason="情绪主动私聊", friends=friends)
+    except Exception:
+        pass
+    _world_note("share", "情绪私聊 %s" % nick[:16], mood_zh, detail=line[:160],
+                scene="private", ref="emotion_outreach")
+    print("[情绪私聊] 已发给 %s（%s）：%s" % (nick[:12], impulse.get("mood"), line[:40]), flush=True)
+    return True
 
 
 async def _send_friend_dm(ws, uid, nick, reason, _pdm, friends=None):
@@ -7056,7 +7453,7 @@ async def _send_friend_dm(ws, uid, nick, reason, _pdm, friends=None):
                 aliases.add(n)
 
     _row = _last_group_row_of(uid)
-    snippet = str(_row.get("text") or "")[:60]
+    snippet = str(_row.get("text") or "")
     # 依据就是依据：她找这个人说话，是因为他刚在群里说了那句。
     # 那句要是她在说别人（见下面的事故），依据改回「他最近一次跟我说话」。
     _basis = [str(_row.get("event_id"))] if _row.get("event_id") else []
@@ -7073,33 +7470,37 @@ async def _send_friend_dm(ws, uid, nick, reason, _pdm, friends=None):
         _pdm.release()
         print('[主动私聊] 同意边界拒绝，名额已退回', flush=True)
         return False
-    hist = await _dm_private_history(uid)
-    ctx = "你现在要私聊的人是「%s」。\n" % nick
-    if reason:
-        ctx += "起因：%s。\n" % reason
+    material = {}
     if snippet:
-        ctx += "他/她刚在群里说：「%s」\n" % snippet
-    if hist:
-        ctx += "你们最近聊过：\n%s\n" % hist[:300]
+        material = {"来源": "对方最近在群里说的", "原话": snippet}
+    else:
+        previous = await _dm_private_history(uid)
+        if previous and not _pdm.addressee_conflict(previous["text"], aliases, name_map):
+            material = {"来源": "对方在此前私聊里说的", "原话": previous["text"]}
+            _basis = [previous["event_id"]] if previous.get("event_id") else []
     try:
+        _dm_mood = ""
+        try:
+            import expression_gate as _eg_fdm
+            _dm_mood = _eg_fdm.tone_block(scope="private:" + str(uid))
+        except Exception:
+            pass
+        messages = proactive_messages(get_system_prompt(), kind="friend", material=material, mood_hint=_dm_mood)
         out = await call_openclaw(
-            [{"role": "system", "content": get_system_prompt()},
-             {"role": "user", "content":
-              ctx + "\n现在主动发一条私聊给他/她。一两句话，像平时那样，"
-              "直接对「%s」说话。\n"
-              "**不要称呼或提到其他群友的名字** —— 收件人只有他/她一个。\n"
-              "别提「主动」「突然想起」这种解释，也别客套。\n"
-              "实在没什么想说的：只输出 [[不说]]。" % nick}],
+            messages,
             max_tokens=160, timeout=60, chat_fast=True)
+        if echoes_prompt(out, messages):
+            out = ""
     except Exception as e:
         _pdm.release()
         print("[主动私聊] 生成失败 %s，名额已退回" % type(e).__name__, flush=True)
         return False
-    line = scrub_silence(strip_emoji(str(out or ""))).strip()
-    if '不说' in line or _is_silence(out):
+    if str(out or "").strip() in ("[[不说]]", "[不说]", "【不说】") or _is_silence(out):
         _pdm.decline()
         print('[主动私聊] 这次决定不说，本次机会已考虑，不消耗发送额度', flush=True)
         return False
+    from self_correct import audit
+    line = audit(strip_emoji(out or ""))[0].strip()
     if not _lane_answer_usable(line, 300):
         _pdm.release()
         print('[主动私聊] 生成失败，名额退回', flush=True)
@@ -7124,6 +7525,13 @@ async def _send_friend_dm(ws, uid, nick, reason, _pdm, friends=None):
         print("[主动私聊] 发送失败 %s，名额退回" % type(e).__name__, flush=True)
         return False
     _pdm.done()
+    try:
+        import cognition_runtime
+        cognition_runtime.record_outward_action(
+            "friend_dm", "private_dm", recipient_qq=str(uid),
+            topic=nick[:16], reason=str(reason or "主动私聊"), friends=friends)
+    except Exception:
+        pass
     _world_note("share", "私聊 %s" % nick[:16], "主动说了",
                 detail=line[:160], scene="private", ref="friend_dm")
     print("[主动私聊] 找了 %s（%s）：%s" % (nick[:12], reason, line[:40]), flush=True)
@@ -7174,16 +7582,39 @@ async def signature_worker(ws=None):
                 hour = time.localtime().tm_hour
                 if (time.time() - last) > SIGNATURE_MIN_HOURS * 3600 \
                         and 10 <= hour < 22 and random.random() < SIGNATURE_CHANCE:
+                    _sig_extra = []
+                    try:
+                        import affect_engine
+                        _mh = affect_engine.mood_prompt_hint()
+                        if _mh:
+                            _sig_extra.append(_mh)
+                    except Exception:
+                        pass
+                    try:
+                        import life_line
+                        _lv = life_line.render_living_snippet(max_chars=90)
+                        if _lv:
+                            _sig_extra.append(_lv)
+                    except Exception:
+                        pass
+                    _sig_ctx = ("\n当前状态参考：" + "；".join(_sig_extra)) if _sig_extra else ""
                     out = await call_openclaw(
                         [{"role": "system", "content": get_system_prompt()},
                          {"role": "user", "content":
                           "给自己写一句 QQ 个性签名，就一句，不超过 24 个字，像你平时的口气。"
-                          "只输出签名本身，不要引号、不要解释。"}],
+                          + _sig_ctx
+                          + "\n只输出签名本身，不要引号、不要解释。"}],
                         max_tokens=60, timeout=45, chat_fast=True)
                     line = scrub_silence(strip_emoji(str(out or ""))).strip()
                     if line and _lane_answer_usable(line, 40) and "不说" not in line:
                         r = await _soc.set_signature(line)
                         if r.get("ok"):
+                            try:
+                                import cognition_runtime
+                                cognition_runtime.record_outward_action(
+                                    "signature_worker", "signature", topic=line, reason="日常个性签名")
+                            except Exception:
+                                pass
                             hist = list(st.get("history") or [])[-9:]
                             hist.append({"ts": time.time(), "text": line})
                             _sig_save({"ts": time.time(), "text": line,
@@ -7676,6 +8107,13 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         if _inherited:
             image_urls = [_inherited]
             print("[视觉继承] 这句话在指刚才那张图，已带上一起看", flush=True)
+    recent_history = list(history)
+    if group_id is None:
+        import history_log as _hl_pre
+        previous = _hl_pre.last_ts(user_key) or _history_last_ts.get(user_key, 0.0)
+        recent_history = prompt_context_builder.private_turn_history(
+            history, _hl_pre.tail(user_key, n=MAX_HISTORY), previous, text,
+        )
     # 检索用的查询：这一句 + 最近几轮，并解掉「它/那个」这类指代。
     # 三处注入（群事实库 / 知识库 / 人格分层）以前各拿原始单句去查，
     # 而真实消息平均 8.8 字、2.21 个实词，空结果率 37% —— 查不到就走兜底，
@@ -7690,14 +8128,14 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
             )
         else:
             _dialogue_state = conversation_state.for_private_reply(
-                user_key, history, text, speaker_id=speaker_id, speaker_nick=speaker_nick,
+                user_key, recent_history, text, speaker_id=speaker_id, speaker_nick=speaker_nick,
                 bot_name=BOT_SELF_NAME, version=turn.get("version"),
             )
     except Exception as exc:
         print("[对话状态] 投影失败 " + type(exc).__name__, flush=True)
     _recall_q = text
     try:
-        _recall_q = build_recall_query(history, text) or text
+        _recall_q = build_recall_query(recent_history, text) or text
     except Exception:
         _recall_q = text
 
@@ -7708,16 +8146,6 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                            session="group:" + str(group_id) if group_id else str(user_key))
     except Exception:
         pass
-
-    _prev_hist_ts = 0.0
-    _hist_tail_rows = []
-    if not group_id:
-        try:
-            import history_log as _hl_pre
-            _prev_hist_ts = _hl_pre.last_ts(user_key) or float(_history_last_ts.get(user_key) or 0.0)
-            _hist_tail_rows = _hl_pre.tail(user_key, n=MAX_HISTORY + 4)
-        except Exception:
-            _prev_hist_ts = float(_history_last_ts.get(user_key) or 0.0)
 
     if not history or history[-1] != ("user", text):
         history.append(("user", text))
@@ -7762,6 +8190,24 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         return greeting
     _explicit_long = _wants_long_mode(text)
     _intent, _intent_info = _classify_intent(text)
+    if _intent == "weather" and not _intent_info.get("side"):
+        import weather_locations
+        contact = weather_locations.named_location(weather_locations.load(), text)
+        if contact:
+            name, city = contact
+            _intent_info.update(side="contact", contact=name,
+                                city=city if _weather_owner(user_key, speaker_id, group_id) else "")
+    if (directed or turn.get("directed")) and _intent == "weather" and _intent_info.get("side"):
+        answer = await _answer_scoped_weather(text, _intent_info, user_key, speaker_id, group_id)
+        if timing is not None:
+            timing.kind = "weather"
+        _PENDING_DELIVERIES[user_key] = {
+            "text": answer, "signal": dict(_said, phase="answered"), "user_text": text,
+            "speaker_id": speaker_id, "speaker_nick": speaker_nick, "group_id": group_id,
+            "reply_profile": "task", "repeat_allowed": True,
+        }
+        save_histories()
+        return answer
     if _intent == "divine":
         import toolkit
         name = _tool_plan(text, speaker_id=speaker_id, group_id=group_id).get("tool") or "zhouyi"
@@ -7796,6 +8242,8 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         task=_task_now, explicit_long=_explicit_long,
         long_style=bool(_explicit_long and _LONG_STYLE_RE.search(text)),
         self_query=_self_ask, wants_group_burst=_wants_flirt_mode, style_policy=_style_policy,
+        conversation_system=(get_system_prompt if _is_own_name_ask(text)
+                             else lambda: get_system_prompt(conversational=True)),
     )
 
     _ctx_deps = {
@@ -7834,6 +8282,10 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
 
     _plap("group")
     _mem = (private_memory_summary.get(user_key) or "").strip()
+    if _mem and not group_id:
+        import knowledge_base
+        _mem = "\n".join(line for line in _mem.splitlines()
+                         if knowledge_base.looks_relevant(_recall_q, line, ""))[:600]
     if _mem:
         messages.append({
             "role": "system",
@@ -7849,12 +8301,6 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                      scene=("group" if group_id else "private"))
         except Exception:
             pass
-
-    if not group_id:
-        prompt_context_builder.append_private_history_messages(
-            messages, text=text, history=history, hist_tail_rows=_hist_tail_rows,
-            prev_hist_ts=_prev_hist_ts, is_silence_fn=_is_silence,
-        )
 
     _scene = "group" if group_id else "private"
     _session = ("group:" + str(group_id) if group_id else str(user_key))
@@ -7903,11 +8349,11 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         if _route == "reply":
             return _begin_lookup(user_key, text, group_id, speaker_id, speaker_nick,
                                  _slow_kind, _intent_info, _said,
-                                 context=build_recall_query(history, text, max_chars=1200))
+                                 context=build_recall_query(recent_history, text, max_chars=1200))
         if _route == "silent":
             _spawn(_lookup_then_reply(user_key, text, group_id, speaker_id, speaker_nick,
                                       "search", _intent_info, said=None,
-                                      context=build_recall_query(history, text, max_chars=1200),
+                                      context=build_recall_query(recent_history, text, max_chars=1200),
                                       silent=True))
             print("[本轮路由] 静默查询写知识库（不回复）：" + str(text)[:24], flush=True)
 
@@ -7992,7 +8438,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     _hints = prompt_context_builder.build_turn_hints(
         text=text, user_key=user_key, group_id=group_id,
         speaker_id=speaker_id, speaker_nick=speaker_nick,
-        recall_q=_recall_q, history=history, dialogue_state=_dialogue_state,
+        recall_q=_recall_q, history=recent_history, dialogue_state=_dialogue_state,
         context_note=context_note, explicit_long=_explicit_long,
         flirt_now=_flirt_now, intimate_mode=_intimate_mode, task_now=_task_now,
         mentioned=bool(_TURN_CONTEXT.get().get("mentioned")),
@@ -8013,9 +8459,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     _memory_manifest = _hints["memory_manifest"]
     _expression_source = _hints["expression_source"]
 
-    user_text = compose_user_prompt(
-        persona=(BOT_SELF_NAME, BOT_PERSONA_NAME, BOT_DISPLAY_NAME),
-        speaker=(speaker_id, speaker_nick),
+    turn_context = compose_turn_context(
         text=text,
         plan=_hints["plan_rendered"],
         addressing=(_addr_hint, _aff_hint),
@@ -8037,12 +8481,10 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         experience_rule=_life_rule,
     )
 
-    user_content = await build_user_content(user_text, image_urls=pixel_urls)
-
-    messages.append({
-        "role": "user",
-        "content": user_content
-    })
+    messages.append({"role": "system", "content": turn_context})
+    if group_id is None:
+        messages.extend({"role": role, "content": content} for role, content in recent_history)
+    messages.append({"role": "user", "content": await build_user_content(text, image_urls=pixel_urls)})
 
     # 水群(chat)走非思考模式：秒回、不被思考吃光 token、人设更稳；
     # 长文(long)才开思考，用于认真写东西的场合。
@@ -8129,15 +8571,9 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                                      deep=deep, long_output=long_output,
                                      budget_s=_budget_s, reply_profile=_reply_profile)
     _tB = time.time()
-    injected = user_text.removesuffix("\n用户消息：" + text)
-    if echoes_prompt(answer, messages, injected=injected):
+    if echoes_prompt(answer, messages):
         print("[回复管道] 生成稿含提示词回显，已拦截", flush=True)
         answer = ""
-    try:
-        _said["text"] = str(answer or "")
-    except Exception:
-        pass
-
     if pixel_urls:
         _note_at_ingest(pixel_urls, _session, sensitive=not group_id)
 
@@ -8145,25 +8581,13 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
         _mark_talk(user_key)
     except Exception:
         pass
-    try:
-        _open_record(answer)
-        for _tw in ("虾", "白饭", "黄焖鸡", "尾巴", "抽卡", "画画", "唱歌"):
-            if _tw in str(answer or ""):
-                _fatigue_touch(_tw)
-    except Exception:
-        pass
-
     # 表情包标记：先于统一清洗提取，避免 [[斗图]] 被过滤
-    _clean, _want = ((str(answer or ''), '') if _task_now or long_output else parse_sticker_marker(answer or ""))
-    if not _task_now and (_want or (_clean != str(answer or "").strip())):
+    _clean, _want = parse_sticker_marker(answer or "") if _sticker_hint else (answer, "")
+    if _sticker_hint and _clean != str(answer or "").strip():
         answer = _clean
-        STICKER_WISH[user_key] = _want or True
-        print("[表情包] 模型要求补图%s: %s" % (("，点名 " + _want) if _want else "",
-                                              user_key), flush=True)
-    elif (answer and not _task_now and not _explicit_long and not _flirt_now and not _intimate_mode
-          and random.random() < STICKER_PROB):
-        STICKER_WISH[user_key] = True
-        print("[表情包] 按 %.0f%% 概率补图: %s" % (STICKER_PROB * 100, user_key), flush=True)
+        if _want or prompt_context_builder.wants_sticker(text):
+            STICKER_WISH[user_key] = _want or True
+            print("[表情包] 模型选了回应表情", flush=True)
 
     # 她遇到不知道的事：先于统一清洗提取 [[查: ...]]
     try:
@@ -8184,12 +8608,12 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
                     timing.kind = "search"
                 return _begin_lookup(user_key, text, group_id, speaker_id, speaker_nick,
                                      'search', {'preferred': _q}, _said,
-                                     context=build_recall_query(history, text, max_chars=1200))
+                                     context=build_recall_query(recent_history, text, max_chars=1200))
             else:
                 _spawn(_lookup_then_reply(
                     user_key, text, group_id, speaker_id, speaker_nick,
                     'search', {'preferred': _q}, said=None,
-                    context=build_recall_query(history, text, max_chars=1200),
+                    context=build_recall_query(recent_history, text, max_chars=1200),
                     silent=True))
                 print("[搜索] 她顺手查（静默写库，不回复）：" + str(_q)[:24], flush=True)
     except Exception as _se:
@@ -8202,8 +8626,7 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
     answer, _pp_trace = await reply_postprocess.run(answer, {
         "text": text,
         "messages": messages,
-        "injected": injected,
-        "history": history,
+        "history": recent_history,
         "group_id": group_id,
         "speaker_id": speaker_id,
         "speaker_nick": speaker_nick,
@@ -8230,6 +8653,14 @@ async def ask_openclaw(user_key, text, group_id=None, image_urls=None, context_n
 
     if image_urls:
         answer = vision_notes.grounded_reaction_reply(answer, text, _meaning_card, group=bool(group_id))
+    if answer and not _is_silence(answer):
+        try:
+            _open_record(answer)
+            for topic in ("虾", "白饭", "黄焖鸡", "尾巴", "抽卡", "画画", "唱歌"):
+                if topic in answer:
+                    _fatigue_touch(topic)
+        except Exception:
+            pass
     if image_urls and answer and not _is_silence(answer):
         try:
             _record_image_reply(_session, image_urls, answer)
@@ -8411,7 +8842,7 @@ async def send_group_msg(ws, group_id, user_id, text, mention=True, reason="", r
 
     message = []
 
-    if mention and user_id:
+    if mention and user_id and getattr(ws, "native_text_only", False) is not True:
         message.append({"type": "at", "data": {"qq": str(user_id)}})
         # Add newline before parsed content
         message.append({"type": "text", "data": {"text": "\n"}})
@@ -8505,6 +8936,11 @@ async def send_private_msg(ws, user_id, text, reason="", report=False, reply_pro
         proactive_dm.mark_contacted(user_id)
     except Exception as exc:
         print('[主动私聊] 联系时间记账失败 ' + type(exc).__name__, flush=True)
+    try:
+        import affect_engine
+        affect_engine.mark_target_contacted(user_id)
+    except Exception:
+        pass
 
     # 私聊同群聊：她说出口的好感数字就是真值
     try:
@@ -9561,13 +9997,18 @@ async def _voice_and_send(ws, ask_text, group_id, user_id, is_private, at_me=Fal
     try:
         user_key = "group-"+str(group_id) if group_id else "private-user-"+str(user_id)
         # 用和文字回复完全相同的会话 key，别开小号
-        answer = await ask_openclaw(
-            user_key, ask_text,
-            group_id=group_id,
-            context_note=hint,
-            speaker_id=user_id,
-            speaker_nick="",
-        )
+        # This path is reached for an addressed voice turn or an accepted voice command.
+        token = _TURN_CONTEXT.set({**_TURN_CONTEXT.get(), "directed": True})
+        try:
+            answer = await ask_openclaw(
+                user_key, ask_text,
+                group_id=group_id,
+                context_note=hint,
+                speaker_id=user_id,
+                speaker_nick="",
+            )
+        finally:
+            _TURN_CONTEXT.reset(token)
         say = _speech_text(answer)
         # 语音也是她的发言：把机制残渣念出来比打字发出去更糟，同样过一道。
         try:
@@ -9846,7 +10287,7 @@ async def handle_group_message(ws, event):
         print("[语音指令异常] " + type(e).__name__ + ": " + str(e)[:100], flush=True)
 
     if not directed:
-        schedule_auto_reply(ws, group_id, user_id)
+        schedule_auto_reply(ws, group_id, user_id, text)
         return
 
     asset_type, asset_name = parse_send_asset_command(text)
@@ -10105,6 +10546,23 @@ def _record_private_observation(event):
         self_model.ingest_explicit_belief(_eid)
         _note_valence_candidate(_eid, "private_message", 'private:' + uid, text,
                                 _evidence, at=event.get('time') or time.time())
+        try:
+            import affect_engine as _ae_pm
+            _sender_pm = event.get('sender') or {}
+            _nick_pm = (_sender_pm.get('card') or _sender_pm.get('nickname') or '') if isinstance(_sender_pm, dict) else ''
+            _ae_pm.on_message(
+                text,
+                session='private:' + uid,
+                speaker_id=uid,
+                speaker_nick=str(_nick_pm),
+                addressed_to_self=True,
+                is_master=(uid in MASTER_QQ_IDS),
+                event_id=str(_eid or ""),
+                now=event.get('time'),
+            )
+            _ae_pm.mark_target_contacted(uid, now=event.get('time'))
+        except Exception:
+            pass
         import trigger_ledger
         trigger_ledger.note('private:' + uid, _eid, ts=event.get('time') or time.time())
         return _eid
@@ -10357,8 +10815,7 @@ def sticker_choice_hint(limit=24, chars=560):
         return ""
     return ("\n\n【她的斗图库：想甩一张时照意思挑，别硬配】\n" + text +
             "\n要哪一张就在回复最后单独写 [[斗图:短id]]（只用上面列出的 id）；"
-            "拿不准哪张就只写 [[斗图]]，她会被随机给一张；"
-            "这会儿不该发图就什么都别写。平均四五条最多一次。")
+            "拿不准哪张就只写 [[斗图]]；有贴合气氛的再选。")
 
 
 def parse_sticker_marker(answer):
@@ -10377,8 +10834,6 @@ def parse_sticker_marker(answer):
     text = re.sub(pat, "", text)
     return text.strip(), want
 STICKER_COOLDOWN = float(os.getenv("STICKER_COOLDOWN", "45"))
-# 模型没主动标记时，也按这个概率补一张表情包
-STICKER_PROB = float(os.getenv("STICKER_PROB", "0.2"))
 _sticker_last_ts = {}
 
 
@@ -10534,7 +10989,7 @@ def _handle_api_reply(event):
             pass
 
 
-async def onebot_call(ws, action, params=None, timeout=15):
+async def onebot_call(ws, action, params=None, timeout=15, *, operation_key=None):
     """发一条 API 命令并等回包。拿不到就返回 None。"""
     import asyncio
     echo = "api-" + str(uuid.uuid4())
@@ -10542,10 +10997,11 @@ async def onebot_call(ws, action, params=None, timeout=15):
     fut = loop.create_future()
     _API_WAIT[echo] = fut
     try:
+        payload = {"action": action, "params": params or {}, "echo": echo}
+        if operation_key is not None:
+            payload["operation_key"] = operation_key
         async with send_lock:
-            await ws.send(json.dumps(
-                {"action": action, "params": params or {}, "echo": echo},
-                ensure_ascii=False))
+            await ws.send(json.dumps(payload, ensure_ascii=False))
         reply = await asyncio.wait_for(fut, timeout=timeout)
         return reply
     except Exception as e:
@@ -10557,13 +11013,19 @@ async def onebot_call(ws, action, params=None, timeout=15):
 
 async def fetch_group_list(ws, timeout=20):
     """取账号当前所在群列表。取不到返回 None（不要当成"群全没了"）。"""
+    if getattr(ws, "native_text_only", False) is True:
+        return None
     reply = None
     # 优先用 napcat_channel 的请求-响应通道（已有 echo 匹配）
     try:
         import napcat_channel
         ch = getattr(napcat_channel, "channel", None)
+        if ch is not None and not ch.is_supported("get_group_list"):
+            return None
         if ch is not None and getattr(ch, "ws", None) is not None:
             reply = await ch.call("get_group_list", {}, timeout=timeout)
+            if not ch.is_supported("get_group_list"):
+                return None
     except Exception as e:
         print("[群清理] channel 调用失败 " + type(e).__name__, flush=True)
     if reply is None:
@@ -10889,6 +11351,11 @@ async def whisper_worker():
 
 
 # ===== 独立专属直连通道（Web/PWA，不依赖 QQ/OneBot） =====
+async def _transcribe_direct_audio(path, *, session="", visibility="private"):
+    import asr
+    return await asr.transcribe_async(path, session=session, visibility=visibility)
+
+
 async def process_direct_chat_requests():
     """处理专属 Web/PWA 直连通道发来的消息（共用主人完整大脑、记忆与视觉模型）。"""
     await direct_chat_handler.process_requests({
@@ -10896,6 +11363,7 @@ async def process_direct_chat_requests():
         "admin_qq_ids": ADMIN_QQ_IDS,
         "master_display_name": MASTER_DISPLAY_NAME,
         "image_url_to_openai_ref": image_url_to_openai_ref,
+        "transcribe_audio": _transcribe_direct_audio,
         "remember_private_images": remember_private_images,
         "record_private_observation": _record_private_observation,
         "affection_turn": _affection_turn,
@@ -10905,7 +11373,6 @@ async def process_direct_chat_requests():
         "sticker_wish": STICKER_WISH,
         "flirt_burst": FLIRT_BURST,
         "pending_deliveries": _PENDING_DELIVERIES,
-        "parse_sticker_marker": parse_sticker_marker,
         "record_delivered": _record_delivered,
         "save_histories": save_histories,
     })

@@ -27,11 +27,19 @@ def allowed_url(value):
         return False
 
 
-def _read_xml(archive, name):
+def _read_xml(archive, name, *, budget=MAX_FILE):
     info = archive.getinfo(name)
-    if info.file_size > MAX_FILE:
+    cap = max(1, int(budget))
+    if info.file_size > cap:
         raise ValueError("表格内容超过本地读取上限")
-    return ET.fromstring(archive.read(info))
+    with archive.open(info) as stream:
+        payload = stream.read(cap + 1)
+    if len(payload) > cap:
+        raise ValueError("表格内容超过本地读取上限")
+    head = payload[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ValueError("不支持含实体声明的表格文件")
+    return ET.fromstring(payload), len(payload)
 
 
 def _xlsx_rows(raw):
@@ -40,11 +48,14 @@ def _xlsx_rows(raw):
                        key=lambda p: int(re.search(r"\d+", p)[0]))
         if not paths:
             raise ValueError("文件内没有工作表")
+        remaining = MAX_FILE
         shared = []
         if "xl/sharedStrings.xml" in archive.namelist():
-            for field in _read_xml(archive, "xl/sharedStrings.xml").findall("{*}si"):
+            shared_root, used = _read_xml(archive, "xl/sharedStrings.xml", budget=remaining)
+            remaining -= used
+            for field in shared_root.findall("{*}si"):
                 shared.append("".join(t.text or "" for t in field.iterfind(".//{*}t")))
-        root = _read_xml(archive, paths[0])
+        root, _ = _read_xml(archive, paths[0], budget=max(1, remaining))
         rows = []
         for row in root.iterfind(".//{*}sheetData/{*}row"):
             output = []

@@ -14,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from desktop.qq_native.driver import DesktopError, DesktopNotInvoked
 from desktop.qq_native.inbox import poll
 from desktop.qq_native.linux_vendor import _package_url, cache_package
-from desktop.qq_native.workflow import EVENT_FEATURES, STATE_FEATURES, _lock, load_plan, retire, run
+from desktop.qq_native.workflow import (
+    EVENT_FEATURES, PRIVATE_POSTS, STATE_FEATURES, _fingerprint, _init_journal, _lock, load_plan, retire, run,
+)
 from verify_qq_native import _live_passed
 
 
@@ -49,15 +51,57 @@ class FixtureDriver:
         return None
 
 
+class SpaceFixture(FixtureDriver):
+    def __init__(self, feature="space.publish", *, newest_first=True):
+        super().__init__()
+        self.feature = feature
+        self.newest_first = newest_first
+        self.controls.update(Account="80001", Target="80001" if feature == "space.publish" else "post-80011",
+                             Owner="80001", Audience="仅自己可见")
+        self.displayed_visibility = "仅自己可见"
+        self.before_submit = None
+
+    def request(self, pid, operation, name, value="", *, guards):
+        if operation != "invoke":
+            return super().request(pid, operation, name, value, guards=guards)
+        if self.before_submit:
+            self.before_submit(self.controls)
+        if any(self.controls[key] != expected for key, expected in guards.items()):
+            raise DesktopNotInvoked("Guard changed before submission.")
+        self.effects += 1
+        row = self.displayed_visibility + "\t" + self.controls["Composer"]
+        if self.feature == "space.edit":
+            self.controls["Result"] = row
+        elif self.newest_first:
+            self.controls["History"] = row + "\n" + self.controls["History"]
+        else:
+            self.controls["History"] += "\n" + row
+        self.controls["Composer"] = ""
+        if self.apply_then_disconnect:
+            raise DesktopError("Receipt disconnected after the post was accepted.")
+
+
 def plan(feature="chat.private", ident="operation-1", expected="新的内容"):
     is_event = feature in EVENT_FEATURES
-    return {
+    document = {
         "version": 1, "operation_id": ident, "feature": feature,
         "account": {"control": "Account", "equals": "account-1"},
         "target": {"control": "Target", "equals": "target-1"},
         "fields": {"Composer": expected}, "submit": "Post" if is_event else "Apply",
         "receipt": "History" if is_event else "Result", "expected": expected,
     }
+    if feature in PRIVATE_POSTS:
+        document.update(
+            account={"control": "Account", "equals": "80001"},
+            target={"control": "Target", "equals": "80001" if is_event else "post-80011"},
+            audience={"control": "Audience", "equals": "仅自己可见"},
+            expected="仅自己可见\t" + expected,
+        )
+        if is_event:
+            document["receipt_order"] = "newest_first"
+        else:
+            document["owner"] = {"control": "Owner", "equals": "80001"}
+    return document
 
 
 class WorkflowTests(unittest.TestCase):
@@ -71,7 +115,7 @@ class WorkflowTests(unittest.TestCase):
         return run(self.driver, 800, document, apply=True, state=self.state)
 
     def test_all_command_families_use_verified_readback(self):
-        for index, feature in enumerate(sorted(EVENT_FEATURES | STATE_FEATURES)):
+        for index, feature in enumerate(sorted((EVENT_FEATURES | STATE_FEATURES) - PRIVATE_POSTS)):
             self.assertEqual("verified", self.apply(plan(feature, f"job-{index}"))["status"], feature)
         for feature in ("chat.read", "space.read"):
             query = {k: v for k, v in plan().items() if k in {"version", "account", "target", "receipt"}}
@@ -119,7 +163,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(0, self.driver.effects)
         self.driver.controls["History"] += "\n" + request["expected"]
         result = self.apply(request)
-        self.assertTrue(_live_passed(result))
+        self.assertEqual("unknown", result["status"])
+        self.assertEqual("preflight_receipt_changed", result["reason"])
+        self.assertFalse(result["submit_attempted"])
+        self.assertEqual(0, self.driver.effects)
+
+    def test_preflight_retry_accepts_only_a_preserved_history_without_matching_receipt(self):
+        self.driver.switch_on_submit = True
+        self.assertEqual("submit_preflight_rejected", self.apply(plan())["reason"])
+        self.driver.switch_on_submit = False
+        self.driver.controls["Target"] = "target-1"
+        self.driver.controls["History"] = "rewritten history"
+        self.assertEqual("preflight_receipt_changed", self.apply(plan())["reason"])
+        self.assertEqual(0, self.driver.effects)
+        self.driver.controls["History"] = "older\nunrelated entry"
+        self.assertTrue(_live_passed(self.apply(plan())))
         self.assertEqual(1, self.driver.effects)
 
     def test_pending_scope_blocks_new_ids_until_the_receipt_is_reconciled(self):
@@ -179,11 +237,69 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(2, self.driver.effects)
 
     def test_failed_ack_reconciles_with_new_process_id_while_preserving_one_effect(self):
+        self.driver = SpaceFixture()
         self.driver.apply_then_disconnect = True
         request = plan("space.publish")
         self.assertEqual("unknown", self.apply(request)["status"])
         self.assertEqual("verified", run(self.driver, 801, request, apply=True, state=self.state)["status"])
         self.assertEqual(1, self.driver.effects)
+
+    def test_private_space_edit_verifies_its_own_receipt(self):
+        self.driver = SpaceFixture("space.edit")
+        request = plan("space.edit")
+        self.assertTrue(_live_passed(self.apply(request)))
+        self.assertEqual("仅自己可见\t新的内容", self.driver.controls["Result"])
+        self.assertTrue(self.apply(request)["replay"])
+        self.assertEqual(1, self.driver.effects)
+
+    def test_space_plan_requires_self_owned_scope_and_a_matching_private_receipt(self):
+        self.driver = SpaceFixture()
+        request = plan("space.publish")
+        for changes in ({"audience": {"control": "Audience", "equals": "公开"}},
+                        {"audience": {"control": "仅自己可见", "equals": "仅自己可见"}},
+                        {"target": {"control": "Target", "equals": "80002"}},
+                        {"expected": "仅自己可见\t其他内容"},
+                        {"audience": {"control": "name:Target", "equals": "仅自己可见"}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.apply({**request, **changes})
+        self.assertFalse(self.state.exists())
+
+    def test_public_audience_and_existing_draft_are_left_alone(self):
+        self.driver = SpaceFixture()
+        request = plan("space.publish")
+        self.driver.controls.update(Audience="公开", Composer="旧草稿")
+        self.assertEqual("preparation_unverified", self.apply(request)["reason"])
+        self.driver.controls["Audience"] = "仅自己可见"
+        self.assertEqual("preparation_unverified", self.apply(request)["reason"])
+        self.assertEqual("旧草稿", self.driver.controls["Composer"])
+        self.assertEqual(0, self.driver.effects)
+
+    def test_audience_change_after_draft_preparation_prevents_submission(self):
+        self.driver = SpaceFixture()
+        self.driver.before_submit = lambda controls: controls.update(Audience="好友可见")
+        self.assertEqual("submit_preflight_rejected", self.apply(plan("space.publish"))["reason"])
+        self.assertEqual(0, self.driver.effects)
+
+    def test_same_post_text_without_its_private_badge_is_not_a_receipt(self):
+        self.driver = SpaceFixture()
+        self.driver.displayed_visibility = "好友可见"
+        self.driver.controls["History"] = "仅自己可见\t其他内容"
+        request = plan("space.publish")
+        with patch("desktop.qq_native.workflow.time.monotonic", side_effect=[0, 3]):
+            self.assertEqual("receipt_not_observed", self.apply(request)["reason"])
+        self.assertEqual("unknown", self.apply(request)["status"])
+        self.assertEqual(1, self.driver.effects)
+
+    def test_legacy_space_plan_can_retire_but_cannot_replay_without_privacy_proof(self):
+        legacy = dict(plan(), feature="space.publish")
+        with closing(sqlite3.connect(self.state)) as db, db:
+            _init_journal(db)
+            db.execute("INSERT INTO action VALUES (?, ?, 0, 0, '', 'armed', 'scope')",
+                       (legacy["operation_id"], _fingerprint(legacy)))
+        with self.assertRaises(ValueError):
+            self.apply(legacy)
+        self.assertEqual("outcome_unknown", retire(legacy, self.state)["evidence"])
+        self.assertEqual(0, self.driver.effects)
 
     def test_existing_state_is_satisfied_without_submitting(self):
         request = plan("profile.signature")

@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import smtplib
 import socket
 import sqlite3
@@ -92,24 +93,45 @@ def write_json_atomic(path, data, mode=0o600):
         return False
 
 
+def parse_bool(value, default=False):
+    """Parse boolean values safely without falling into bool('false') == True."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return bool(default)
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return bool(default)
+
+
 def _canonical_json(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def sign_payload(secret, payload, *, ts=None):
-    """Wrap payload in an HMAC-SHA256 authenticated envelope."""
+def sign_payload(secret, payload, *, ts=None, nonce=None, sender=None):
+    """Wrap payload in an HMAC-SHA256 authenticated envelope with replay nonce."""
     sec = str(secret or "").encode("utf-8")
     if not sec:
         raise ValueError("HA shared secret is required for signing")
     stamp = int(round(float(ts if ts is not None else time.time())))
+    tok = str(nonce) if nonce is not None else secrets.token_hex(8)
+    sender_s = str(sender or "").strip()
     body = _canonical_json(payload)
-    msg = ("%d.%s" % (stamp, body)).encode("utf-8")
+    msg = ("%d.%s.%s.%s" % (stamp, sender_s, tok, body)).encode("utf-8")
     sig = hmac.new(sec, msg, hashlib.sha256).hexdigest()
-    return {"ts": stamp, "payload": payload, "sig": sig}
+    env = {"ts": stamp, "nonce": tok, "payload": payload, "sig": sig}
+    if sender_s:
+        env["sender"] = sender_s
+    return env
 
 
-def verify_payload(secret, envelope, *, max_skew=90, now=None):
-    """Verify HMAC signature and timestamp freshness. Returns (ok, reason)."""
+def verify_payload(secret, envelope, *, max_skew=90, now=None, nonce_cache=None, expected_sender=None):
+    """Verify HMAC signature, timestamp freshness, optional sender & nonce replay. Returns (ok, reason)."""
     sec = str(secret or "").encode("utf-8")
     if not sec:
         return False, "missing_secret"
@@ -124,11 +146,31 @@ def verify_payload(secret, envelope, *, max_skew=90, now=None):
     cur = int(round(float(now if now is not None else time.time())))
     if abs(cur - stamp) > int(max_skew):
         return False, "stale_ts"
+    sender_s = str(envelope.get("sender") or "").strip()
+    if expected_sender is not None and sender_s and sender_s != str(expected_sender).strip():
+        return False, "sender_mismatch"
     sig = str(envelope.get("sig") or "").strip().lower()
     body = _canonical_json(envelope["payload"])
-    expected = hmac.new(sec, ("%d.%s" % (stamp, body)).encode("utf-8"), hashlib.sha256).hexdigest()
+    if "nonce" in envelope or "sender" in envelope:
+        tok = str(envelope.get("nonce") or "")
+        signed_str = "%d.%s.%s.%s" % (stamp, sender_s, tok, body)
+    else:
+        signed_str = "%d.%s" % (stamp, body)
+    expected = hmac.new(sec, signed_str.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected):
         return False, "bad_sig"
+    if nonce_cache is not None and "nonce" in envelope:
+        tok = str(envelope.get("nonce") or "").strip()
+        if not tok:
+            return False, "missing_nonce"
+        ttl = int(max_skew) + 30
+        stale_keys = [k for k, seen_at in list(nonce_cache.items()) if (cur - int(seen_at)) > ttl]
+        for k in stale_keys:
+            nonce_cache.pop(k, None)
+        cache_key = f"{sender_s}:{tok}" if sender_s else tok
+        if cache_key in nonce_cache:
+            return False, "replayed_nonce"
+        nonce_cache[cache_key] = cur
     return True, "ok"
 
 
@@ -255,7 +297,7 @@ def send_ha_email(smtp_cfg, subject, text_body, *, html_body="", attachments=(),
 
 
 def probe_https(url, *, timeout=8, insecure=False):
-    """Probe an HTTP(S) endpoint. Status < 500 (including 302 login redirect) counts healthy."""
+    """Probe an HTTP(S) endpoint. Only 2xx/3xx (including 302 login redirect) count healthy."""
     target = str(url or "").strip()
     if not target:
         return {"ok": False, "status": 0, "latency_ms": 0, "error": "empty_url"}
@@ -269,26 +311,28 @@ def probe_https(url, *, timeout=8, insecure=False):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    handlers = [_NoRedirect()]
+    handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
     if ctx is not None:
         handlers.append(urllib.request.HTTPSHandler(context=ctx))
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=float(timeout)) as resp:
             code = int(getattr(resp, "status", 200) or 200)
+            healthy = 200 <= code < 400
             return {
-                "ok": code < 500,
+                "ok": healthy,
                 "status": code,
                 "latency_ms": int((time.monotonic() - t0) * 1000),
-                "error": "",
+                "error": "" if healthy else ("http_%d" % code),
             }
     except urllib.error.HTTPError as err:
         code = int(getattr(err, "code", 0) or 0)
+        healthy = 200 <= code < 400
         return {
-            "ok": 0 < code < 500,
+            "ok": healthy,
             "status": code,
             "latency_ms": int((time.monotonic() - t0) * 1000),
-            "error": "" if 0 < code < 500 else ("http_%d" % code),
+            "error": "" if healthy else ("http_%d" % code),
         }
     except Exception as exc:
         return {

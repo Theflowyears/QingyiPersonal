@@ -173,7 +173,7 @@ flowchart TB
 
 | 通道用途 | 路由策略与容错 | 延迟与体验红线 |
 |---|---|---|
-| **主力文本 / 多模态视觉** | OpenAI 兼容接口（非思考快车道 `chat_fast=True` 默认开启） | 首气泡预算 `<= 2.5s`；群裁决后生成超时下限 `MIN_GEN_BUDGET_S >= 6.0s` 防假超时重试 |
+| **主力文本 / 多模态视觉** | OpenAI 兼容接口（非思考快车道 `chat_fast=True` 默认开启） | 首气泡预算目标 `<= 2.5s`（预算耗尽后主通道仍按超时完整生成）；群裁决后生成超时下限 `MIN_GEN_BUDGET_S >= 6.0s` |
 | **深度推理 / 成篇长文** | 独立 `deep/long` 通道，失败自动顺次降级至备胎及主力通道 | 优先秒回 Hold-Bubble 接住请求，后台完整交付 |
 | **记忆摘要 / 群压缩** | 独立低成本后台通道 | 全异步后台运行，绝不阻塞前台聊天热路径 |
 | **绘图 / 视频 / 周易占卜等** | 工具路由（`toolkit` / `draw_flow` / `bili`）异步调度 | 点名委派（Owed）保障必达交货；闲聊顺嘴查静默入库不刷屏 |
@@ -185,19 +185,20 @@ flowchart TB
 
 | 目录 / 核心模块 | 规模 / 职责定位 |
 |---|---|
-| `bot/` | **169 个 Python 模块** —— 对话核心引擎 |
-| ├─ `qq_openclaw_bridge.py` | 入站分发、群裁决、`ask_openclaw`（`635L`）、后台 Worker 协调 |
+| `bot/` | **175 个 Python 模块** —— 对话核心引擎 |
+| ├─ `qq_openclaw_bridge.py` | 入站分发、群裁决、`ask_openclaw`（`649L`，总计 `11,613L`）、后台 Worker 协调 |
 | ├─ `reply_policy.py` / `reply_postprocess.py` / `reply_delivery.py` | **V3 回复内核**：统一恢复口径、共享单改写门、四路统一外发准备 |
 | ├─ `prompt_context_builder.py` / `conversation_state.py` | 故障隔离上下文拼装、`180s` 突发流锚定与第三方焦点防对号入座 |
-| ├─ `onebot_transport.py` / `direct_chat.py` / `direct_chat_handler.py` | 协议无关 OneBot v11 传输适配器与独立 Web/PWA 直连服务端 |
-| ├─ `self_model.py` / `cognition_writer.py` / `invalidation_dag.py` | 单一写入者认知账本、命题来源绑定与矛盾失效 DAG |
+| ├─ `onebot_transport.py` / `direct_chat.py` / `direct_chat_handler.py` | 协议无关 OneBot v11 传输适配器与支持崩溃恢复的独立 Web/PWA 直连服务端 |
+| ├─ `self_model.py` / `cognition_writer.py` / `cognition_runtime.py` / `invalidation_dag.py` | 认知账本、命题来源绑定、实时认知编排（M07/M08/L01–L03/G02–G04）与矛盾失效 DAG |
 | ├─ `memory_runtime.py` / `ripple_*.py` / `group_memory_store.py` | Ripple 关联记忆扩散检索、动态预算与群/私长期压缩记忆 |
-| ├─ `emotion_*.py` / `expression_gate.py` / `life_line.py` / `self_query.py` | 情绪动力学影子观测、灰度表达门、生活线日常与本地实况感知 |
+| ├─ `emotion_*.py` / `affect_engine.py` / `expression_gate.py` / `life_line.py` | 情绪动力学只读影子观测、分人短期情绪与表达门接管、`life_line` 香港生活实况感知 |
 | ├─ `ops_autopilot.py` / `qingyi_preflight.py` / `phase_audit.py` | 巡检自动驾驶、只读基线审计与在线沙箱契约预检 |
-| `website/` | **21 个 Python 模块** + 原生现代化前端（控制台 V2、直连 PWA `/admin/chat`、配置向导 `/setup`、贴图/文风/模型热管理） |
-| `deploy/ha/` | **7 个高可用模块** —— 跨机仲裁机、心跳守护、一致热备同步与二维码失联邮件提醒 |
-| `desktop/` | 跨平台桌面陪伴端与原生 QQ 辅助驱动框架 |
-| `tests/` | **217 个独立隔离回归与浏览器验收测试模块**（支持全离线无凭据运行） |
+| `website/` | **22 个 Python 模块** + 原生现代化前端（控制台 V2、直连 PWA `/admin/chat`、配置向导 `/setup`、贴图/文风/模型热管理） |
+| `deploy/ha/` | **7 个高可用模块** —— 跨机仲裁机、防脑裂 Epoch 围栏、心跳守护、一致热备同步与二维码失联邮件提醒 |
+| `desktop/` | 跨平台桌面陪伴端与内置的 [Moonbridge QQ 原生适配器](desktop/qq_native/README.md) |
+| `plugins/dsh-qingyi/` | [DeepSeek Harness 组合包](plugins/dsh-qingyi/README.md)，提供本机后台探测和控制台入口 |
+| `tests/` | 隔离回归与浏览器验收测试（使用 `unittest`，支持无真实凭据运行） |
 | `docs/` | 详细架构说明（[ARCHITECTURE.md](docs/ARCHITECTURE.md)、[OPERATIONS.md](docs/OPERATIONS.md)、[CONFIGURATION.md](docs/CONFIGURATION.md)、[人格内核路线.md](docs/人格内核路线.md)） |
 
 ---
@@ -215,7 +216,7 @@ flowchart TB
 | **Dialogue V2 & Reply V3** | `180s` 焦点锚定防对号入座、V3 单改写门与统一外发管道、直连 PWA V2、控制台引擎遥测 | ✅ 已全量验证并投产运行 |
 | **HA Failover** | OneBot 传输解耦、三节点主-备-仲裁容灾与二维码失联 SMTP 告警 | ✅ 已投入生产备援运行 |
 | **Ops Autopilot & Audit** | 自动驾驶巡检、独立 62 项能力回放评估、72 项任务目录审计 | ✅ 全绿通过 |
-| **Stage 3b** | 完整表达接管授权 | ⏸ 需人工评审长期线上观测数据后显式授权 |
+| **Stage 3 实时表达接管** | 实时语气门（`expression_gate` + `affect_engine` + `cognition_runtime`）已由人工签字（`mode=direct`）接入线上生成链路；底层影子内核（`emotion_shadow_v2.db`，`expression_control=False`）按契约永久保持只读解耦与可追溯重放 | ✅ 实时人工签字接管运行中（可在 `/admin/api/bot/qingyi/stage3-signoff` 随时撤回）；影子内核恒保持只读解耦 |
 
 ### 自动化测试与上线门禁
 
@@ -253,9 +254,9 @@ DATA_DIR/personas/
 
 ## 快速开始
 
-可从 [GitHub Releases](https://github.com/Theflowyears/QingyiPersonal/releases) 下载 Windows 和 Linux 共用的部署包，解压后使用对应的安装脚本。浏览器向导可设置管理员、接入模型和可选的 OneBot 网关，并在服务启动后打开控制台或直连私聊。详见 [可视化安装](docs/VISUAL_INSTALL.md)。
+Windows x64 可从 [GitHub Releases](https://github.com/Theflowyears/QingyiPersonal/releases) 下载 `QingyiPersonal-v4.2.0-Windows-QuickStart-x64.exe`。双击后在浏览器里填模型 API、测试连接和设置管理员，再启动本机后台。发行页也提供 Windows/Linux 脚本部署 ZIP 和白板源码。QQ 接入可选，支持已有 OneBot 网关和已配置的 [Moonbridge QQ](https://github.com/Theflowyears/MoonbridgeQQ)。详见 [可视化安装](docs/VISUAL_INSTALL.md)。
 
-> 运行要求：**Python 3.10+**（推荐 3.11+）、可选 Docker（运行标准 OneBot v11 容器如 NapCat / Lagrange）、至少一个 OpenAI 兼容文本/多模态 API Key。
+> 脚本部署需要 **Python 3.10+**。Windows EXE 自带 Python 和项目运行依赖。Docker 仅用于容器式 QQ 网关。使用模型对话时需配置自己的兼容 API。
 
 ### 方式一：一键脚本初始化（推荐）
 

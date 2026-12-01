@@ -17,6 +17,18 @@ EMO = {"valence": 0.5, "arousal": 0.5, "control": 0.5, "attention": 0.1}
 
 class GateTests(unittest.TestCase):
     def setUp(self):
+        import affect_engine as ae
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.env = mock.patch.dict(os.environ, {
+            "DATA_DIR": self.tmp.name,
+            "PERSONA_DATA_DIR": os.path.join(self.tmp.name, "persona"),
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        os.makedirs(os.path.join(self.tmp.name, "persona"), exist_ok=True)
+        ae._reset_cache()
+        self.addCleanup(ae._reset_cache)
         eg.invalidate()
         self.addCleanup(eg.invalidate)
 
@@ -106,14 +118,16 @@ class ToneDescriptorTests(unittest.TestCase):
 class ShadowLockTests(unittest.TestCase):
     def test_gate_never_flips_shadow_expression_control(self):
         import emotion_shadow
-        p1, p2 = None, None
         eg.invalidate()
-        with mock.patch("ops_channel.stage3_signoff", return_value={"granted": True}), \
+        with tempfile.TemporaryDirectory() as data_dir, \
+             mock.patch.dict(os.environ, {"DATA_DIR": data_dir,
+                                          "PERSONA_DATA_DIR": os.path.join(data_dir, "persona")}), \
+             mock.patch("ops_channel.stage3_signoff", return_value={"granted": True}), \
              mock.patch("phase_audit.audit_readiness",
                         return_value={"phase25": {"status": "review_ready"}}):
             eg.gate_status()
             eg.tone_block()
-        self.assertFalse(emotion_shadow.status(limit=1)["expression_control"])
+            self.assertFalse(emotion_shadow.status(limit=1)["expression_control"])
 
 
 class ShadowPollLogTests(unittest.IsolatedAsyncioTestCase):

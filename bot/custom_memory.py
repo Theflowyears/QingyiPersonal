@@ -12,16 +12,26 @@ import os
 import secrets
 import time
 
-_ROOT = os.getenv("DATA_DIR", "./data")
-_FILE = os.path.join(_ROOT, "memory", "custom_memory.json")
+_DEFAULT_ROOT = os.getenv("DATA_DIR", "./data")
+_DEFAULT_FILE = os.path.join(_DEFAULT_ROOT, "memory", "custom_memory.json")
+_ROOT = _DEFAULT_ROOT
+_FILE = _DEFAULT_FILE
 MAX_ENTRIES = int(os.getenv("CUSTOM_MEMORY_MAX", "60"))
 MAX_CHARS = int(os.getenv("CUSTOM_MEMORY_MAX_CHARS", "1200"))
 BLOCK_LIMIT = int(os.getenv("CUSTOM_MEMORY_BLOCK_CHARS", "900"))
 
 
+def _file():
+    if _FILE != _DEFAULT_FILE:
+        return _FILE
+    if _ROOT != _DEFAULT_ROOT:
+        return os.path.join(_ROOT, "memory", "custom_memory.json")
+    return os.path.join(os.getenv("DATA_DIR", "./data"), "memory", "custom_memory.json")
+
+
 def _ensure():
     try:
-        os.makedirs(os.path.dirname(_FILE), exist_ok=True)
+        os.makedirs(os.path.dirname(_file()), exist_ok=True)
     except Exception:
         pass
 
@@ -29,9 +39,10 @@ def _ensure():
 def load():
     """返回条目列表 [{"id","text","ts"}]。"""
     _ensure()
+    path = _file()
     try:
-        if os.path.isfile(_FILE):
-            with open(_FILE, encoding="utf-8") as f:
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f) or {}
             items = data.get("entries")
             if isinstance(items, list):
@@ -66,11 +77,12 @@ def save(entries):
             "ts": float((it or {}).get("ts") or time.time()),
         })
     clean = clean[-MAX_ENTRIES:]
+    path = _file()
     try:
-        tmp = _FILE + ".tmp"
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"entries": clean}, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, _FILE)
+        os.replace(tmp, path)
         return True
     except Exception as e:
         print("[自定义记忆] 保存失败 " + str(e)[:80], flush=True)

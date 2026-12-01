@@ -13,6 +13,8 @@ def api_emojis():
     原先这里只返回内置表情，斗图库（真的会发出去的那批图）在面板上完全看不见。
     现在一并返回，免得「表情库」点进去只有一堆小黄脸。
     """
+    if not session.get("ceylan_admin"):
+        return jsonify({"error": "unauthorized"}), 401
     out = {"emojis": [], "stickers": [], "stats": {}}
     try:
         import sys
@@ -22,13 +24,13 @@ def api_emojis():
         import msg_enhance
         out["emojis"] = msg_enhance.get_emoji_list()
     except Exception as e:
-        out["error"] = str(e)
+        out["error"] = type(e).__name__
     try:
         import sticker_store as _ss
         out["stickers"] = _ss.all_stickers(300)
         out["stats"] = _ss.stats()
     except Exception as e:
-        out["sticker_error"] = str(e)
+        out["sticker_error"] = type(e).__name__
     return jsonify(out)
 
 

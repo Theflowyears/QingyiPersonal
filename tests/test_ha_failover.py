@@ -137,6 +137,7 @@ class EmailAndBackupSnapshotTests(unittest.TestCase):
             nap = os.path.join(tmp, "napcat")
             stage = os.path.join(tmp, "stage")
             os.makedirs(os.path.join(src, "bot"))
+            os.makedirs(os.path.join(src, "desktop", "qq_native"))
             os.makedirs(os.path.join(src, "data", "persona"))
             os.makedirs(os.path.join(nap, "qq"))
             os.makedirs(os.path.join(nap, "config"))
@@ -144,6 +145,8 @@ class EmailAndBackupSnapshotTests(unittest.TestCase):
 
             with open(os.path.join(src, "launcher.py"), "w", encoding="utf-8") as f:
                 f.write("# launcher\n")
+            with open(os.path.join(src, "desktop", "qq_native", "transport.py"), "w", encoding="utf-8") as f:
+                f.write("# native transport\n")
             with open(os.path.join(src, "config.env"), "w", encoding="utf-8") as f:
                 f.write("WATCHDOG_PUBLIC_URL=https://primary.invalid\n")
             with open(os.path.join(nap, "qq", "session.token"), "w", encoding="utf-8") as f:
@@ -168,6 +171,7 @@ class EmailAndBackupSnapshotTests(unittest.TestCase):
             self.assertFalse(os.path.exists(backed_db + "-wal"))
             self.assertFalse(os.path.exists(os.path.join(stage, "napcat", "qq")))
             self.assertTrue(os.path.isfile(os.path.join(stage, "napcat", "config", "onebot11.json")))
+            self.assertTrue(os.path.isfile(os.path.join(stage, "desktop", "qq_native", "transport.py")))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -203,7 +203,6 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(b,"get_persona_context",return_value=""), \
              mock.patch.object(b,"save_histories"),mock.patch.object(b,"_mark_talk"), \
              mock.patch.object(b,"_fatigue_touch"),mock.patch.object(b,"_spawn",side_effect=spawn), \
-             mock.patch.object(b,"STICKER_PROB",0), \
              mock.patch.object(b,"_hold_bubble",new=AsyncMock(return_value=False)), \
              mock.patch("memory_runtime.recall_for_turn",return_value={"text":"\n【主动召回测试材料】","selected":[],"status":"sufficient","provenance":{}}):
             b.histories[key]=deque(maxlen=24)
@@ -236,7 +235,6 @@ class SemanticBridgeTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(b,'get_persona_context',return_value=''), \
              mock.patch.object(b,'save_histories'),mock.patch.object(b,'_spawn'), \
              mock.patch.object(b,'_hold_bubble',new=AsyncMock(return_value=False)), \
-             mock.patch.object(b,'STICKER_PROB',0), \
              mock.patch.object(b,'_mark_talk'), \
              mock.patch('conversation_state.analyze',return_value=state), \
              mock.patch('memory_runtime.recall_for_turn',return_value={'text':'','selected':[],'status':'not_found','provenance':{}}):

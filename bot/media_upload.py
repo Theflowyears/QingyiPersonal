@@ -186,3 +186,115 @@ def stats():
         pass
     return {"files": files, "bytes": size, "max_bytes": MAX_BYTES,
             "allowed": sorted(ALLOWED_EXT)}
+
+
+ALLOWED_AUDIO_EXT = {
+    "wav": "audio/wav",
+    "webm": "audio/webm",
+    "ogg": "audio/ogg",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+}
+MAX_AUDIO_BYTES = int(os.getenv("AUDIO_MAX_BYTES", str(10 * 1024 * 1024)))
+
+
+def allowed_audio_name(name):
+    """音频扩展名检查：拒绝危险双扩展名，仅放行白名单音频扩展。"""
+    n = str(name or "").strip().lower()
+    if not n:
+        return False
+    base, _, tail = n.rpartition(".")
+    if "." in base.replace("/", ""):
+        parts = [p for p in base.split(".") if p]
+        for p in parts:
+            if p in ("php", "html", "htm", "js", "svg", "exe", "sh", "jsp", "py", "asp", "cgi"):
+                return False
+    return tail in ALLOWED_AUDIO_EXT
+
+
+def sniff_audio_kind(body):
+    """按魔数识别真实音频格式，不轻信客户端 Content-Type 或文件名。"""
+    b = bytes(body or b"")[:32]
+    if b[:4] == b"RIFF" and b[8:12] == b"WAVE":
+        return "wav"
+    if b[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if b[:4] == b"OggS":
+        return "ogg"
+    if b[:3] == b"ID3" or (len(b) >= 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0):
+        return "mp3"
+    if b[4:8] == b"ftyp":
+        return "m4a"
+    return ""
+
+
+def validate_audio(body, name):
+    """返回 (ok, 原因)。校验音频体积、文件名及真实魔数。"""
+    if not body:
+        return False, "空的"
+    if len(body) > MAX_AUDIO_BYTES:
+        return False, "音频超过上限（最多 %d MB）" % (MAX_AUDIO_BYTES // (1024 * 1024))
+    if not allowed_audio_name(name):
+        return False, "类型不收（仅允许 wav/webm/ogg/mp3/m4a）"
+    kind = sniff_audio_kind(body)
+    if not kind:
+        return False, "音频头无法识别"
+    ext = _ext(name)
+    if ext != kind:
+        return False, "扩展名与音频内容不符（%s vs %s）" % (ext, kind)
+    return True, ""
+
+
+def save_audio_upload(body, name, storage_dir=None):
+    """安全校验后以内容 sha1 写入 uploads/audio/YYYY-MM-DD/，返回绝对路径。"""
+    ok, why = validate_audio(body, name)
+    if not ok:
+        raise ValueError(why)
+    kind = sniff_audio_kind(body)
+    day = time.strftime(_STAMP)
+    digest = hashlib.sha1(bytes(body)).hexdigest()[:24]
+    fname = "%s.%s" % (digest, kind)
+    audio_root = os.path.join(storage_root(storage_dir), "audio")
+    folder = os.path.join(audio_root, day)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, fname)
+    if not os.path.isfile(path):
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(bytes(body))
+        os.replace(tmp, path)
+    real = os.path.realpath(path)
+    if not real.startswith(os.path.realpath(audio_root) + os.sep):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        raise ValueError("音频落盘路径越界，已拒绝")
+    return real
+
+
+def audio_token(path, storage_dir=None):
+    """返回相对标记 `audio/YYYY-MM-DD/<sha1>.<ext>`。"""
+    real = os.path.realpath(str(path or ""))
+    root = os.path.realpath(storage_root(storage_dir))
+    audio_root = os.path.realpath(os.path.join(root, "audio"))
+    if not real.startswith(audio_root + os.sep):
+        return ""
+    return real[len(root) + 1:].replace(os.sep, "/")
+
+
+def resolve_audio(mark, storage_dir=None):
+    """严格按 `audio/YYYY-MM-DD/<sha1>.<ext>` 解析真实磁盘路径，防止穿越。"""
+    s = str(mark or "").strip().replace("\\", "/")
+    parts = s.split("/")
+    if len(parts) != 3 or parts[0] != "audio":
+        return ""
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+        return ""
+    if not re.match(r"^[0-9a-f]{8,40}\.(wav|webm|ogg|mp3|m4a)$", parts[2].lower()):
+        return ""
+    audio_root = os.path.realpath(os.path.join(storage_root(storage_dir), "audio"))
+    real = os.path.realpath(os.path.join(audio_root, parts[1], parts[2]))
+    if not real.startswith(audio_root + os.sep):
+        return ""
+    return real if os.path.isfile(real) else ""

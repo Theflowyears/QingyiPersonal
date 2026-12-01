@@ -74,11 +74,11 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;strok
 .dc-heading h1{font-size:24px;font-weight:780;letter-spacing:-.04em;line-height:1.22}
 .dc-heading p{color:var(--muted);font-size:12px;margin-top:4px}
 .dc-top-actions{display:flex;align-items:center;gap:6px;flex:none}
-.dc-btn,.dc-chip,.dc-attach-btn,.dc-send-btn{
+.dc-btn,.dc-chip,.dc-attach-btn,.dc-voice-btn,.dc-send-btn{
   display:inline-flex;justify-content:center;align-items:center;gap:6px;text-decoration:none;border:1px solid var(--border);
   border-radius:9px;padding:7px 10px;min-height:36px;color:var(--ink);background:var(--soft);font-weight:660;font-size:12px;
 }
-.dc-btn:hover,.dc-chip:hover,.dc-attach-btn:hover{border-color:var(--accent);color:var(--accent)}
+.dc-btn:hover,.dc-chip:hover,.dc-attach-btn:hover,.dc-voice-btn:hover{border-color:var(--accent);color:var(--accent)}
 .dc-btn.danger{color:var(--danger)}
 .dc-mobile-home,#dc-mobile-status{display:none}
 .dc-confirm-bar{grid-row:2;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 26px;color:var(--danger);border-bottom:1px solid var(--border)}
@@ -109,9 +109,11 @@ svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;strok
 .dc-dock{grid-row:5;border-top:1px solid var(--border);padding:11px 26px 12px;background:var(--surface);min-width:0}
 .dc-chips,.dc-previews{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:8px}
 .dc-chip{min-height:30px;border-radius:30px;padding:4px 10px}
-.dc-composer{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:end}
+.dc-composer{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;gap:8px;align-items:end}
 .dc-composer textarea{min-width:0;display:block;min-height:42px;max-height:140px;padding:8px 10px;border:1px solid var(--border);background:var(--soft);color:var(--ink);border-radius:11px;resize:none;line-height:23px}
-.dc-attach-btn,.dc-send-btn{width:42px;height:42px;padding:0}
+.dc-attach-btn,.dc-voice-btn,.dc-send-btn{width:42px;height:42px;padding:0}
+.dc-voice-btn.recording{border-color:var(--danger);color:var(--danger);background:var(--surface);animation:dc-think 1s infinite alternate}
+.dc-audio{display:block;max-width:min(280px,100%);height:38px;border-radius:10px}
 .dc-send-btn{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
 .dc-send-btn:disabled{opacity:.6;cursor:wait}
 .dc-foot-hint{font-size:12px;color:var(--muted)}

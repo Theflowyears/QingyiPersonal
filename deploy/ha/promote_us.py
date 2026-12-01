@@ -135,6 +135,9 @@ def promote_live(*, standby_dir="/opt/qqbot-standby", live_dir="/opt/qqbot", nap
             os.makedirs(d, exist_ok=True)
             shutil.copytree(s, d, dirs_exist_ok=True)
 
+    for exp_svc in ("qingyi-native-qq-desktop.service", "qingyi-native-qq-lab.service"):
+        subprocess.run(["systemctl", "stop", exp_svc], capture_output=True, timeout=20)
+
     subprocess.run(["systemctl", "start", "qqbot"], check=True, timeout=60)
 
     # Start fresh NapCat container on loopback ports only (owner will scan QR via emailed PNG/WebUI)

@@ -1,5 +1,20 @@
 # 更新日志
 
+## v4.2.0
+
+- 发布独立的 Moonbridge QQ 原生适配器。平台内置同一份源码。补充私密动态工作流、登录态探针、退避恢复和配置离线检查。
+- 新增 Windows x64 自包含快速开始 EXE。保留跨平台脚本部署包，向导支持测试模型 API 及导入已准备的原生 QQ 配置。
+- 新增 DeepSeek Harness 组合包，提供本机后台探测和控制台、网页私聊入口。
+
+## 2026-12-01 — 活人感闭环、Stage 3 口径统一与安全/HA 加固
+
+### 新增与完善
+
+- **全量认知与情感闭环上线**：新增 `bot/cognition_runtime.py`，在保持纯函数内核契约（M07/M08/L01–L03/G02–G04）零 I/O 隔离的前提下接通实时对话承诺/目标捕获、情景化整理、生活线香港实时片段、分人情绪态度记忆与群聊情绪加速接话。
+- **Stage 3 口径统一**：明确区分底层影子内核（`emotion_shadow` / 离线回放与 preflight 恒为 `expression_control=False`）与线上人工签字实时语气接管（`expression_gate` / `ops/expression_authorization.json` `mode=direct`，`live_expression_active` / `stage3_scope`）。
+- **HA 防脑裂与防重放加固**：HMAC 载荷加入随机 `nonce` 与 `sender` 绑定、HTTPS 探活收紧至 `200..399`、`_hk_alive` 严格要求 `qqbot_active`、`node_agent` 持久化单调 fencing epoch、`/v1/failback` 与 `qingyi_ops.py` 强制校验 US 停机后才切回主权、`parse_bool("false")` 修正、发布脚本纳入 `deploy/ha` 与失败自动回滚。
+- **直连 PWA 崩溃恢复与 Web 安全/并发加固**：`direct_chat` 新增 `in_flight` 超时自动重入队恢复；`real_ip()` 仅信任受控代理；`/api/visitor-location` 增加会话持有列表 + HMAC `visit_token` + IP 绑定校验；`models.json`、`persona_policy.json` 与 `custom_memory.json` 全量改用文件事务锁 + `0600` 原子写入；`launcher.py` 持久化随机 Session 密钥并在沿用默认密码时显式告警；巡检轮次锁按持有者身份隔离 90 秒续期宽限；修复 `group_memory_store.build_context(..., budget=0)`。
+
 ## Unreleased — 2026-09-19
 
 ### 新增

@@ -97,8 +97,24 @@ def main():
         return 0
     atexit.register(lambda: release_lock(data_dir))
 
-    os.environ.setdefault("CEYLAN_SECRET_KEY",
-                          os.getenv("WEB_SECRET_KEY", "dev-secret-key-change-me"))
+    _web_secret = os.getenv("CEYLAN_SECRET_KEY") or os.getenv("WEB_SECRET_KEY", "").strip()
+    if not _web_secret:
+        _sec_file = data_dir / ".web_secret_key"
+        try:
+            if _sec_file.is_file():
+                _web_secret = _sec_file.read_text(encoding="utf-8").strip()
+            if not _web_secret:
+                import secrets as _sec_mod
+                _web_secret = _sec_mod.token_hex(32)
+                _sec_file.write_text(_web_secret, encoding="utf-8")
+                try:
+                    os.chmod(_sec_file, 0o600)
+                except OSError:
+                    pass
+        except OSError:
+            import secrets as _sec_mod
+            _web_secret = _sec_mod.token_hex(32)
+    os.environ["CEYLAN_SECRET_KEY"] = _web_secret
     os.environ.setdefault("CEYLAN_ADMIN_USER", os.getenv("WEB_ADMIN_USER", "admin"))
     os.environ.setdefault("CEYLAN_DB_PATH", str(data_dir / "visitors.db"))
     os.environ["CEYLAN_BOT_STATUS_FILE"] = str(data_dir / "bot_status.json")
@@ -110,10 +126,13 @@ def main():
     os.environ["CEYLAN_TELEMETRY_DB"] = str(data_dir / "bot_telemetry.db")
     os.environ["CEYLAN_OBSERVER_FILE"] = str(data_dir / "observer-status.json")
     if not os.getenv("CEYLAN_ADMIN_HASH", ""):
+        _raw_pwd = os.getenv("WEB_ADMIN_PASSWORD", "").strip()
+        if not _raw_pwd:
+            _raw_pwd = "admin123"
+            log("[启动][安全警告] 未设置 WEB_ADMIN_PASSWORD，当前使用本地默认密码，部署到公网前请立即修改")
         try:
             from werkzeug.security import generate_password_hash
-            os.environ["CEYLAN_ADMIN_HASH"] = generate_password_hash(
-                os.getenv("WEB_ADMIN_PASSWORD", "admin123"))
+            os.environ["CEYLAN_ADMIN_HASH"] = generate_password_hash(_raw_pwd)
         except Exception:
             pass
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
@@ -124,9 +143,15 @@ def main():
 
     def spawn(name, script_dir, module):
         stream = (logs_dir / (name + ".log")).open("a", encoding="utf-8", errors="replace")
+        command = [py_exe, "-X", "utf8", "-u"]
+        if Path(py_exe).parent.resolve() == base_dir / "runtime":
+            # The embeddable interpreter ignores the script folder in isolated mode.
+            command.extend(["-c", "import os, runpy, sys; sys.path.insert(0, os.getcwd()); "
+                            "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"])
+        command.append(module)
         try:
             child = subprocess.Popen(
-                [py_exe, "-u", module],
+                command,
                 cwd=str(script_dir),
                 env=os.environ.copy(),
                 creationflags=CREATE_NO_WINDOW,

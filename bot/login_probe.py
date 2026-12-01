@@ -167,6 +167,23 @@ def classify_kick(reason):
     return ("unknown", "没有明确的掉线记录")
 
 
+def _native_desktop_status():
+    """Read local bot_status.json for ONEBOT_BACKEND_MODE=native without touching Docker or TCP."""
+    from datetime import datetime, timezone
+    st_path = Path(os.getenv("CEYLAN_BOT_STATUS_FILE") or (Path(os.getenv("DATA_DIR", str(DATA))) / "bot_status.json"))
+    try:
+        if not st_path.is_file():
+            return False, {}
+        status = json.loads(st_path.read_text(encoding="utf-8")) or {}
+        transport = status.get("transport") or {}
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(status["received_at"])).total_seconds()
+        online = (0 <= age < 120 and transport.get("mode") == "native" and transport.get("online") is True)
+        desktop = transport.get("desktop") if isinstance(transport.get("desktop"), dict) else {}
+        return bool(online), dict(desktop)
+    except Exception:
+        return False, {}
+
+
 def check():
     import onebot_transport
     tcfg = onebot_transport.load_config()
@@ -196,126 +213,140 @@ def check():
         "extra_accounts": [],
     }
 
-    has_container = False
-    if mode != "onebot":
-        c_stat = _sh("docker inspect -f '{{.State.Status}}' %s 2>/dev/null" % CONTAINER).strip()
-        if c_stat:
-            has_container = True
-            res["container"] = c_stat
-            try:
-                cid = _sh("docker inspect -f '{{.Id}}' %s 2>/dev/null" % CONTAINER).strip()[:12]
-                res["container_id"] = cid
-                prev_cid = str(st.get("container_id") or "")
-                if prev_cid and cid and prev_cid != cid:
-                    res["container_recreated"] = True
-                    _push({"ts": now, "type": "recreated",
-                           "text": time.strftime("%H:%M:%S", time.localtime(now)),
-                           "reason": "容器被重建（%s → %s），快速登录会失效，需重新扫码"
-                                     % (prev_cid, cid)})
-            except Exception:
-                pass
-    if not has_container:
-        res["container"] = "external-onebot" if mode == "onebot" else "standalone"
-
-    log = _log_tail() if has_container else ""
-
-    # ② 登录判定：优先问 OneBot（协议层统一探活）
-    _qb = _onebot_login_info()
-    res["onebot_ok"] = bool(_qb.get("ok"))
-    res["onebot_uid"] = _qb.get("user_id") or ""
-    res["onebot_nick"] = _qb.get("nickname") or ""
-
-    # ③ 从容器日志补充掉线原因（仅当本地存在容器时）
-    def _last_pos(pattern):
-        m = None
-        for mm in re.finditer(pattern, log):
-            m = mm
-        return m
-
-    p_open = _last_pos(r"Adapter opened[^\n]*") if log else None
-    p_off = _last_pos(r"账号状态变更为离线") if log else None
-    p_qr = _last_pos(r"二维码已保存") if log else None
-    p_kick = _last_pos(r"KickedOffLine\] \[下线通知\] ([^\n]+)") if log else None
-
-    if res.get("onebot_ok"):
-        res["online"] = True
-        res["state"] = "online"
-        res["last_online_ts"] = now
-        res["offline_since"] = 0
-    else:
-        if p_qr and (not p_off or p_qr.start() > p_off.start()):
-            res["state"] = "waiting_scan"
-        elif p_off:
-            res["state"] = "offline"
-        else:
-            res["state"] = "offline"
-        if not res["offline_since"]:
+    if mode == "native":
+        online, desktop = _native_desktop_status()
+        res["container"] = "native-desktop"
+        res["onebot_ok"] = online
+        res["ws_ok"] = online
+        res["online"] = online
+        res["state"] = "online" if online else "offline"
+        res["desktop"] = desktop
+        if online:
+            res["last_online_ts"] = now
+            res["offline_since"] = 0
+        elif not res["offline_since"]:
             res["offline_since"] = now
+    else:
+        has_container = False
+        if mode != "onebot":
+            c_stat = _sh("docker inspect -f '{{.State.Status}}' %s 2>/dev/null" % CONTAINER).strip()
+            if c_stat:
+                has_container = True
+                res["container"] = c_stat
+                try:
+                    cid = _sh("docker inspect -f '{{.Id}}' %s 2>/dev/null" % CONTAINER).strip()[:12]
+                    res["container_id"] = cid
+                    prev_cid = str(st.get("container_id") or "")
+                    if prev_cid and cid and prev_cid != cid:
+                        res["container_recreated"] = True
+                        _push({"ts": now, "type": "recreated",
+                               "text": time.strftime("%H:%M:%S", time.localtime(now)),
+                               "reason": "容器被重建（%s → %s），快速登录会失效，需重新扫码"
+                                         % (prev_cid, cid)})
+                except Exception:
+                    pass
+        if not has_container:
+            res["container"] = "external-onebot" if mode == "onebot" else "standalone"
 
-    if p_kick:
-        res["reason"] = p_kick.group(1).strip()[:80]
-        _code, _desc = classify_kick(res["reason"])
-        res["reason_code"] = _code
-        res["reason_desc"] = _desc
-    kick_rows = []
-    if log:
-        for m in re.finditer(
-                r"(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})[^\n]*KickedOffLine\] \[下线通知\] ([^\n]+)", log):
-            _ts, _txt, _reason = m.group(1), m.group(2), m.group(3)
-            _code, _ = classify_kick(_reason)
-            kick_rows.append({"date": _ts, "time": _txt, "reason": _reason.strip()[:80],
-                              "code": _code})
-    res["kick_history"] = kick_rows[-12:]
-    res["kicks"] = [k["reason"] for k in kick_rows[-3:]]
+        log = _log_tail() if has_container else ""
 
-    _now_hm = None
-    try:
-        import datetime as _dt
-        _now_hm = _dt.datetime.now().strftime("%H:%M:%S")
-    except Exception:
-        pass
-    res["kicks_last_hour"] = 0
-    if kick_rows and _now_hm:
-        _latest = kick_rows[-1]
+        # ② 登录判定：优先问 OneBot（协议层统一探活）
+        _qb = _onebot_login_info()
+        res["onebot_ok"] = bool(_qb.get("ok"))
+        res["onebot_uid"] = _qb.get("user_id") or ""
+        res["onebot_nick"] = _qb.get("nickname") or ""
+
+        # ③ 从容器日志补充掉线原因（仅当本地存在容器时）
+        def _last_pos(pattern):
+            m = None
+            for mm in re.finditer(pattern, log):
+                m = mm
+            return m
+
+        p_open = _last_pos(r"Adapter opened[^\n]*") if log else None
+        p_off = _last_pos(r"账号状态变更为离线") if log else None
+        p_qr = _last_pos(r"二维码已保存") if log else None
+        p_kick = _last_pos(r"KickedOffLine\] \[下线通知\] ([^\n]+)") if log else None
+
+        if res.get("onebot_ok"):
+            res["online"] = True
+            res["state"] = "online"
+            res["last_online_ts"] = now
+            res["offline_since"] = 0
+        else:
+            if p_qr and (not p_off or p_qr.start() > p_off.start()):
+                res["state"] = "waiting_scan"
+            elif p_off:
+                res["state"] = "offline"
+            else:
+                res["state"] = "offline"
+            if not res["offline_since"]:
+                res["offline_since"] = now
+
+        if p_kick:
+            res["reason"] = p_kick.group(1).strip()[:80]
+            _code, _desc = classify_kick(res["reason"])
+            res["reason_code"] = _code
+            res["reason_desc"] = _desc
+        kick_rows = []
+        if log:
+            for m in re.finditer(
+                    r"(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})[^\n]*KickedOffLine\] \[下线通知\] ([^\n]+)", log):
+                _ts, _txt, _reason = m.group(1), m.group(2), m.group(3)
+                _code, _ = classify_kick(_reason)
+                kick_rows.append({"date": _ts, "time": _txt, "reason": _reason.strip()[:80],
+                                  "code": _code})
+        res["kick_history"] = kick_rows[-12:]
+        res["kicks"] = [k["reason"] for k in kick_rows[-3:]]
+
+        _now_hm = None
         try:
-            _t0 = _dt.datetime.strptime(_latest["time"], "%H:%M:%S")
-            _cnt = 0
-            for k in kick_rows:
-                _t = _dt.datetime.strptime(k["time"], "%H:%M:%S")
-                if (_t0 - _t).total_seconds() <= 3600:
-                    _cnt += 1
-            res["kicks_last_hour"] = _cnt
+            import datetime as _dt
+            _now_hm = _dt.datetime.now().strftime("%H:%M:%S")
         except Exception:
             pass
-
-    if has_container:
-        _last_ok = None
-        for _m in re.finditer(r"Adapter opened|适配器初始化完成", log):
-            _last_ok = _m
-        _seg = log[_last_ok.start():] if _last_ok else log
-        res["crashes"] = len(re.findall(r"Network service crashed", _seg))
-        res["crashes_total"] = len(re.findall(r"Network service crashed", log))
-
-        du = _sh("docker exec %s df -k /dev/shm 2>/dev/null | tail -1" % CONTAINER)
-        parts = du.split()
-        if len(parts) >= 4:
+        res["kicks_last_hour"] = 0
+        if kick_rows and _now_hm:
+            _latest = kick_rows[-1]
             try:
-                used_pct = int(parts[4].rstrip("%")) if len(parts) > 4 else 0
+                _t0 = _dt.datetime.strptime(_latest["time"], "%H:%M:%S")
+                _cnt = 0
+                for k in kick_rows:
+                    _t = _dt.datetime.strptime(k["time"], "%H:%M:%S")
+                    if (_t0 - _t).total_seconds() <= 3600:
+                        _cnt += 1
+                res["kicks_last_hour"] = _cnt
             except Exception:
-                used_pct = 0
-            res["shm_pct"] = used_pct
-            res["shm_used"] = "%s / %s (%s)" % (parts[2], parts[1], parts[4] if len(parts) > 4 else "")
+                pass
 
-        cfg = _sh("ls /app/napcat/config/ 2>/dev/null; ls /opt/napcat/config/ 2>/dev/null")
-        uins = set(re.findall(r"napcat_(\d{6,12})\.json", cfg))
-        _bot_uid = os.getenv("BOT_QQ_UID", "").strip()
-        extra = [u for u in uins if u != _bot_uid] if _bot_uid else []
-        res["extra_accounts"] = sorted(extra)
+        if has_container:
+            _last_ok = None
+            for _m in re.finditer(r"Adapter opened|适配器初始化完成", log):
+                _last_ok = _m
+            _seg = log[_last_ok.start():] if _last_ok else log
+            res["crashes"] = len(re.findall(r"Network service crashed", _seg))
+            res["crashes_total"] = len(re.findall(r"Network service crashed", log))
 
-    # ⑥ 通用 WS 端点可达性（支持任意 ONEBOT_WS 主机/端口）
-    res["ws_ok"] = bool(onebot_transport.tcp_endpoint_open(tcfg["ws_url"], timeout=2.0))
-    if res["online"] and not res["ws_ok"]:
-        res["state"] = "online_no_ws"
+            du = _sh("docker exec %s df -k /dev/shm 2>/dev/null | tail -1" % CONTAINER)
+            parts = du.split()
+            if len(parts) >= 4:
+                try:
+                    used_pct = int(parts[4].rstrip("%")) if len(parts) > 4 else 0
+                except Exception:
+                    used_pct = 0
+                res["shm_pct"] = used_pct
+                res["shm_used"] = "%s / %s (%s)" % (parts[2], parts[1], parts[4] if len(parts) > 4 else "")
+
+            cfg = _sh("ls /app/napcat/config/ 2>/dev/null; ls /opt/napcat/config/ 2>/dev/null")
+            uins = set(re.findall(r"napcat_(\d{6,12})\.json", cfg))
+            _bot_uid = os.getenv("BOT_QQ_UID", "").strip()
+            extra = [u for u in uins if u != _bot_uid] if _bot_uid else []
+            res["extra_accounts"] = sorted(extra)
+
+        # ⑥ 通用 WS 端点可达性（支持任意 ONEBOT_WS 主机/端口）
+        res["ws_ok"] = bool(onebot_transport.tcp_endpoint_open(tcfg["ws_url"], timeout=2.0))
+        if res["online"] and not res["ws_ok"]:
+            res["state"] = "online_no_ws"
 
     # ── 状态变化 → 写事件 ──
     prev = st.get("state") or "unknown"

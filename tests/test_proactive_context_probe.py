@@ -1,9 +1,11 @@
 import asyncio
+import json
 from collections import deque
 from pathlib import Path
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +26,28 @@ class NovelDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_named_program_clip_is_a_lookup_candidate(self):
         self.assertTrue(b._should_web_search('刷到了后会友期的片段'))
+
+    async def test_proactive_opener_uses_latest_actual_topic_across_groups(self):
+        import proactive_dm
+
+        now = time.time()
+        groups = {
+            'a': [{'user_id': '8001', 'ts': now-60, 'text': '我买了本新书', 'event_id': 'earlier'}],
+            'b': [{'user_id': '8001', 'ts': now-20, 'text': '今天手冲咖啡酸得有点过头', 'event_id': 'topic'},
+                  {'user_id': '8001', 'ts': now-1, 'text': '[sticker]', 'event_id': 'sticker'},
+                  {'user_id': '8002', 'ts': now-1, 'text': '我明天开始学做蛋糕', 'event_id': 'other'}],
+        }
+        model = AsyncMock(return_value='你冲的是什么豆子？酸到皱脸那种吗？')
+        send = AsyncMock(return_value=True)
+        with patch.object(b, 'group_message_cache', groups), patch.object(b, '_resolve_ws', return_value=object()), \
+                patch.object(b, 'call_openclaw', model), patch.object(b, 'send_private_msg', send), \
+                patch.object(b, '_world_note'), patch.object(proactive_dm, 'done'):
+            self.assertTrue(await b._send_friend_dm(object(), '8001', '茶友', '刚在群里说话', proactive_dm))
+        messages = model.await_args.args[0]
+        self.assertEqual(json.loads(messages[-1]['content'])['材料']['原话'], '今天手冲咖啡酸得有点过头')
+        self.assertNotIn('刚在群里说话', messages[-1]['content'])
+        self.assertNotIn('学做蛋糕', str(messages))
+        self.assertEqual(send.await_args.kwargs['evidence'], ['topic'])
 
 
 if __name__=='__main__':unittest.main()

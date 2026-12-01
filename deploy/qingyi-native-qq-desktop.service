@@ -1,0 +1,19 @@
+[Unit]
+Description=Qingyi QQ private desktop
+Wants=network-online.target
+After=network-online.target qingyi-native-qq-lab.service
+Conflicts=qingyi-native-qq-lab.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=15s
+Restart=always
+RestartSec=5s
+ExecStart=/usr/bin/unshare --mount --propagation private /bin/sh /opt/qingyi-native-qq-lab/code/desktop/qq_native/cloud_session.sh /opt/qingyi-native-qq-lab /var/lib/qingyi-native-qq-lab qqnative-lab 173
+
+[Install]
+WantedBy=multi-user.target

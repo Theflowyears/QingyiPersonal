@@ -294,7 +294,8 @@ class WiringTests(unittest.IsolatedAsyncioTestCase):
             return user_text
 
         async def fake_call(messages, **kw):
-            captured["prompt"] = messages[-1]["content"]
+            captured["prompt"] = "\n".join(m["content"] for m in messages if m["role"] == "system")
+            self.assertEqual(messages[-1]["content"], text)
             return answer
 
         self.addCleanup(b.histories.pop, key, None)
@@ -408,7 +409,7 @@ class NoFakeBlindnessTests(unittest.IsolatedAsyncioTestCase):
             return user_text
 
         async def fake_call(messages, **kw):
-            captured["prompt"] = str(messages[-1].get("content", ""))
+            captured["prompt"] = "\n".join(m["content"] for m in messages if m["role"] == "system")
             return "哦哟，你这是撑不住了。"
 
         self.addCleanup(b.histories.pop, key, None)

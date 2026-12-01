@@ -15,6 +15,7 @@ import time
 import reply_policy
 from outgoing_sanitize import echoes_prompt
 from reply_text import _is_silence
+from self_correct import audit, record
 
 
 _QUESTION_TAIL_RE = re.compile(r"[?？]|吗|呢|什么|啥|谁|哪|怎么|为啥|多少|几点|是不是|能不能|可不可以|行不行")
@@ -77,6 +78,13 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             trace["guards"].append("rewrite_unavailable")
             return ""
 
+    def clean_draft(draft):
+        cleaned, hits = audit(draft)
+        if hits:
+            record(hits, draft)
+            trace["guards"].append("self_correct:" + ",".join(hits))
+        return cleaned
+
     # ── Stage 1 · Zero-LLM Hard Clean ───────────────────────────────
     try:
         if echoes_prompt(cur, messages, injected=injected):
@@ -84,6 +92,8 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             cur = ""
     except Exception:
         pass
+    if cur and not _is_silence(cur):
+        cur = clean_draft(cur)
 
     if cur and not _is_silence(cur) and callable(fix_inversion_fn):
         try:
@@ -104,6 +114,13 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             pass
 
     # ── Stage 2 · Shared Single-Rewrite LLM Gate ────────────────────
+    if directed and group_id is None and not task_now and messages and not image_urls and not cur.strip():
+        turns = [m for m in messages if m.get("role") != "system"][-5:]
+        cur = await _counted_call(
+            [{"role": "system", "content": "接着最后一条消息，像平时聊天那样直接说一句。"}, *turns],
+            max_tokens=160, timeout=4, chat_fast=True, internal=True,
+        ) or ""
+        stage2_modified = bool(cur)
     # Priority 1: Attribution & semantic repair (only invokes model if cross_check / needs_review flags)
     if dialogue_state and not long_output and cur and not _is_silence(cur):
         try:
@@ -173,7 +190,7 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             prev = cur
             guarded = reply_review.guard_experience(
                 cur, text, history, session=session, speaker_id=speaker_id,
-                include_life=bool(self_ask),
+                include_life=True,
             )
             if guarded != prev:
                 cur = guarded
@@ -222,21 +239,17 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
         except Exception:
             pass
 
+    if stage2_modified and cur and not _is_silence(cur):
+        cur = clean_draft(cur)
+
     if directed and is_q:
-        try:
-            import self_correct
-            if not _is_silence(cur) and cur:
-                orig = cur
-                cur, hits = self_correct.audit(orig)
-                if hits:
-                    self_correct.record(hits, orig)
-                    trace["guards"].append("self_correct:" + ",".join(hits))
-        except Exception:
-            pass
         if not str(cur or "").strip() or _is_silence(cur):
             cur = reply_policy.DIRECT_UNANSWERED
             trace["outcome"] = "recovered"
             trace["guards"].append("directed_fallback")
+    elif directed and group_id is None and (not cur.strip() or _is_silence(cur)):
+        cur = reply_policy.EMPTY_PRIVATE
+        trace["outcome"] = "recovered"
     elif not str(cur or "").strip() or _is_silence(cur):
         trace["outcome"] = "silence"
 

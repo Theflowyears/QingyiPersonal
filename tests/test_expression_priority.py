@@ -13,11 +13,11 @@ class ExpressionPriorityTests(unittest.TestCase):
             self.assertEqual(b._reply_tone_hint(),("实时提示","emotion"))
             rnd.assert_not_called()
 
-    def test_inactive_emotion_keeps_existing_surface_rhythm(self):
-        with mock.patch("expression_gate.reply_tone",return_value=("","surface")):
-            block, source = b._reply_tone_hint()
-            self.assertIn("表达节奏参考",block)
-            self.assertEqual(source,"surface")
+    def test_inactive_emotion_does_not_supply_a_synthetic_mood(self):
+        with mock.patch("expression_gate.reply_tone",return_value=("","surface")), \
+             mock.patch.object(b.random,"random") as rnd:
+            self.assertEqual(b._reply_tone_hint(),("","surface"))
+            rnd.assert_not_called()
 
     def test_fact_arbitration_precedes_style(self):
         text=cp.render(cp.plan("那不是你在嫌热吗",scene="group"))

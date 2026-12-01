@@ -474,7 +474,8 @@ def acquire_round_lock():
         os.makedirs(_ops_dir(), exist_ok=True)
     except OSError as e:
         return False, {"error": type(e).__name__}
-    payload = json.dumps({"at": time.time(), "holder": os.getenv("OPS_ROUND_HOLDER", "cron")})
+    holder = os.getenv("OPS_ROUND_HOLDER", "cron")
+    payload = json.dumps({"at": time.time(), "holder": holder})
     for _ in range(2):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -482,8 +483,8 @@ def acquire_round_lock():
             prev = _read_lock()
             age = time.time() - float(prev.get("at") or 0)
             if prev and age < _lock_ttl_minutes() * 60:
-                if age <= _LOCK_GRACE_SECONDS:
-                    # 自己刚才拿的锁：续期放行，别把同一轮关在门外。
+                if age <= _LOCK_GRACE_SECONDS and str(prev.get("holder") or "") == str(holder):
+                    # 只有同一个持有者在宽限期内重入才允许续期，不同竞争者一律拒绝。
                     try:
                         with open(path, "w", encoding="utf-8") as f:
                             f.write(payload)
@@ -505,9 +506,18 @@ def acquire_round_lock():
     return False, {"error": "lock_contended"}
 
 
-def release_round_lock():
+def release_round_lock(force=False):
+    path = _lock_path()
+    if not os.path.exists(path):
+        return False
+    prev = _read_lock()
+    holder = os.getenv("OPS_ROUND_HOLDER", "cron")
+    if not force and prev:
+        age = time.time() - float(prev.get("at") or 0)
+        if age < _lock_ttl_minutes() * 60 and str(prev.get("holder") or "") != str(holder):
+            return False
     try:
-        os.remove(_lock_path())
+        os.remove(path)
         return True
     except OSError:
         return False

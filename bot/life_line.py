@@ -55,6 +55,12 @@ BEATS = (
         ("赖了一会儿床", "被窝里还留着昨天的温度"),
         ("推开窗", "早上的风是湿的"),
         ("洗了把脸", "镜子里头发翘着一撮"),
+        ("醒得比闹钟早", "盯着天花板发了十分钟呆"),
+        ("坐起来喝了半杯凉水", "嗓子总算润开"),
+        ("翻了个身摸手机看时间", "天光刚透进窗缝"),
+        ("听见对面楼有人关门上班", "自己翻身又捂了捂被子"),
+        ("去厨房把水烧上", "等着水开的时候靠在门框上打呵欠"),
+        ("披了件外套去阳台", "晨风吹过来还有点凉"),
     )),
     (7.5, 11.0, "morning", "上午", (
         ("煮了碗白粥", "配一碟咸菜，吃得很慢"),
@@ -63,6 +69,12 @@ BEATS = (
         ("把昨天换的衣服洗了", "阳台上挂了一排，风一吹就撞在一起"),
         ("排队买了杯冻柠茶", "冰化得比想象中快"),
         ("把屋子扫了一遍", "扫帚底下攒出一小堆灰"),
+        ("蒸了碗热腾腾的白米饭", "拌了点酱油就觉得很满足"),
+        ("坐在书桌前咬笔头", "日光斜斜地照到桌面一角"),
+        ("下楼买了份肠粉", "花生酱跟甜酱混在一起特别香"),
+        ("收拾了一下床头", "把滚到墙角的抱枕捞了回来"),
+        ("去茶餐厅打包了热奶茶", "走回来半路差点被风吹乱头发"),
+        ("在阳台上扒着栏杆看街景", "楼下大叔拎着鸟笼走过去"),
     )),
     (11.0, 13.5, "noon", "中午", (
         ("中午随便吃了点", "剩饭加了个蛋，也挺香"),
@@ -71,6 +83,12 @@ BEATS = (
         ("去便利店买了瓶水", "收银台前排了三个人"),
         ("把碗洗了", "水有点凉"),
         ("翻了翻手机", "没什么要紧的，又放下了"),
+        ("盛了一大碗白米饭配炒青菜", "吃得干干净净"),
+        ("中午太阳晒得阳台上暖烘烘的", "差点站在那儿打瞌睡"),
+        ("点了个烧腊饭", "多要了半勺葱油拌饭"),
+        ("趴在桌上歇了一会儿", "脑袋里空空的什么都没想"),
+        ("切了个苹果啃", "汁水溅到手指上黏糊糊的"),
+        ("在客厅溜达了两圈消食", "顺手把散着的拖鞋摆齐"),
     )),
     (13.5, 17.0, "afternoon", "下午", (
         ("下午没什么事", "把窗帘拉开，屋里亮了一点"),
@@ -79,6 +97,12 @@ BEATS = (
         ("在楼下坐了一会儿", "看几只猫在台阶上晒太阳"),
         ("把冰箱翻了一遍", "找出一盒快过期的酸奶，喝了"),
         ("睡了个短觉", "醒来屋里已经暗了一半"),
+        ("窝在椅子里刷了一会儿视频", "笑完发现腿都有点麻"),
+        ("下楼拿了个小包裹", "顺便吹了会儿海风"),
+        ("用热水泡了杯乌龙茶", "茶叶慢慢散开看着挺解压"),
+        ("突然很想吃热乎的鸡蛋仔", "下楼转了一圈买回来边走边吃"),
+        ("把柜子里的零食理了一遍", "居然翻出半包忘了吃的薯片"),
+        ("靠在窗边看云挪来挪去", "一个钟不知不觉就过去了"),
     )),
     (17.0, 20.0, "evening", "傍晚", (
         ("天开始暗", "街上的灯一盏一盏亮"),
@@ -87,6 +111,12 @@ BEATS = (
         ("等电梯等了很久", "电梯里有人抱着一袋菜"),
         ("把白天买的东西归好", "冰箱一下塞满了"),
         ("给老爸留了一碗汤", "放在锅里温着"),
+        ("傍晚风里带了一点凉意", "把阳台窗户顺手拉小了半截"),
+        ("厨房里飘出隔壁家炒菜的香味", "弄得自己也嘴馋起来"),
+        ("开灯之后屋里一下子暖和下来", "窗外天边还剩一点橘色"),
+        ("煮了点热汤面加青菜", "呼噜呼噜全喝光了"),
+        ("在楼下遇到邻居家小狗散步", "尾巴摇得像螺旋桨"),
+        ("天黑下来懒得出门", "抓了一把小零食窝回房间"),
     )),
     (20.0, 23.5, "night", "夜里", (
         ("洗完澡出来", "头发还滴着水"),
@@ -95,6 +125,12 @@ BEATS = (
         ("看了会儿电视", "没看进去，一直在想别的"),
         ("量了下身高", "还是一米五五，一点没长"),
         ("听见雨点打在空调外机上", "一阵一阵的"),
+        ("窝在床上抱着被子滚了两圈", "尾巴尖翘起来晃啊晃"),
+        ("夜里肚子突然有点咕噜叫", "在厨房和被窝之间挣扎了三分钟"),
+        ("关了大灯只留一盏小台灯", "屋里影子拉得长长的"),
+        ("戴着耳机听了几首老歌", "听着听着人就静下来"),
+        ("擦完润唇膏趴在枕头上发呆", "思考明天要不要早起"),
+        ("翻出以前的旧照片看了两眼", "自己莫名其妙傻笑了一下"),
     )),
     (23.5, 26.0, "late", "睡前", (
         ("准备睡了", "把灯关到只留一盏小的"),
@@ -103,6 +139,12 @@ BEATS = (
         ("窗外安静下来", "只有远处偶尔过一辆车"),
         ("把明天的闹钟定了", "比今天早十分钟"),
         ("翻了个身", "被子被压出一道褶子"),
+        ("把空调温度调高了一度", "缩进被窝只露半个脑袋"),
+        ("睡前偷偷喝了一小口温水", "明天可不能水肿"),
+        ("半梦半醒听见楼下风声", "裹紧被子继续迷糊"),
+        ("把散在床头的耳机线绕好", "眼睛已经快睁不开了"),
+        ("在黑暗里伸了个长长的懒腰", "脚趾头都绷直了"),
+        ("眼皮直打架", "再刷最后两分钟手机就真的睡"),
     )),
 )
 
@@ -831,6 +873,12 @@ def _format_hk_weather_summary(w):
 
 async def fetch_hk_weather():
     """获取香港实时天气与预测：优先香港天文台开放数据，失败退回 wttr.in。"""
+    if home_context.home_city() not in ("香港", "Hong Kong"):
+        from local_weather import get
+        weather = await get(home_context.home_city())
+        if weather:
+            return {**weather, "summary": _format_hk_weather_summary({**weather, "forecast": ""})}
+        return weather
     import httpx
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
@@ -933,6 +981,13 @@ def _sanitize_local_line(text):
     return line[:78]
 
 
+_HK_LOCAL_KEYWORDS = (
+    "香港", "港岛", "九龙", "新界", "维港", "港铁", "天文台", "离岸",
+    "东铁", "屯马", "旺角", "尖沙咀", "铜锣湾", "中环", "沙田", "荃湾",
+    "天晴", "多云", "骤雨", "台风", "雷暴", "季候风",
+)
+
+
 async def fetch_hk_local_events(weather=None):
     """收集少量香港本地当日动向与天气提醒，作为她的生活底色。"""
     items = []
@@ -951,7 +1006,10 @@ async def fetch_hk_local_events(weather=None):
         for row in (sr.get("results") or []):
             title = str(row.get("title") or "").strip()
             snippet = str(row.get("snippet") or "").strip()
-            combined = _sanitize_local_line(title or snippet)
+            raw = title or snippet
+            if not any(kw in raw for kw in _HK_LOCAL_KEYWORDS):
+                continue
+            combined = _sanitize_local_line(raw)
             if combined and combined not in items:
                 items.append(combined)
             if len(items) >= 3:
@@ -959,6 +1017,15 @@ async def fetch_hk_local_events(weather=None):
     except Exception:
         pass
     return items[:3]
+
+
+def _ambient_period(now_dt):
+    h = int(now_dt.hour)
+    if h < 12:
+        return "am"
+    if h < 18:
+        return "pm"
+    return "eve"
 
 
 async def refresh_ambient(force=False):
@@ -974,6 +1041,7 @@ async def refresh_ambient(force=False):
     now_dt = datetime.now(tz)
     now_ts = now_dt.timestamp()
     today = _day_key(now_dt)
+    period = _ambient_period(now_dt)
     data = load_ambient()
     same_day = str(data.get("day") or "") == today
     updated = False
@@ -992,7 +1060,7 @@ async def refresh_ambient(force=False):
             summary = str(fetched.get("summary") or "").strip()
             if summary:
                 record([{
-                    "beat": "ambient_weather",
+                    "beat": "ambient_weather:" + period,
                     "at": now_ts,
                     "kind": "ambient_weather",
                     "source": "observed",
@@ -1012,7 +1080,7 @@ async def refresh_ambient(force=False):
         updated = True
         if evts:
             record([{
-                "beat": "ambient_local",
+                "beat": "ambient_local:" + period,
                 "at": now_ts,
                 "kind": "ambient_local",
                 "source": "observed",
@@ -1040,6 +1108,9 @@ def get_ambient_weather(max_age=None):
         return None
     weather = data.get("weather")
     if not isinstance(weather, dict) or not weather.get("summary"):
+        return None
+    if weather.get("city") != home_context.home_city() or (
+            weather.get("source") == "hko" and home_context.home_city() not in ("香港", "Hong Kong")):
         return None
     age = time.time() - float(data.get("weather_ts") or 0.0)
     if age > ttl:
@@ -1117,6 +1188,128 @@ def render_ambient_block(*, include_weather=True, include_local=True, include_to
     header = "【你居住地（香港）今天的环境与本地近况 · 你本来就知道】"
     tail = "这些是你日常已经知道的事情；对方没问到就不用主动硬塞，问到了直接自然答出来，不许说「我查一下」「稍等」。"
     return "\n".join([header] + parts + [tail])
+
+
+_BEAT_BOUNDS = {beat_id: (float(start_h), float(end_h), name)
+                for start_h, end_h, beat_id, name, _pool in BEATS}
+
+
+def current_beat_id(now=None):
+    """Return `(beat_id, label)` for the Hong Kong wall-clock hour at `now`."""
+    moment = now if isinstance(now, datetime) else (
+        datetime.fromtimestamp(float(now), tz=_tz()) if now is not None else datetime.now(_tz())
+    )
+    h = moment.hour + moment.minute / 60.0
+    if h < 5.5:
+        h += 24.0
+    for start_h, end_h, beat_id, name, _pool in BEATS:
+        if start_h <= h < end_h:
+            return beat_id, name
+    return "late", "睡前"
+
+
+def _beat_is_timely(beat_id, now_dt, max_overdue_hours=1.2):
+    """Return True if `beat_id` is current or ended within `max_overdue_hours`."""
+    key = str(beat_id or "").split(":", 1)[0]
+    bounds = _BEAT_BOUNDS.get(key)
+    if not bounds:
+        return True
+    start_h, end_h, _ = bounds
+    h = now_dt.hour + now_dt.minute / 60.0
+    if h < 5.5:
+        h += 24.0
+    # Active beat or recently ended within tolerance
+    return (start_h <= h) and ((h - end_h) <= float(max_overdue_hours))
+
+
+def _text_mismatches_hour(text, now_dt):
+    """Return True if routine text explicitly names a past/mismatched time of day."""
+    t = str(text or "")
+    h = now_dt.hour + now_dt.minute / 60.0
+    if any(w in t for w in ("清晨", "早上", "早起", "上午")) and h >= 13.0:
+        return True
+    if "中午" in t and (h < 10.5 or h >= 16.0):
+        return True
+    if "下午" in t and (h < 12.0 or h >= 18.0):
+        return True
+    if "傍晚" in t and (h < 16.0 or h >= 21.5):
+        return True
+    return False
+
+
+def fresh_topic_candidates(group_id, *, now=None, used_ids=(), limit=4):
+    """Pick time-appropriate, unconsumed life/ambient candidates for idle chat."""
+    now_dt = now if isinstance(now, datetime) else (
+        datetime.fromtimestamp(float(now), tz=_tz()) if now is not None else datetime.now(_tz())
+    )
+    now_ts = now_dt.timestamp()
+    used = {str(x) for x in (used_ids or ()) if str(x or "").strip()}
+    sid = ("group:" + str(group_id)) if group_id is not None else None
+    lives = recent_lives(limit=16, days=1, session_id=sid)
+    out = []
+    seen_weather = False
+    for life in lives:
+        eid = str(life.get("event_id") or "")
+        if eid and eid in used:
+            continue
+        kind = str(life.get("kind") or "")
+        beat = str(life.get("beat") or "")
+        at = float(life.get("at") or 0.0)
+        text = str(life.get("text") or "")
+        if kind == "interaction":
+            continue
+        if kind == "ambient_weather":
+            if seen_weather or (now_ts - at) > 4 * 3600:
+                continue
+            seen_weather = True
+            out.append(life)
+        elif kind in ("ambient_local", "heard", "reading", "reading_embodied"):
+            if (now_ts - at) <= 12 * 3600:
+                out.append(life)
+        elif kind == "routine":
+            # Block stale beats and time-of-day mismatches, while keeping brand-new fixtures (<10m) valid
+            if (now_ts - at) > 14 * 3600:
+                continue
+            if _text_mismatches_hour(text, now_dt):
+                continue
+            if _beat_is_timely(beat, now_dt, max_overdue_hours=1.2) or 0 <= (now_ts - at) <= 600:
+                out.append(life)
+        if len(out) >= int(limit):
+            break
+    return out
+
+
+def render_living_snippet(session_id=None, *, now=None, max_chars=140):
+    """Short 1-2 line present-moment Hong Kong life & weather feel for natural chat."""
+    if not home_context.enabled():
+        return ""
+    now_dt = now if isinstance(now, datetime) else (
+        datetime.fromtimestamp(float(now), tz=_tz()) if now is not None else datetime.now(_tz())
+    )
+    beat_id, label = current_beat_id(now=now_dt)
+    parts = []
+    try:
+        w = get_ambient_weather()
+        if isinstance(w, dict) and w.get("summary"):
+            parts.append(str(w["summary"]).split("。", 1)[0][:48])
+    except Exception:
+        pass
+    try:
+        gid = None
+        if session_id and str(session_id).startswith("group:"):
+            gid = str(session_id).split(":", 1)[1]
+        cands = fresh_topic_candidates(gid, now=now_dt, limit=2)
+        for c in cands:
+            if c.get("kind") == "routine" and c.get("text"):
+                parts.append(str(c["text"])[:48])
+                break
+    except Exception:
+        pass
+    if not parts:
+        return ""
+    body = "；".join(parts)
+    snippet = f"【此刻（{now_dt.strftime('%H:%M')} · {label}）】{body}"
+    return snippet[: int(max_chars)]
 
 
 def tick(*, now=None, sources=None, interactions=None):

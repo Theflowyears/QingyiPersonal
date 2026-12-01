@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from collections import deque
 from unittest.mock import AsyncMock, patch
@@ -133,6 +134,52 @@ class PromptScopeTests(unittest.TestCase):
     def test_image_analysis_does_not_turn_honest_uncertainty_into_a_catchphrase(self):
         text = '这张字太小，我看不清右下角，可以放大那块吗？'
         self.assertEqual(b._scrub_scene_answer(text, 'group'), text)
+
+
+class SpokenTurnTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_and_group_keep_user_text_separate_from_background(self):
+        current = '我也痛苦'
+        for group_id in (None, '771933'):
+            with self.subTest(group_id=group_id), tempfile.TemporaryDirectory() as root, \
+                    patch.dict(os.environ, {'DATA_DIR': root}):
+                key = 'private-user-771934' if group_id is None else 'group-' + group_id
+                old = '昨晚在聊一个早已说完的电影'
+                recent = '这周好几件事堆在一起'
+                b.histories[key] = deque([('user', old), ('user', recent), ('assistant', '[sticker]')])
+                self.addCleanup(b.histories.pop, key, None)
+                self.addCleanup(b._PENDING_DELIVERIES.pop, key, None)
+                self.addCleanup(b.STICKER_WISH.pop, key, None)
+                now = time.time()
+                for role, content, at in [('user', old, now-9000), ('user', recent, now-10),
+                                          ('assistant', '[sticker]', now-4)]:
+                    history_log.append(key, role, content, at)
+                model = AsyncMock(return_value='好几件事一块儿压过来，是挺不好受的。[sticker]')
+                with patch.object(b, 'call_openclaw', model), patch.object(b, 'save_histories'):
+                    answer = await b.ask_openclaw(key, current, group_id=group_id, speaker_id='771934')
+                messages = model.await_args_list[0].args[0]
+                self.assertEqual({'role': 'user', 'content': current}, messages[-1])
+                self.assertIn('先放下揶揄', '\n'.join(m['content'] for m in messages if m['role'] == 'system'))
+                if group_id is None:
+                    history = [m['content'] for m in messages[:-1] if m['role'] != 'system']
+                    self.assertEqual(history, [recent])
+                self.assertEqual('好几件事一块儿压过来，是挺不好受的。', answer)
+                self.assertNotIn(key, b.STICKER_WISH)
+
+    async def test_placeholder_only_reply_reuses_one_rewrite_with_real_turns(self):
+        import reply_postprocess
+
+        messages = [
+            {'role': 'system', 'content': '本轮普通聊天的背景和写法'},
+            {'role': 'user', 'content': '刚下班脑子还是停不下来'},
+            {'role': 'user', 'content': '有点难受'},
+        ]
+        model = AsyncMock(return_value='下班了还缓不过来，挺累的。')
+        answer, trace = await reply_postprocess.run('[sticker]', {
+            'text': '有点难受', 'directed': True, 'messages': messages, 'call_model': model,
+        })
+        self.assertEqual(answer, '下班了还缓不过来，挺累的。')
+        self.assertEqual(trace['llm_rewrites'], 1)
+        self.assertEqual(model.await_args.args[0][1:], messages[1:])
 
 
 if __name__ == '__main__':

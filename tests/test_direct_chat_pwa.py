@@ -91,7 +91,7 @@ class DirectChatCoreAndWorkerTests(unittest.IsolatedAsyncioTestCase):
         async def fake_ask(user_key, text, **kwargs):
             inspect.signature(orig_ask).bind(user_key, text, **kwargs)
             seen_calls.append((user_key, text, kwargs))
-            self.assertIn("独立专属直连通道", kwargs.get("context_note") or "")
+            self.assertEqual("", kwargs.get("context_note"))
             bridge.STICKER_WISH[user_key] = "sid999"
             bridge._PENDING_DELIVERIES[user_key] = {"text": "当然可以呀。"}
             return "当然可以呀。[斗图:sid999] 我一直在。"
@@ -149,18 +149,14 @@ class DirectChatCoreAndWorkerTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(bridge._pick_city("吃啦，今天你那天气怎么样"), "香港")
 
-        dc.enqueue_user_message("吃啦，今天你那天气怎么样")
-        seen_prompts = []
-
-        async def fake_model(msgs, **kw):
-            seen_prompts.append("\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict)))
-            return "我这边香港今晚多云，大概21度，风挺舒服的。"
+        dc.enqueue_user_message("今天你那天气怎么样呀")
 
         orig_masters = set(bridge.MASTER_QQ_IDS)
         bridge.MASTER_QQ_IDS = {"1000000001"}
         bridge.histories.pop("private-user-1000000001", None)
         try:
-            with patch.object(bridge, "call_openclaw", side_effect=fake_model), \
+            with patch.dict(os.environ, {"MASTER_WEATHER_CITY": ""}), \
+                    patch.object(bridge, "call_openclaw", new=AsyncMock()) as model, \
                     patch.object(bridge, "_fetch_weather", new=AsyncMock()) as fw, \
                     patch.object(bridge, "_begin_lookup") as bl:
                 await bridge.process_direct_chat_requests()
@@ -169,13 +165,37 @@ class DirectChatCoreAndWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         fw.assert_not_awaited()
         bl.assert_not_called()
-        self.assertTrue(seen_prompts)
-        self.assertIn("香港现在约 21°C", seen_prompts[0])
+        model.assert_not_awaited()
         snap = dc.snapshot()
         assistants = [m for m in snap["messages"] if m["role"] == "assistant"]
         self.assertEqual(len(assistants), 1)
-        self.assertIn("21度", assistants[0]["text"])
+        self.assertTrue(assistants[0]["text"].startswith("我这边（香港）"))
+        self.assertIn("21℃", assistants[0]["text"])
         self.assertNotIn("稍等", assistants[0]["text"])
+
+    async def test_pwa_weather_delivers_home_before_verified_owner_reminder(self):
+        import direct_chat as dc
+        import life_line
+        from unittest.mock import AsyncMock, patch
+
+        dc.enqueue_user_message("今天你那天气怎么样呀")
+        home = {"city": "香港", "now_temp": 22, "desc": "多云"}
+        other = {"city": "厦门", "now_temp": 10, "feels": 8}
+        bridge.histories.pop("private-user-1000000001", None)
+        with patch.dict(os.environ, {"MASTER_WEATHER_CITY": "厦门"}), \
+             patch.object(bridge, "MASTER_QQ_IDS", {"1000000001"}), \
+             patch.object(life_line, "get_ambient_weather", return_value=home), \
+             patch.object(bridge, "_fetch_weather", new=AsyncMock(return_value=other)) as fetch, \
+             patch.object(bridge, "call_openclaw", new=AsyncMock()) as model:
+            await bridge.process_direct_chat_requests()
+        fetch.assert_awaited_once_with("厦门", session="private-user-1000000001", visibility="private")
+        model.assert_not_awaited()
+        replies = [m["text"] for m in dc.snapshot()["messages"] if m["role"] == "assistant"]
+        self.assertTrue(replies[0].startswith("我这边（香港），现在 22℃"), replies)
+        comparison = "".join(replies)
+        self.assertLess(comparison.index("22℃"), comparison.index("10℃"))
+        self.assertIn("你那边（厦门）", comparison)
+        self.assertIn("穿暖一点", comparison)
 
     async def test_home_nearby_events_answer_without_web_search(self):
         import datetime as _dt

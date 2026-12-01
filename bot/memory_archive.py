@@ -63,7 +63,7 @@ def archive_stale(store="group_facts", group_id="", unused_days=30, min_age_days
         ents = g.get("entries") or []
         for e in ents:
             scanned += 1
-            if str(e.get("status") or ACTIVE) == ARCHIVED:
+            if str(e.get("status") or ACTIVE) != ACTIVE:
                 continue
             ts = float(e.get("ts") or 0)
             if ts > born_cut:
@@ -81,7 +81,8 @@ def archive_stale(store="group_facts", group_id="", unused_days=30, min_age_days
                 break
         if archived:
             g["updated"] = now
-            gms._save(data)
+            if not gms._save(data):
+                return {"ok": False, "archived": 0, "scanned": scanned, "reason": "save_failed"}
             gms._INDEX["sig"] = None         # 让索引按新状态重建
         return {"ok": True, "archived": archived, "scanned": scanned,
                 "group_id": str(group_id)}
@@ -108,7 +109,8 @@ def revive(store="group_facts", group_id="", key=""):
                 e["status"] = ACTIVE
                 e["revived"] = int(e.get("revived") or 0) + 1
                 e["revived_at"] = time.time()
-                gms._save(data)
+                if not gms._save(data):
+                    return False
                 gms._INDEX["sig"] = None
                 print("[归档] 复活群事实 %s（第 %d 次）" % (eid, e["revived"]), flush=True)
                 return True

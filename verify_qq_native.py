@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -27,6 +28,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--linux-lab", action="store_true",
                         help="Stage Ubuntu desktop components in a temporary test namespace.")
+    parser.add_argument("--space-rounds", type=int, default=12, metavar="1–64",
+                        help="Number of repeated private publish checks in the isolated Linux fixture.")
     parser.add_argument("--official-qq", action="store_true",
                         help="Include a fresh official Linux QQ login-page probe in --linux-lab.")
     parser.add_argument("--official-package", type=Path, help="Use an existing official DEB.")
@@ -38,7 +41,22 @@ def main(argv=None):
     parser.add_argument("--state", type=Path, help="Durable journal for explicitly applied plans.")
     parser.add_argument("--require-live", action="store_true",
                         help="Require live reads or fresh native submission receipts for all plans.")
+    parser.add_argument("--replay-trace", type=Path, help="Verify a content-free capture using synthetic events.")
     options = parser.parse_args(argv)
+    if not 1 <= options.space_rounds <= 64:
+        parser.error("--space-rounds must be between 1 and 64.")
+    if options.replay_trace:
+        if any((options.linux_lab, options.official_qq, options.official_package, options.official_sha256,
+                options.live_pid, options.plan, options.apply, options.state, options.require_live)):
+            parser.error("--replay-trace is an isolated replay mode.")
+        from bot.onebot_trace import replay
+        from bot.onebot_transport import message_segments
+        try:
+            print(json.dumps(replay(options.replay_trace, message_segments), sort_keys=True))
+            return 0
+        except (OSError, ValueError) as exc:
+            print("Trace replay failed: " + str(exc), file=sys.stderr)
+            return 1
     if options.official_package or options.official_sha256:
         if (not options.official_qq or not options.official_package
                 or not re.fullmatch(r"[a-fA-F0-9]{64}", options.official_sha256 or "")):
@@ -55,6 +73,7 @@ def main(argv=None):
              str(options.official_package.resolve()) if options.official_package else "",
              (options.official_sha256 or "").lower()],
             cwd=ROOT,
+            env={**os.environ, "QQ_NATIVE_SPACE_ROUNDS": str(options.space_rounds)},
         )
     if (options.live_pid is not None and options.live_pid <= 0) or (options.plan and not options.live_pid):
         parser.error("Live plans require a positive --live-pid.")
@@ -87,6 +106,27 @@ def main(argv=None):
         if not native.get("verified"):
             raise DesktopError("Native window test did not verify read-back.")
         report["native"] = {"status": "verified", **native}
+        process = subprocess.run(
+            [sys.executable, "-B", "-m", "desktop.qq_native", "transport-smoke"],
+            cwd=ROOT, capture_output=True, encoding="utf-8", timeout=90, check=False,
+        )
+        if process.returncode:
+            raise DesktopError(process.stderr.strip() or "Native transport test failed.")
+        transport = json.loads(process.stdout.splitlines()[-1])
+        if not transport.get("verified"):
+            raise DesktopError("Native transport did not verify private and group replies.")
+        report["transport"] = transport
+        if sys.platform == "linux":
+            process = subprocess.run(
+                [sys.executable, "-B", "-m", "desktop.qq_native", "space-smoke", "--rounds",
+                 str(options.space_rounds)],
+                cwd=ROOT, capture_output=True, encoding="utf-8", timeout=90, check=False,
+            )
+            if process.returncode:
+                raise DesktopError(process.stderr.strip() or "Native private space verification failed.")
+            report["space"] = json.loads(process.stdout.splitlines()[-1])
+            if not report["space"].get("verified"):
+                raise DesktopError("Native private space did not verify publish, edit and replay.")
     except (DesktopError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         report["native"]["error"] = str(exc)
         print(json.dumps(report, sort_keys=True))

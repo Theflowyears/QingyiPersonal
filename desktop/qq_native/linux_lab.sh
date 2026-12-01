@@ -18,7 +18,7 @@ prepare_session() {
             --object-path /org/a11y/atspi/registry \
             --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
             cd "$repository"
-            "$interpreter" -B verify_qq_native.py
+            "$interpreter" -B verify_qq_native.py --space-rounds "${QQ_NATIVE_SPACE_ROUNDS:-12}"
             return
         fi
         sleep 0.15
@@ -48,6 +48,14 @@ prepare_display() {
     export LD_LIBRARY_PATH="$root/usr/lib/$(uname -m)-linux-gnu"
     export XDG_DATA_DIRS="$root/usr/share:/usr/share"
     export HOME="$lab/home" XDG_RUNTIME_DIR="$lab/runtime"
+    export XAUTHORITY="$XDG_RUNTIME_DIR/Xauthority" QQ_NATIVE_VERIFY_PASTE=1
+    "$interpreter" -B -c '
+import secrets, struct, sys
+with open(sys.argv[1], "xb") as stream:
+    stream.write(struct.pack("!H", 65535))
+    for field in (b"", b"", b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16)):
+        stream.write(struct.pack("!H", len(field)) + field)
+' "$XAUTHORITY"
     export LC_ALL=C.UTF-8 GSETTINGS_BACKEND=memory
     if [ -d "$root/usr/share/glib-2.0/schemas" ]; then
         export GSETTINGS_SCHEMA_DIR="$root/usr/share/glib-2.0/schemas"
@@ -56,7 +64,7 @@ prepare_display() {
     fi
     keymaps=/usr/share/X11/xkb
     [ ! -d "$root/usr/share/X11/xkb" ] || keymaps=$root/usr/share/X11/xkb
-    Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -xkbdir "$keymaps" \
+    Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -auth "$XAUTHORITY" -xkbdir "$keymaps" \
         3>"$lab/display" >"$lab/display.log" 2>&1 &
     display_pid=$!
     trap 'kill "$display_pid" 2>/dev/null || true' EXIT
@@ -71,10 +79,12 @@ prepare_display() {
                 chmod 710 "$lab"
                 chmod 755 "$lab/root" "$lab/vendor"
                 install -d -m 700 -o nobody -g nogroup "$lab/vendor-home" "$lab/vendor-runtime"
+                install -m 600 -o nobody -g nogroup "$XAUTHORITY" "$lab/vendor-runtime/Xauthority"
                 chmod 4755 "$sandbox"
                 trap 'chmod 755 "$sandbox"; kill "$display_pid" 2>/dev/null || true' EXIT
                 setpriv --reuid=nobody --regid=nogroup --clear-groups \
                     env HOME="$lab/vendor-home" XDG_RUNTIME_DIR="$lab/vendor-runtime" \
+                    XAUTHORITY="$lab/vendor-runtime/Xauthority" \
                     dbus-run-session -- /bin/sh "$0" vendor "$lab" "$interpreter" "$repository"
             fi
             return

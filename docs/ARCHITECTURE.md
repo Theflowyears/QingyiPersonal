@@ -15,8 +15,10 @@ NapCat 通过 OneBot 11 WebSocket 把事件交给 Bridge。Bridge 在入口完�
 - 私聊由 `bot/private_inbox.py` 合并短时间内的片段，并按会话顺序处理。
 - `bot/reply_prompt.py` 组装稳定身份、当前场景、证据和最终消息。
   `bot/reply_review.py` 处理归属、复读及亲历来源检查。
-- V4 的复核和改稿合用一次模型调用，并在短聊的首条发送预算耗尽后使用本地规则。
+- Dialogue V2 / Reply V3 的复核与改稿在后处理共享预算内只调用一次模型（`reply_postprocess.py`），并在短聊首条预算耗尽后回退本地规则。
   `bot/history_log.py` 增量维护近期会话索引，并在流水轮转或被其他进程更新时重建。
+- PWA 直连（`direct_chat.py`）保留持久化 `in_flight` 队列，Worker 异常退出后超时自动重入队（上限 2 次）或标错，不丢消息也不永久卡在 `processing`；直连与 QQ 主人私聊共享 `private-user-<master_uid>` 连续记忆。
+- `cognition_runtime.py` 周期驱动 M07/M08/L01-L03/G02-G04 闭环，并在保持纯契约模块无 I/O 不变性的前提下接通实时回复与外发回执确认。
 - 悄悄话和愿望留言在一次落盘中写入可见消息与待答请求。回复成功后原子出队，
   失败时按顺序重试，终止失败保留在控制台的计数中。每条愿望有独立对话。
 - B 站评论和字幕并行读取，分别记录失败。聊天转发的观看笔记保留原会话及采集事件，

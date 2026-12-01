@@ -4,6 +4,9 @@
 为什么要它：群里有人发语音，她原来只能干看着；转成文字后她就能正常接话。
 """
 import os
+import shutil
+import subprocess
+import tempfile
 import time
 
 ASR_ENABLED = os.getenv("ASR_ENABLED", "1").strip() == "1"
@@ -80,8 +83,41 @@ def status():
     }
 
 
+def _is_pcm_wav(path):
+    import wave
+    try:
+        with wave.open(os.fspath(path), "rb") as stream:
+            return stream.getcomptype() == "NONE" and stream.getsampwidth() == 2
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
+def _convert_to_wav_ffmpeg(src, target_rate=8000):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    fd, dst = tempfile.mkstemp(prefix="asr_conv_", suffix=".asr.wav")
+    os.close(fd)
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i", src,
+             "-ac", "1", "-ar", str(int(target_rate)), "-c:a", "pcm_s16le", dst],
+            capture_output=True, timeout=25, check=False,
+        )
+        if proc.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 44:
+            return dst
+    except Exception:
+        pass
+    try:
+        if os.path.isfile(dst):
+            os.unlink(dst)
+    except OSError:
+        pass
+    return None
+
+
 def _resample_wav(src, target_rate=8000):
-    """把 wav 转成目标采样率，返回新文件路径（失败返回 None）。
+    """把 wav 转成目标采样率，返回临时文件路径（失败返回 None）。
 
     没有 ffmpeg，就自己算：整倍降采样每隔 N 点取一个，
     非整倍用线性插值。语音识别用足够了。
@@ -89,12 +125,11 @@ def _resample_wav(src, target_rate=8000):
     import array
     import wave
     try:
-        w = wave.open(src, "rb")
-        rate = w.getframerate()
-        ch = w.getnchannels()
-        sw = w.getsampwidth()
-        raw = w.readframes(w.getnframes())
-        w.close()
+        with wave.open(src, "rb") as w:
+            rate = w.getframerate()
+            ch = w.getnchannels()
+            sw = w.getsampwidth()
+            raw = w.readframes(w.getnframes())
     except Exception:
         return None
     if sw != 2:
@@ -122,16 +157,21 @@ def _resample_wav(src, target_rate=8000):
             out[i] = int(a[i0] * (1.0 - frac) + a[i0 + 1] * frac)
         a = out
 
-    dst = src + ".asr.wav"
+    fd, dst = tempfile.mkstemp(prefix="asr_rs_", suffix=".asr.wav")
+    os.close(fd)
     try:
-        w2 = wave.open(dst, "wb")
-        w2.setnchannels(1)
-        w2.setsampwidth(2)
-        w2.setframerate(target_rate)
-        w2.writeframes(a.tobytes())
-        w2.close()
+        with wave.open(dst, "wb") as w2:
+            w2.setnchannels(1)
+            w2.setsampwidth(2)
+            w2.setframerate(target_rate)
+            w2.writeframes(a.tobytes())
         return dst
     except Exception:
+        try:
+            if os.path.isfile(dst):
+                os.unlink(dst)
+        except OSError:
+            pass
         return None
 
 
@@ -206,18 +246,31 @@ def _transcribe_impl(path):
         return {"ok": False, "error": "配置失败"}
 
     t0 = time.time()
+    fixed = None
     try:
         from dashscope.audio.asr import Recognition
-        rate = 8000 if "8k" in ASR_MODEL else 16000
-        # 模型是 8k 的，先重采样，不然识别质量很差
-        fixed = _resample_wav(p, rate)
-        use = fixed or p
-        rec = Recognition(model=ASR_MODEL, format="wav",
+        model = _model()
+        rate = 8000 if "8k" in model else 16000
+        # 优先纯 Python 重采样 WAV；非 WAV（webm/ogg/m4a/amr/silk）尝试用 ffmpeg 转成 PCM WAV
+        pcm = _is_pcm_wav(p)
+        fixed = _resample_wav(p, rate) if pcm else None
+        if fixed is None:
+            fixed = _convert_to_wav_ffmpeg(p, rate)
+        if fixed is None:
+            return {"ok": False, "error": "音频无法转成 16 位 PCM WAV（请确认格式或安装支持该格式的 ffmpeg）",
+                    "seconds": round(time.time() - t0, 1)}
+        rec = Recognition(model=model, format="wav",
                           sample_rate=rate, callback=None)
-        result = rec.call(use)
+        result = rec.call(fixed)
     except Exception as e:
         return {"ok": False, "error": type(e).__name__ + ": " + str(e)[:80],
                 "seconds": round(time.time() - t0, 1)}
+    finally:
+        if fixed and fixed != p and os.path.isfile(fixed):
+            try:
+                os.unlink(fixed)
+            except OSError:
+                pass
 
     secs = round(time.time() - t0, 1)
     try:

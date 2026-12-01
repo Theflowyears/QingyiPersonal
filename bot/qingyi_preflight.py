@@ -519,12 +519,24 @@ def run_preflight(root=None, profile='evidence', now=None):
     import capability_audit
     capability=capability_audit.status()
     active=capability['capabilities']['active_memory']
+    expr_auth = _read_ops_json(persona_root, 'expression_authorization.json')
+    expr_granted = expr_auth.get('granted') is True
+    expr_mode = str(expr_auth.get('mode') or 'off')
+    expr_msg = (
+        f'操作员已授权实时语气接管（mode={expr_mode}，影子内核保持只读解耦）'
+        if expr_granted
+        else '隔离检测不证明线上回复采用了情感语气；接管授权与运行状态由控制台单独读取'
+    )
     checks.extend([
         _check('memory_composition', 'pass' if active['wired'] else 'not_implemented',
                '最终请求清单绑定真实入选材料与请求哈希', capability),
         _check('ripple', 'pass' if active['wired'] else 'not_implemented',
                '统一只读检索、排序、受限关联与证据渲染已接入运行编排', capability),
-        _check('expression', 'not_observed', '隔离检测不证明线上回复采用了情感语气；接管授权与运行状态由控制台单独读取'),
+        _check('expression', 'not_observed', expr_msg, counts={
+            'operator_signoff_granted': expr_granted,
+            'mode': expr_mode,
+            'shadow_kernel_decoupled': True,
+        }),
         _check('permissions', 'pass', '检测入口需管理员会话和CSRF；本函数本身不授予权限'),
     ])
     statuses = [row['status'] for row in checks]
@@ -554,6 +566,11 @@ def run_preflight(root=None, profile='evidence', now=None):
         **roadmap,
         'authorization': {'stage3': False, 'expression_control': False,
                           'deployment': False, 'automatic_progress': False},
+        'live_expression_status': {
+            'operator_signoff_granted': expr_granted,
+            'mode': expr_mode,
+            'shadow_kernel_decoupled': True,
+        },
     }
 
 

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import time
 import uuid
 
@@ -288,6 +289,20 @@ def addressee_conflict(text, target_aliases, name_map):
     return ""
 
 
+def topic_excerpt(text):
+    """Use a conversation detail that still makes sense away from its original turn."""
+    from self_correct import audit
+
+    body, _ = audit(text)
+    body = " ".join(body.split())
+    if (sum(char.isalnum() for char in body) < 4
+            or re.match(r"^(?:我也是|我也|就是啊|那确实|这个嘛|那个呢)", body)
+            or re.fullmatch(r"(?:早上好|下午好|晚上好|哈哈哈哈+|好的好的|收到收到)[。！~～!?]*", body)
+            or re.match(r"https?://\S+$", body)):
+        return ""
+    return body[:240]
+
+
 def pick_reason(decision):
     """给日志/提示词用的一句人话。"""
     if not decision:
@@ -406,3 +421,69 @@ def stats(now=None):
             "min_affection": MIN_AFFECTION,
             "window": "%02d:00–%02d:00" % (WINDOW_START_HOUR, WINDOW_END_HOUR),
             "last": _load().get("last") or {}}
+
+
+def decide_emotion_outreach(now, friends, scores, *, master_ids=(), recent_speakers=None):
+    """Consult live affect_engine for an emotion-driven proactive private DM.
+
+    Complements the scheduled friend lane: allows genuine happiness, anger,
+    annoyance, or warmth to initiate a private message to Master or close friends
+    under strict quiet-hour, cooldown, and evidence contracts.
+    """
+    if not ENABLED:
+        return None
+    at = _now(now)
+    try:
+        import affect_engine
+        impulse = affect_engine.pending_outreach_impulse(
+            now=at,
+            master_ids=master_ids,
+            friends=friends,
+            scores=scores,
+            recent_group_speakers=recent_speakers,
+        )
+    except Exception:
+        return None
+    if not impulse:
+        return None
+
+    uid = str(impulse.get("target_uid") or "")
+    if not uid:
+        return None
+    try:
+        import action_proposal as ap
+        window_left = max(0, WINDOW_END_HOUR * 3600 - _local_seconds(at))
+        ap.observe(
+            ap.build(
+                "proactive_dm_emotion",
+                "private_dm",
+                motive="联结",
+                reason=str(impulse.get("reason") or "情绪驱动主动私聊"),
+                event_ids=list(impulse.get("evidence_ids") or []),
+                goal_id="",
+                topic=str(impulse.get("trigger_summary") or ""),
+                topic_qq=uid,
+                participants=[uid],
+                recipient_qq=uid,
+                visibility="private",
+                scope={"origin": "emotion_outreach", "mood": impulse.get("mood")},
+                evidence=list(impulse.get("evidence_ids") or []),
+                deadline=at + max(3600, window_left),
+                budget={
+                    "quota_key": "EMOTION_PROACTIVE_MAX_PER_DAY",
+                    "max_per_day": int(os.getenv("EMOTION_PROACTIVE_MAX_PER_DAY", "3")),
+                    "cooldown_seconds": int(os.getenv("EMOTION_PROACTIVE_COOLDOWN_SECONDS", "5400")),
+                },
+                success="情绪私聊发出（mark_outreach_sent）",
+                failure="生成或发送失败，不扣额度",
+                abandon_when="她自愿不说（[[不说]]），或超出冷却时间",
+                decision="act",
+                gate_reasons=[],
+                motivation_score=float(impulse.get("intensity") or 0.0),
+            ),
+            friends=([str(u) for u in (friends or [])] + ([uid] if impulse.get("is_master") and uid not in {str(x) for x in (friends or [])} else [])),
+            now=at,
+        )
+    except Exception:
+        pass
+    return impulse

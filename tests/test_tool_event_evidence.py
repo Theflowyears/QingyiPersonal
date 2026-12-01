@@ -341,14 +341,19 @@ class LocalIOEvidenceTests(IsolatedLedger, unittest.IsolatedAsyncioTestCase):
         self.assert_result("web_read", "failure")
 
     async def test_asr_sync_and_async_record_once_per_execution(self):
+        import wave
+
         self.require_scope(asr.transcribe_async)
         self.require_scope(asr.transcribe)
-        path = self.artifact("input.wav")
+        path = str(self.root / "input.wav")
+        with wave.open(path, "wb") as stream:
+            stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            stream.writeframes(b"\0\0" * 80)
         response = SimpleNamespace(status_code=200, get_sentence=lambda: {"text": "offline transcript"})
         recognition = SimpleNamespace(call=lambda _: response)
         module = SimpleNamespace(Recognition=lambda **kw: recognition)
         with patch.object(asr, "configured", return_value=True), patch.object(asr, "_configure", return_value=True), \
-                patch.object(asr, "_resample_wav", return_value=None), patch.dict(sys.modules, {"dashscope.audio.asr": module}):
+                patch.dict(sys.modules, {"dashscope.audio.asr": module}):
             first = asr.transcribe(path)
             second = await asr.transcribe_async(path, session="test:asr", run_id="asr-two")
         self.assertTrue(first["ok"] and second["ok"])

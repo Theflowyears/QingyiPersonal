@@ -2,9 +2,18 @@
 import json
 import os
 import secrets
+import sys
 import time
 from pathlib import Path
 from flask import jsonify, request, session
+
+
+def _safe_store():
+    bot_dir = str(Path(__file__).resolve().parent.parent / "bot")
+    if bot_dir not in sys.path:
+        sys.path.insert(0, bot_dir)
+    import safe_store
+    return safe_store
 
 
 def api_personality():
@@ -29,12 +38,11 @@ def api_personality():
         return jsonify(defaults)
 
     # POST - save personality
+    ss = _safe_store()
     data = request.get_json(silent=True) or {}
     persona_file.parent.mkdir(parents=True, exist_ok=True)
-    persona_file.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    with ss.file_transaction(str(persona_file)):
+        ss.atomic_write_json(str(persona_file), data, mode=0o600)
 
     # persona.json 历史上没人读，光写这里等于没保存。
     # 触发词要同时写进 persona_policy.json（bot 热加载）和 config.env（重启生效），
@@ -52,18 +60,18 @@ def api_personality():
 
         if words:
             pol = Path(os.getenv("DATA_DIR", "./data")) / "persona_policy.json"
-            cur = {}
-            if pol.exists():
-                try:
-                    cur = json.loads(pol.read_text(encoding="utf-8"))
-                except Exception:
-                    cur = {}
-            cur["triggers"] = words
-            if data.get("name"):
-                cur["display_name"] = str(data["name"])[:60]
             pol.parent.mkdir(parents=True, exist_ok=True)
-            pol.write_text(json.dumps(cur, ensure_ascii=False, indent=2),
-                           encoding="utf-8")
+            with ss.file_transaction(str(pol)):
+                cur = {}
+                if pol.exists():
+                    try:
+                        cur = json.loads(pol.read_text(encoding="utf-8"))
+                    except Exception:
+                        cur = {}
+                cur["triggers"] = words
+                if data.get("name"):
+                    cur["display_name"] = str(data["name"])[:60]
+                ss.atomic_write_json(str(pol), cur, mode=0o600)
 
             # config.env：走 config_store（原子替换 + 代次可回滚 + 归一重复键）。
             # 以前这里自己 re.sub(count=1) 只改第一处，而 launcher 逐行赋值
@@ -211,31 +219,34 @@ def api_models_config():
     data = request.get_json(silent=True) or {}
 
     # 生成通道切换 / Agent 配置
+    ss = _safe_store()
     if str(data.get("action", "")).strip() == "providers":
-        cur = {}
-        if models_file.exists():
-            try:
-                cur = json.loads(models_file.read_text(encoding="utf-8"))
-            except Exception:
-                cur = {}
-        prov = cur.get("providers") or {}
-        for k in ("image", "tts", "tts_sing"):
-            v = str((data.get("providers") or {}).get(k, prov.get(k, "builtin"))).strip().lower()
-            prov[k] = v if v in ("builtin", "agent") else "builtin"
-        cur["providers"] = prov
-
-        ag = dict(cur.get("agent") or {})
-        incoming = data.get("agent") or {}
-        for field in ("agent_id", "base"):
-            if field in incoming:
-                ag[field] = str(incoming.get(field) or "").strip()
-        if incoming.get("api_key"):
-            ag["api_key"] = str(incoming["api_key"]).strip()
-        cur["agent"] = ag
-
         try:
             models_file.parent.mkdir(parents=True, exist_ok=True)
-            models_file.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+            with ss.file_transaction(str(models_file)):
+                cur = {}
+                if models_file.exists():
+                    try:
+                        cur = json.loads(models_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        cur = {}
+                prov = cur.get("providers") or {}
+                for k in ("image", "tts", "tts_sing"):
+                    v = str((data.get("providers") or {}).get(k, prov.get(k, "builtin"))).strip().lower()
+                    prov[k] = v if v in ("builtin", "agent") else "builtin"
+                cur["providers"] = prov
+
+                ag = dict(cur.get("agent") or {})
+                incoming = data.get("agent") or {}
+                for field in ("agent_id", "base"):
+                    if field in incoming:
+                        ag[field] = str(incoming.get(field) or "").strip()
+                if incoming.get("api_key"):
+                    ag["api_key"] = str(incoming["api_key"]).strip()
+                cur["agent"] = ag
+
+                if not ss.atomic_write_json(str(models_file), cur, mode=0o600):
+                    return jsonify({"error": "保存失败"}), 500
         except Exception as e:
             return jsonify({"error": "保存失败: " + str(e)[:80]}), 500
         return jsonify({"ok": True, "providers": prov})
@@ -244,33 +255,37 @@ def api_models_config():
     if role not in ("text", "vision", "video", "summary", "image", "tts"):
         return jsonify({"error": "未知模型类型: " + role}), 400
 
-    existing = {}
-    if models_file.exists():
-        try:
-            existing = json.loads(models_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-
     effort = str(data.get("reasoning_effort", "") or "").strip().lower()
     if effort not in ("low", "medium", "high", "none", "minimal"):
         effort = ""  # Default
-    existing[role] = {
-        "name": data.get("name", ""),
-        "base_url": data.get("base_url", ""),
-        "model": data.get("model", "qwen3.8-flash"),
-        "max_tokens": data.get("max_tokens", 2048),
-        "timeout": data.get("timeout", 120),
-        "reasoning_effort": effort,
-    }
-    # Only save API key if provided
-    if data.get("api_key"):
-        existing[role]["api_key"] = data["api_key"]
 
-    models_file.parent.mkdir(parents=True, exist_ok=True)
-    models_file.write_text(
-        json.dumps(existing, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    try:
+        models_file.parent.mkdir(parents=True, exist_ok=True)
+        with ss.file_transaction(str(models_file)):
+            existing = {}
+            if models_file.exists():
+                try:
+                    existing = json.loads(models_file.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+            old_role = existing.get(role) if isinstance(existing.get(role), dict) else {}
+            entry = {
+                "name": data.get("name", ""),
+                "base_url": data.get("base_url", ""),
+                "model": data.get("model", "qwen3.8-flash"),
+                "max_tokens": data.get("max_tokens", 2048),
+                "timeout": data.get("timeout", 120),
+                "reasoning_effort": effort,
+            }
+            if data.get("api_key"):
+                entry["api_key"] = data["api_key"]
+            elif old_role.get("api_key"):
+                entry["api_key"] = old_role["api_key"]
+            existing[role] = entry
+            if not ss.atomic_write_json(str(models_file), existing, mode=0o600):
+                return jsonify({"error": "保存失败"}), 500
+    except Exception as e:
+        return jsonify({"error": "保存失败: " + str(e)[:80]}), 500
     return jsonify({"ok": True, "message": f"{role} 模型配置已保存"})
 
 
@@ -317,9 +332,10 @@ def api_persona_mode():
                     print("[面板] 写 config.env 失败 " + str(_ee)[:60], flush=True)
 
         policy_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = policy_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(patch, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(policy_path)
+        ss = _safe_store()
+        with ss.file_transaction(str(policy_path)):
+            if not ss.atomic_write_json(str(policy_path), patch, mode=0o600):
+                return jsonify({"error": "保存人设策略失败"}), 500
 
         # 立刻让本进程生效（不用等 bot 那边轮询）
         try:

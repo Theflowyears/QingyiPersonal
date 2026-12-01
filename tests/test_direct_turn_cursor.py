@@ -30,7 +30,7 @@ class DirectCursorTests(unittest.IsolatedAsyncioTestCase):
              patch.object(b,'send_group_msg',new=AsyncMock(return_value=True)), \
              patch.object(b.msg_enhance,'reply_group_msg',new=AsyncMock()), \
              patch.object(b,'AUTO_QUOTE_REPLY',False),patch.object(b,'_tool_plan',return_value={}), \
-             patch.object(b,'save_periodic_state'),patch.object(b,'STICKER_PROB',0):
+             patch.object(b,'save_periodic_state'):
             await b._direct_group_reply(None,{'sender':{'nickname':'甲'}},gid,'1',
                                        '赚点外快',[],True,100,None)
         self.assertEqual(b.group_last_periodic_seq[gid],10)

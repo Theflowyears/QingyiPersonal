@@ -717,6 +717,15 @@ def audit_readiness(root=None, now=None, window_seconds=86400,
                   if release["valid"] else "Original admission scope; no validated release boundary."),
         "reason": "Wait for real organic samples; never backfill history or authorize stage 3.",
     }
+    _expr_auth = {}
+    try:
+        _auth_p = root_dir(root).parent / "ops" / "expression_authorization.json"
+        if _auth_p.is_file():
+            _loaded = json.loads(_auth_p.read_text(encoding="utf-8"))
+            if isinstance(_loaded, dict):
+                _expr_auth = _loaded
+    except (OSError, ValueError):
+        _expr_auth = {}
     return {
         **baseline,
         "phase25": {"status": "blocked" if blockers else "review_ready",
@@ -728,7 +737,11 @@ def audit_readiness(root=None, now=None, window_seconds=86400,
                     "shadow_review": shadow_review},
         "stage3": {"authorized": False, "expression_control": False,
                    "stage3a": "blocked" if blockers else "review_required",
-                   "stage3b": "blocked"},
+                   "stage3b": "blocked",
+                   "operator_direct_signoff": {
+                       "granted": _expr_auth.get("granted") is True,
+                       "mode": str(_expr_auth.get("mode") or "off"),
+                   }},
     }
 
 

@@ -10,6 +10,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 MAX_NODES = 256
+WINDOWS_RAW_NODES = 1536
 MAX_VALUE = 8192
 
 
@@ -60,14 +61,15 @@ class WindowsDriver:
             raise DesktopError("Windows native helper did not build. " + built.stdout.strip()[:400])
 
     def request(self, process_id, operation, name="", value="", *, guards=None):
+        limit = WINDOWS_RAW_NODES if operation in ("raw-probe", "raw-catalog") else MAX_NODES
         command = {"process": process_id, "operation": operation,
-                   "name": name, "value": value, "limit": MAX_NODES,
+                   "name": name, "value": value, "limit": limit,
                    "guards": guards or {}}
         try:
             result = subprocess.run(
                 [str(self.binary)],
                 input=json.dumps(command), capture_output=True, encoding="utf-8",
-                timeout=8, check=False,
+                timeout=15 if limit == WINDOWS_RAW_NODES else 8, check=False,
             )
             response = json.loads(result.stdout)
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:

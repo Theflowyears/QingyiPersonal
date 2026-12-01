@@ -2,7 +2,6 @@
 """Independent Web/PWA Direct-Chat request processor extracted from qq_openclaw_bridge."""
 import asyncio
 import os
-import re
 import time
 
 import reply_delivery
@@ -34,8 +33,26 @@ async def process_requests(deps: dict) -> None:
         msg_id = str(req.get("msg_id") or "")
         text = str(req.get("text") or "").strip()
         marks = list(req.get("images") or [])
+        audio_mark = str(req.get("audio") or "").strip()
+        transcript = ""
         t0 = time.monotonic()
         try:
+            if audio_mark:
+                audio_path = media_upload.resolve_audio(audio_mark)
+                if audio_path:
+                    transcribe_fn = deps.get("transcribe_audio")
+                    if transcribe_fn is None:
+                        import asr as _asr_mod
+                        transcribe_fn = _asr_mod.transcribe_async
+                    try:
+                        asr_res = await transcribe_fn(audio_path, session=user_key, visibility="private")
+                    except Exception:
+                        asr_res = {}
+                    if isinstance(asr_res, dict) and asr_res.get("ok") and str(asr_res.get("text") or "").strip():
+                        transcript = str(asr_res["text"]).strip()
+                        direct_chat.update_user_transcript(msg_id, transcript)
+                        text = (transcript + (" " + text if text else "")).strip()
+
             img_refs = []
             for mark in marks:
                 abs_path = media_upload.resolve(mark)
@@ -43,6 +60,16 @@ async def process_requests(deps: dict) -> None:
                     ref = await deps["image_url_to_openai_ref"](abs_path)
                     if ref:
                         img_refs.append(ref)
+
+            if audio_mark and not text and not img_refs:
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                direct_chat.complete_reply(
+                    req_id,
+                    ["（刚刚那条语音没听清，或者语音识别还没配置好，再说一遍或打字告诉我吧？）"],
+                    elapsed_ms=elapsed_ms,
+                    msg_id=msg_id,
+                )
+                continue
 
             if img_refs and master_uid:
                 try:
@@ -70,6 +97,20 @@ async def process_requests(deps: dict) -> None:
                         )
                     except Exception:
                         pass
+                    try:
+                        import affect_engine as _ae_dc
+                        _ae_dc.on_message(
+                            text,
+                            session="private:" + str(master_uid),
+                            speaker_id=str(master_uid),
+                            speaker_nick=str(master_name or ""),
+                            addressed_to_self=True,
+                            is_master=True,
+                            event_id=str(input_eid or ""),
+                        )
+                        _ae_dc.mark_target_contacted(str(master_uid))
+                    except Exception:
+                        pass
 
             turn_versions = deps["turn_versions"]
             turn_versions[user_key] = turn_versions.get(user_key, 0) + 1
@@ -82,10 +123,7 @@ async def process_requests(deps: dict) -> None:
                 "direct_msg_id": msg_id or req_id,
             })
 
-            context_note = (
-                "这是主人通过独立专属直连通道（Web/PWA）直接发来的消息（完全不经过 QQ）。"
-                "请像日常私聊那样自然回答，保持完整人格、记忆与口吻，不要把内部指令说出口。"
-            )
+            context_note = "这条消息包含对方的语音转写。" if transcript else ""
             prompt_text = text or "看看这张图"
             try:
                 raw_ans = await deps["ask_openclaw"](
@@ -118,20 +156,8 @@ async def process_requests(deps: dict) -> None:
                     if sid_w not in sids:
                         sids.append(sid_w)
 
-            cleaned = str(raw_ans or "")
-            had_sticker = bool(re.search(r"[\[【]{1,2}\s*斗图", cleaned))
-            cleaned, want = deps["parse_sticker_marker"](cleaned)
-            if had_sticker or want:
-                rec = sticker_store.pick_by_sid(want) if want else None
-                if rec is None:
-                    rec = sticker_store.pick_random()
-                if rec and rec.get("id"):
-                    sid_m = str(rec.get("id"))
-                    if sid_m not in sids:
-                        sids.append(sid_m)
-
             prepped = reply_delivery.prepare_outbound_text(
-                cleaned,
+                raw_ans,
                 channel="direct_chat",
                 reply_profile=profile,
                 report=True,

@@ -787,13 +787,22 @@ qwen3.8-flash
           <h2>群长期记忆 <small>GROUP MEMORY</small></h2>
           <div class="inline" style="margin-bottom:14px">
             <select id="gm-select" style="max-width:320px"><option value="">选择群组…</option></select>
-            <button class="btn primary sm" id="gm-rebuild">强制重建</button>
+            <button class="btn primary sm" id="gm-rebuild">整理近期消息</button>
             <span class="hint" id="gm-status"></span>
           </div>
           <div class="grid g2">
             <div>
-              <div class="bar-lab"><span>记忆摘要</span><b id="gm-len">--</b></div>
+              <div class="bar-lab"><span>记忆条目</span><b id="gm-len">--</b></div>
+              <form class="tools" id="gm-search-form">
+                <input id="gm-search" type="search" placeholder="搜索话题或条目" aria-label="搜索群长期记忆" maxlength="120">
+                <button class="btn mini" type="submit">搜索</button>
+              </form>
               <div class="scroll-y" id="gm-body" style="margin-top:8px"><div class="empty">未选择</div></div>
+              <div class="tools" id="gm-pages" hidden>
+                <button class="btn mini" type="button" id="gm-prev">上一页</button>
+                <span class="hint" id="gm-page-label"></span>
+                <button class="btn mini" type="button" id="gm-next">下一页</button>
+              </div>
             </div>
             <div>
               <div class="bar-lab"><span>统计</span><b></b></div>

@@ -18,7 +18,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 评估改动的标准是「**这让角色具有更连续的自我吗**」，而不是「这句话更像群友吗」。
 
 线上形态：OneBot v11（NapCat）↔ `launcher.py` ↔ `bot/` + `website/`；
-以 systemd（`qqbot.service`）运行。发布走 `F:\DSHchat\cloud\hk_bot_47.76.145.48\_deploy_qingyi_release.py`（仓库外维护），
+以 systemd（`qqbot.service`）运行。发布走 `the deployment workspace\_deploy_qingyi_release.py`（仓库外维护），
 **永不覆盖 `config.env` 与 `data/`**。
 
 ---
@@ -57,7 +57,7 @@ QingyiPersonal 是一个**通用 QQ AI 伴侣平台**：把 OneBot v11（NapCat�
 - **双栈分离（GitHub 公开栈 ≠ HK 生产栈）**：
   · 单向投影：发布 = 从生产树生成的投影提交，强推 GitHub；**公开仓内容永不回流**生产树
     （不 pull、不 cherry-pick mine/publish 的任何东西）；白板侧的措辞/文档改动只活在投影里。
-  · 生产资源保护：HK 是生产机。git 中转只走 `F:\DSHchat\cloud\hk_bot_47.76.145.48\_publish_github.py`（nice 限速、仅 /tmp、
+  · 生产资源保护：HK 是生产机。git 中转只走 `the deployment workspace\_publish_github.py`（nice 限速、仅 /tmp、
     用完即删、与 qqbot/NapCat 服务零交互），绝不为发布动线上服务、磁盘大头或数据目录。
   · 行为桥只走 env 与 personas：生产行为对齐靠 config.env 键与 data/personas/ 注入文件
     （emotion_evidence.json、whale_persona.py 等）；公开仓库保持白板默认，两边互不侵蚀。

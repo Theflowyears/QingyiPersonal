@@ -2,13 +2,35 @@ import asyncio
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'bot'))
 import qq_openclaw_bridge as b
 
 
 class InboxLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_private_weather_uses_the_same_order_as_direct_chat(self):
+        import life_line
+
+        uid = "774491"
+        key = "private-user-" + uid
+        self.addCleanup(b.histories.pop, key, None)
+        self.addCleanup(b._PENDING_DELIVERIES.pop, key, None)
+        event = {"user_id": uid, "self_id": "9", "message_id": 16,
+                 "message": [{"type": "text", "data": {"text": "今天你那天气怎么样呀"}}]}
+        with patch.dict(b.os.environ, {"MASTER_WEATHER_CITY": "厦门"}), \
+             patch.object(b, "MASTER_QQ_IDS", {uid}), \
+             patch.object(life_line, "get_ambient_weather", return_value={"city": "香港", "now_temp": 22}), \
+             patch.object(b, "_fetch_weather", AsyncMock(return_value={"city": "厦门", "now_temp": 10})), \
+             patch.object(b, "call_openclaw", AsyncMock()) as model, \
+             patch.object(b, "send_private_msg", AsyncMock(return_value=True)) as send:
+            await b.handle_private_message(None, event)
+        send.assert_awaited_once()
+        answer = send.await_args.args[2]
+        self.assertTrue(answer.startswith("我这边（香港），现在 22℃"), answer)
+        self.assertLess(answer.index("22℃"), answer.index("10℃"))
+        model.assert_not_awaited()
+
     async def test_failed_first_turn_does_not_discard_next_queued_turn(self):
         uid='774433'
         a={'user_id':uid,'message_id':1,'message':[{'type':'text','data':{'text':'先说一句'}}]}

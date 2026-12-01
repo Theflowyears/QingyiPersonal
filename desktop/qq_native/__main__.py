@@ -110,9 +110,11 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     probe = commands.add_parser("probe", help="Show control-type counts, without text or actions.")
     probe.add_argument("--pid", type=int, required=True)
+    probe.add_argument("--raw", action="store_true", help="Inspect the raw Windows accessibility view.")
     catalog = commands.add_parser("catalog", help="Save accessible control labels to a private local file.")
     catalog.add_argument("--pid", type=int, required=True)
     catalog.add_argument("--out", type=Path, required=True)
+    catalog.add_argument("--raw", action="store_true", help="Inspect the raw Windows accessibility view.")
     workflow = commands.add_parser("run", help="Check or apply a scoped version 1 workflow.")
     workflow.add_argument("--pid", type=int, required=True)
     workflow.add_argument("--plan", type=Path, required=True)
@@ -125,17 +127,35 @@ def main():
     watch.add_argument("--pid", type=int, required=True)
     watch.add_argument("--plan", type=Path, required=True)
     watch.add_argument("--cursor")
+    check = commands.add_parser("check-config", help="Validate adapter configuration without opening QQ.")
+    check.add_argument("--config", type=Path, required=True)
     commands.add_parser("smoke", help="Exercise only the built-in test window.")
+    commands.add_parser("transport-smoke", help="Verify private and group transport against the test window.")
+    space_test = commands.add_parser("space-smoke", help="Verify private space operations on the Linux test window.")
+    space_test.add_argument("--rounds", type=int, choices=range(1, 65), default=12, metavar="1–64")
     options = parser.parse_args()
     if hasattr(options, "pid") and options.pid <= 0:
         parser.error("--pid must be a positive process ID")
+    if getattr(options, "raw", False) and sys.platform != "win32":
+        parser.error("--raw is a Windows UI Automation option.")
+    if options.command == "space-smoke" and sys.platform != "linux":
+        parser.error("The space smoke fixture requires Linux AT-SPI and GTK 3.")
     try:
+        if options.command == "check-config":
+            from .transport import load_config
+
+            config = load_config(options.config)
+            print(json.dumps({"valid": True, "scopes": len(config.conversations),
+                              "workflows": len(config.workflows), "sending_enabled": config.allow_send},
+                             sort_keys=True))
+            return 0
         if options.command == "retire":
-            print(json.dumps(retire(load_plan(options.plan), options.state), sort_keys=True))
+            print(json.dumps(retire(load_plan(options.plan, legacy_retirement=True), options.state), sort_keys=True))
             return 0
         driver = open_driver()
         if options.command in {"probe", "catalog"}:
-            result = driver.request(options.pid, options.command)
+            operation = "raw-" + options.command if options.raw else options.command
+            result = driver.request(options.pid, operation)
             names = result.pop("catalog", None)
             if options.command == "catalog":
                 handle = os.open(options.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -151,7 +171,15 @@ def main():
             result = poll(driver, options.pid, load_plan(options.plan), options.cursor)
             print(json.dumps(result, sort_keys=True))
             return 2 if result["status"] == "gap" else 0
-        print(json.dumps(smoke(driver), sort_keys=True))
+        if options.command == "transport-smoke":
+            from .transport_smoke import smoke as transport_smoke
+            result = transport_smoke(driver)
+        elif options.command == "space-smoke":
+            from .space_smoke import smoke as space_smoke
+            result = space_smoke(driver, options.rounds)
+        else:
+            result = smoke(driver)
+        print(json.dumps(result, sort_keys=True))
         return 0
     except (DesktopError, OSError, ValueError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)

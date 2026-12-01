@@ -14,7 +14,7 @@ class MemoryPromptBoundaryTests(unittest.TestCase):
     def test_private_and_group_prompts_require_evidence(self):
         source = Path(bridge.__file__).read_text(encoding='utf-8')
         tree = ast.parse(source)
-        for name in ('compact_private_memory', 'compact_group_memory_once'):
+        for name in ('compact_private_memory', '_compact_group_memory_locked'):
             function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == name)
             assignment = next(node for node in function.body if isinstance(node, ast.Assign)
                               and any(isinstance(target, ast.Name) and target.id == 'prompt' for target in node.targets))

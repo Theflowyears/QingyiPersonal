@@ -9,8 +9,10 @@ import json
 import os
 import re
 import socket
+import sys
 import time
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 
 _CQ_TOKEN = re.compile(r"\[CQ:([a-zA-Z][a-zA-Z0-9_]*)(?:,([^\]]{0,10000}))?\]")
@@ -111,18 +113,90 @@ def redact_ws_url(ws_url):
         return raw.split("?", 1)[0]
 
 
+def parse_media_root_map(raw=None):
+    """Parse ONEBOT_MEDIA_ROOT_MAP (remote=local;...) ordered longest-remote-prefix-first."""
+    text = str(os.getenv("ONEBOT_MEDIA_ROOT_MAP", "") if raw is None else raw).strip()
+    if not text:
+        return []
+    pairs = []
+    for chunk in re.split(r"[;,]+", text):
+        part = chunk.strip()
+        if not part or "=" not in part:
+            continue
+        remote, local = part.split("=", 1)
+        r = remote.strip().replace("\\", "/").rstrip("/")
+        l = local.strip().rstrip("/\\")
+        if r and l:
+            pairs.append((r, l))
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    return pairs
+
+
+def remap_media_path(path, root_map=None):
+    """Normalize local or file:// media path and apply remote->local root mapping."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    if raw.lower().startswith("file://"):
+        parsed = urlparse(raw)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            return ""
+        decoded = unquote(parsed.path or "")
+        if re.match(r"^/[a-zA-Z]:/", decoded):
+            decoded = decoded[1:]
+        raw = decoded
+    norm = raw.replace("\\", "/")
+    pairs = parse_media_root_map() if root_map is None else list(root_map)
+    for remote, local in pairs:
+        rem = str(remote or "").replace("\\", "/").rstrip("/")
+        loc = str(local or "").rstrip("/\\")
+        if not rem or not loc:
+            continue
+        matched = (norm == rem or norm.startswith(rem + "/"))
+        if not matched and os.name == "nt":
+            low = norm.lower()
+            rem_low = rem.lower()
+            matched = (low == rem_low or low.startswith(rem_low + "/"))
+        if matched:
+            suffix = norm[len(rem):].lstrip("/")
+            joined = os.path.join(loc, suffix.replace("/", os.sep)) if suffix else loc
+            return os.path.normpath(joined)
+    return os.path.normpath(raw)
+
+
+def resolve_media_file(ref, budget):
+    """Return a bounded regular file under a configured media mount or app media root."""
+    pairs = parse_media_root_map()
+    data = Path(os.getenv("DATA_DIR", "./data"))
+    roots = [data / name for name in ("media", "uploads", "share")]
+    roots.extend(Path(local) for _, local in pairs)
+    roots.extend(Path(value.strip()) for value in os.getenv("ONEBOT_MEDIA_LOCAL_ROOTS", "").split(";")
+                 if value.strip())
+    try:
+        path = remap_media_path(ref, pairs)
+        if not path or not Path(path).is_absolute():
+            return None
+        target = Path(path).resolve(strict=True)
+        if (not any(target.is_relative_to(root.resolve()) for root in roots)
+                or not target.is_file() or not 0 < target.stat().st_size <= budget):
+            return None
+        return target
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def load_config():
     """Read generic OneBot v11 connection & backend settings from environment."""
     ep = parse_ws_endpoint(os.getenv("ONEBOT_WS", "ws://127.0.0.1:3001"))
     mode = (os.getenv("ONEBOT_BACKEND_MODE", "auto") or "auto").strip().lower()
-    if mode not in ("auto", "napcat", "onebot"):
+    if mode not in ("auto", "napcat", "onebot", "native"):
         mode = "auto"
-    default_name = "NapCat (OneBot v11)" if mode == "napcat" else "OneBot v11"
+    default_name = {"napcat": "NapCat (OneBot v11)", "native": "QQ 桌面通道"}.get(mode, "OneBot v11")
     backend_name = (os.getenv("ONEBOT_BACKEND_NAME", "") or default_name).strip()
     token = (os.getenv("ONEBOT_ACCESS_TOKEN", "") or os.getenv("ONEBOT_TOKEN", "")).strip()
     return {
         "ws_url": ep["url"],
-        "redacted_url": redact_ws_url(ep["url"]),
+        "redacted_url": "local-desktop" if mode == "native" else redact_ws_url(ep["url"]),
         "scheme": ep["scheme"],
         "host": ep["host"],
         "port": ep["port"],
@@ -131,10 +205,24 @@ def load_config():
         "backend_name": backend_name,
         "qr_path": (os.getenv("ONEBOT_QR_PATH", "") or "").strip(),
         "qr_url": (os.getenv("ONEBOT_QR_URL", "") or "").strip(),
+        "media_root_map": parse_media_root_map(),
         "heartbeat_seconds": _clean_int(os.getenv("ONEBOT_HEARTBEAT_SECONDS", "60"), 60, 15, 600),
         "reconnect_base": _clean_float(os.getenv("ONEBOT_RECONNECT_BASE", "2.0"), 2.0, 1.0, 30.0),
         "reconnect_max": _clean_float(os.getenv("ONEBOT_RECONNECT_MAX", "30.0"), 30.0, 5.0, 300.0),
     }
+
+
+def connection(cfg, ws_url, websockets_mod):
+    if cfg["backend_mode"] != "native":
+        kwargs = ws_connect_kwargs(cfg, websockets_mod=websockets_mod)
+        return websockets_mod.connect(ws_url, **kwargs)
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from desktop.qq_native.transport import connect
+    data = Path(os.getenv("DATA_DIR", "./data"))
+    config = os.getenv("QQ_NATIVE_CONFIG", "").strip() or data / "qq_native" / "config.json"
+    return connect(config, data / "qq_native" / "transport.sqlite3")
 
 
 def ws_connect_kwargs(cfg=None, websockets_mod=None, **extra):
@@ -236,12 +324,27 @@ def probe_onebot_ws(ws_url=None, access_token=None, timeout=5.0):
             online = bool(ok and uid)
             if status_online is False:
                 online = False
+            app_name = ""
+            app_version = ""
+            protocol_version = ""
+            try:
+                ver = await _onebot_call_over_ws(ws, "get_version_info", timeout=min(2.0, float(timeout)))
+                if isinstance(ver, dict) and ver.get("status") == "ok":
+                    vd = ver.get("data") or {}
+                    app_name = str(vd.get("app_name") or "")
+                    app_version = str(vd.get("app_version") or "")
+                    protocol_version = str(vd.get("protocol_version") or "")
+            except Exception:
+                pass
             return {
                 "ok": bool(ok),
                 "online": online,
                 "user_id": uid,
                 "nickname": str(data.get("nickname") or ""),
                 "good": status_good,
+                "app_name": app_name,
+                "app_version": app_version,
+                "protocol_version": protocol_version,
                 "host": cfg["host"],
                 "port": cfg["port"],
                 "endpoint": cfg["redacted_url"],
@@ -259,6 +362,9 @@ def probe_onebot_ws(ws_url=None, access_token=None, timeout=5.0):
             "user_id": "",
             "nickname": "",
             "good": None,
+            "app_name": "",
+            "app_version": "",
+            "protocol_version": "",
             "host": cfg["host"],
             "port": cfg["port"],
             "endpoint": cfg["redacted_url"],

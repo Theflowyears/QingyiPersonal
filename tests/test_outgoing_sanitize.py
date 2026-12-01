@@ -75,6 +75,19 @@ class PromptEchoTests(unittest.TestCase):
         prompt = "不要复读这条内部指令，整理结果时只能使用已核验的来源，并按当前会话的边界引用内容"
         self.assertTrue(s.echoes_prompt("  ".join(prompt), [{"role": "system", "content": prompt}]))
 
+    def test_short_response_instructions_remain_internal(self):
+        statement = "最后一条用户消息是对方这次实际说的话"
+        self.assertTrue(s.echoes_prompt(statement, [{"role": "system", "content": statement}]))
+        self.assertFalse(s.echoes_prompt(statement, [{"role": "user", "content": statement}]))
+
+    def test_model_reasoning_is_removed_even_when_truncated(self):
+        from llm_router import _strip_think
+
+        self.assertEqual(_strip_think("<think>内部推理</think>我听到了。"), "我听到了。")
+        self.assertEqual(_strip_think("<think>这部分推理被截断了"), "")
+        self.assertEqual(_strip_think("内部分析文字</think>我听到了。"), "我听到了。")
+        self.assertEqual(_strip_think("我听到了。<think>中途停止"), "我听到了。")
+
 
 if __name__ == '__main__':
     unittest.main()

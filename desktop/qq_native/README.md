@@ -1,6 +1,73 @@
-# QQ 跨平台桌面控制模组
+# Moonbridge QQ（月桥）
 
 同一套控制逻辑使用 Windows UI Automation 或 Linux AT-SPI。运行代码使用 Python 标准库、Windows 系统程序集和 Linux 桌面运行库。Windows 助手由系统 .NET Framework 编译器编译到临时目录。GTK 3 只用于 Linux 测试窗口。
+
+组件可独立使用，也内置于 QingyiPersonal。运行 `python -m desktop.qq_native --help` 查看可用操作，运行 `python -m desktop.qq_native check-config --config config.json` 可离线检查配置形状和范围，无需连接 QQ。实机操作仍要求官方客户端有可观测控件，并通过同一账户和目标校验。
+
+## 接入清漪的文本通道
+
+已有独立的桌面通道模式。它在机器人进程内复用 OneBot 消息分发、私聊和群聊处理、投递账本及面板状态。它需要和已登录的 QQ 处于同一个用户图形会话。生产默认继续从 `ONEBOT_WS` 连接。
+
+原生文本通道要求可访问性树提供可复验的账号、会话、消息正文和发送者证据。常规文本视图使用独立的逐行发送者编号。收发界面必须有唯一、稳定、可精确匹配的控件。配置使用 `probe` 和 `catalog` 实测得到的控件标识。下面是合成测试界面的示例，适合作为配置格式参考。真实客户端的字段可见性取决于系统、版本和页面。
+
+```json
+{
+  "version": 1,
+  "pid": 12345,
+  "self_id": "80001",
+  "allow_send": false,
+  "account": {"control": "id:account-number", "equals": "80001"},
+  "conversations": [
+    {
+      "kind": "private",
+      "target_id": "80002",
+      "target": {"control": "id:conversation-number", "equals": "80002"},
+      "history": "id:visible-history",
+      "author_history": "id:visible-authors",
+      "actors": {"本机": "80001", "对端": "80002"},
+      "input": "id:composer",
+      "send": "id:send"
+    }
+  ]
+}
+```
+
+将配置放在 `DATA_DIR/qq_native/config.json`，或用 `QQ_NATIVE_CONFIG` 指定绝对路径。机器人进程设置 `ONEBOT_ENABLED=1` 和 `ONEBOT_BACKEND_MODE=native`。Linux 持久化服务可以用 `linux_executable` 指定官方客户端的绝对路径，替换固定的 `pid`。客户端重启后，桥接重新核验同用户进程及账号，再用已有游标核验可见会话。群聊使用 `kind: group` 和群号，在 `actors` 中填写有独立证据的成员。每次只检查当前可见的授权会话，切到其他窗口时自动暂停该会话。
+
+- 正文视图每行采用 `显示名: 单行消息`，独立编号视图每行对应一个发送者 QQ 号。两者需要逐行吻合。当前通道覆盖可读的文本消息。
+- 初次打开会话只建立历史游标。处理完成的新增消息会确认到 SQLite。可见历史截断或重排时暂停该会话。核对缺口后可改 `history_epoch` 并重启以建立新基线，旧游标留在账本中。
+- 常规文本视图的游标同时校验正文和已确认段的发送者编号。旧账本在下次成功核对时补齐发送者凭据。同一本账本由一个桥接会话持有。
+- `allow_send` 默认为 `false`。隔离验收时可设为 `true`，此时仅向精确配置且当前可验证的对象发送单行文本。发送回执来自本机可见历史和独立发送者编号。真实端到端验收还需要接收端读回。当前群文本会使用普通消息，QQ 的实际 `@`、引用、媒体和管理类动作需另有驱动实现。
+- 面板分别报告账号核验和通道就绪。当前账号已核验，且至少有一个可见会话的身份、逐条发送者和历史游标通过检查时，通道才会显示在线。面板也会报告历史缺口和已暂停的会话数。资料和空间配方的真机覆盖需要单独核验。
+
+### Linux QQ 消息气泡
+
+在 Linux 中，可为会话增加 `qq_title`，值为官方 QQ 窗口中精确显示的会话标题。将 `history` 设为 `class:chat-msg-area__vlist`，将 `target.control` 设为 `class:buddy-profile__header-uid`，并省略 `author_history`、`input` 和 `send`。保持群成员栏可用，`account.control` 需要提供独立、可重复读取的登录账号 QQ 号。
+
+此模式默认只接收。它从已核验的会话资料卡读取 QQ 号或群号，并按气泡位置和方向接收纯文本。群聊只对配置中明确列出的发言者打开该条气泡的头像资料卡，核对 QQ 号后恢复会话资料卡。正文、发言者或会话证据变化时保留游标，状态中的 `awaiting_qq_proof` 会反映正在等待核验的会话数。
+
+隔离发送验收可设置 `allow_send: true`。插件要求会话号码、编辑器和发送按钮位于同一个 QQ 窗口，保留已有草稿，并在提交前再次复核草稿、账号、会话及历史。编辑器可通过 AT-SPI 写入或在私有 X11 会话中粘贴 UTF-8，后一种方式要求空剪贴板和 QQ 窗口焦点。新增的本机出站气泡才会产生本机回执。投递账本为每个回复片段提供稳定操作标识，回执丢失时重新核对已有气泡。贴图、引用及附件仍须单独适配。
+
+## Linux 云服务器会话
+
+云端使用独立非 root 用户、独立图形会话和持久化客户端目录。将已校验的官方 Linux QQ 解包到部署根目录的 `vendor/`，将 Xvfb、AT-SPI 等发行版组件解包到 `runtime/`，将本仓库的原生模块放到 `code/`。官方包附带的 Chrome 沙箱必须保持有效。系统安装和生产 OneBot 通道独立于此图形会话。
+
+在已经准备好组件、非 root 用户和状态目录的节点上，可以安装仓库内的 systemd 单元。服务启动时创建私有挂载命名空间，以同一个 Linux 用户重用 `/var/lib/qingyi-native-qq-lab` 内的 QQ 登录资料。单元会先停掉使用同一资料目录的旧测试服务。
+
+```sh
+sudo install -m 0644 deploy/qingyi-native-qq-desktop.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now qingyi-native-qq-desktop.service
+systemctl show qingyi-native-qq-desktop.service -p ActiveState -p MainPID -p NRestarts
+```
+
+Xvfb 只接受使用会话凭据的本机连接。读取登录二维码时用 SSH 读取图形会话的指定区域。D-Bus 地址写在状态目录的 `run/desktop-dbus`，原生桥接进程须以同一 Linux 用户加入此会话。Linux 默认枚举最多 1536 个控件，正文与发送者控件通过同一次范围校验读取，减少每次收件的重复枚举。超出范围时保留游标并暂停操作。
+
+登录态观察可以使用 `python3 -B -m desktop.qq_native.session_health --help`。观测器每轮跟随 systemd 主进程和最新桌面总线，以专用桌面用户只读检查官方客户端的界面。它按同一 QQ 进程连续可观测的时段统计，分别保存重新登录界面、离线提示、进程更换与观察缺口。`signed_in_surface` 只证明可访问性树显示登录后界面。消息端到端联通性根据真实回执单独计量。
+
+原生通道暂时无法核验账号时，会退避检查。默认相邻检查间隔从 1 秒增至最多 8 秒，恢复后回到常规间隔并继续使用持久化的消息游标。登录凭据失效时保留状态，等官方客户端重新登录。
+
+官方 QQ 提示重新扫码时，可使用原状态目录恢复登录。从会话标题打开的资料卡可以核对 QQ 号或群号。部分入站文本气泡在正文容器使用 `container--others` 标记方向。群消息的单条发言者可以通过该消息头像打开的资料卡核对 QQ 号。真机验收分别记录设备上的发送读回、接收端是否收到，以及新消息能否在云端被读取。
 
 ## 验收
 
@@ -28,6 +95,17 @@ Ubuntu x86_64 节点要同时验收官方 QQ 登录页，可以添加 `--officia
 
 `--live-pid` 追加一次真实进程探测。为已打开的目标页面提供一份或多份 `--plan`，可检验其实际控件。写入验收需显式指定 `--apply --state <账本路径>`。`--require-live` 要求每次读取成功，且每个写入计划都在本轮实际提交并读到新结果。已有目标值和历史回执仍会报告其证据类型。退出码 0 表示请求的验收阶段通过，1 表示本地测试失败，2 表示真机验收条件未满足、明确未提交或提交结果不明。JSON 报告记录 `unit`、`native` 和 `live`，真机报告省略对话内容。
 
+## 采样与回放
+
+在自己的测试桥接进程设置 `QQ_ONEBOT_TRACE=1` 可记录消息段形态、字段是否存在、动作回包状态和耗时。文件位于 `DATA_DIR/qq_transport_shapes.ndjson`，保留当前和上一段，各最多 2 MiB。文件里没有正文、QQ 号、附件地址或认证信息。
+
+```text
+python -B verify_qq_native.py --replay-trace <采样文件.ndjson>
+python -B tests/run_all.py test_native_qq_bridge test_onebot_media_and_pwa_voice
+```
+
+回放用合成内容检查现有的段规范化。主验收脚本还运行私聊和群聊的原生测试窗，核对收件、出站读回及重复提交。真实 QQ 验收单独记录客户端版本、系统和对端回执。
+
 ## 查看控件
 
 ```text
@@ -37,11 +115,15 @@ python -B -m desktop.qq_native catalog --pid <pid> --out <本地文件.json>
 
 `probe` 输出控件和模式的数量。 `catalog` 另存控件名和稳定 ID，文件可能涉及聊天或联系人，应留在本地。运行进程需要和目标应用处于同一用户桌面。Windows 的精确定位由系统按控件属性搜索。Linux 的操作在扫描不完整、同名或结果不可读时停止。
 
+Windows 可在 `probe` 或 `catalog` 后加 `--raw`，读取同一 QQ 进程主窗口的原始无障碍视图。这个模式用于查找稳定的读取与提交控件，输出 `complete` 表示本次枚举是否完整。
+
+选择器也支持 `class:<精确类名>`。在 Linux 上类名来自 AT-SPI 的公开控件属性，在 Windows 上来自 UI Automation。类名仍须唯一，并通过账号、目标和读回等工作流核验。
+
 ## 工作流
 
 工作流从已打开的目标页面开始。每个计划都指定两个独立、可读回的控件证明账号和目标。选择器可写为 `id:<稳定ID>` 或 `name:<准确名称>`，省略前缀时按准确名称匹配。
 
-当前通用配方支持 `chat.read`、`chat.private`、`chat.group`、`chat.forward`、`profile.signature`、`profile.avatar`、`space.read`、`space.publish`、`space.comment`、`space.like` 和 `space.visibility`。具体 QQ 版本的每个配方需要实际界面提供准备字段、提交控件和可读回结果。测试窗口验证配方逻辑，真机覆盖按实际计划的结果记录。
+当前通用配方支持 `chat.read`、`chat.private`、`chat.group`、`chat.forward`、`profile.signature`、`profile.avatar`、`profile.nickname`、`profile.description`、`space.read`、`space.publish`、`space.edit`、`space.comment`、`space.like` 和 `space.visibility`。具体 QQ 版本的每个配方需要实际界面提供准备字段、提交控件和可读回结果。测试窗口验证配方逻辑，真机覆盖按实际计划的结果记录。
 
 下面的计划使用自建测试窗口的控件名，展示签名类配方的格式。
 
@@ -60,6 +142,22 @@ python -B -m desktop.qq_native catalog --pid <pid> --out <本地文件.json>
 ```
 
 读取配方保留 `version`、`feature`、`account`、`target` 和 `receipt`。资料状态类动作将结果与目标值作完整比较。聊天发送、转发和空间发布等事件类动作需要从提交前的可见记录识别出一条完整的新记录。结果应选带明确发送者或验收标记的记录。读回证据的范围是当前账号界面。
+
+私密发布和编辑都需要显式的 `audience`，它指向编辑器中显示**已选**可见范围的控件。打开的菜单若只是列出一个「仅自己可见」选项，该选项不能用作凭据。发布时 `account` 和 `target` 分别读回当前登录号和空间所有者号，两者必须一致。编辑时 `owner` 读回空间所有者号，`target` 是那条动态的稳定编号。所有校验控件必须来自同一窗口。
+
+Linux 官方 QQ 的「空间」入口会交给桌面的默认浏览器。在隔离桌面上通过 Firefox 验收时，权限下拉菜单通过悬停展开，选中后由编辑器旁的按钮显示「仅自己可见」。发布的真机证据来自刷新后的「我的说说」。在同一条动态中同时核对正文和「仅自己可见」标记。
+
+若实际客户端提供显式的「可见范围」按钮，可在 `audience` 加 `"pick": "可见范围"`。插件会打开该选择器，选择精确匹配 `equals` 的私密项，随后从编辑器的已选范围读回。已有草稿会在更改范围前被发现并保留。
+
+私密动态的 `expected` 采用 `仅自己可见\t正文` 的单条记录格式。`receipt` 要从同一动态读取可见性与正文。当前页面是最新动态在前时，在发布计划中加 `"receipt_order": "newest_first"`。准备和提交时都会复核选中的可见性。如果已有草稿、可见性变动或回执缺失，账本会保留结果供核对。运行隔离 Linux 验收时，还会检查跨窗口借用凭据、公开选项拦截及回执丢失后的防重。
+
+```sh
+python3 -B verify_qq_native.py --linux-lab --space-rounds 48
+```
+
+旧版发布计划可以用 `retire` 保留结果不明的记录并解除暂停。实际提交需要提供新版计划和选中可见性凭据。
+
+进程内通道可在本地配置的 `workflows` 对象中登记逐项授权的配方，键名用作 `operation_id`。`get_native_workflows` 列出已登记的操作，`run_native_workflow` 仅接受 `{"id": "已登记的标识"}`。正文、对象与控件都在本地配置中确定。真实 QQ 验收由已打开的官方界面及其读回决定。
 
 ```text
 python -B -m desktop.qq_native run --pid <pid> --plan <plan.json>

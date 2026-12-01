@@ -247,7 +247,15 @@ def install(app, namespace):
 
     def _expression_control_payload():
         status = _expression_gate().gate_status()
-        return {"ok": True, "expression_control": False, **status}
+        return {
+            "ok": True,
+            "expression_control": False,  # shadow kernel remains decoupled/read-only
+            "live_expression_active": bool(status.get("active")),
+            "live_expression_mode": str(status.get("mode") or "off"),
+            "live_expression_source": str(status.get("source") or "surface"),
+            "stage3_scope": str(status.get("stage3_scope") or "off"),
+            **status,
+        }
 
     @app.route("/admin/api/bot/qingyi/stage3-signoff", methods=["POST"])
     def api_qingyi_stage3_signoff():
@@ -771,7 +779,10 @@ def install(app, namespace):
         if f is None:
             return jsonify({"error": "没收到文件"}), 400
         try:
-            body = f.read()
+            _limit = 10 * 1024 * 1024
+            body = f.stream.read(_limit + 1)
+            if len(body) > _limit:
+                return jsonify({"error": "图片超过 10 MB 上限"}), 413
         except Exception as e:
             return jsonify({"error": "读取失败: " + str(e)[:80]}), 400
         name = str(f.filename or "")
@@ -958,10 +969,10 @@ def install(app, namespace):
 
                 # 同时刷一份 JSON 导出，方便人工查看/备份（失败不影响）
                 try:
+                    import safe_store as _ss_self
                     sf = data_dir / "persona" / "self.json"
                     sf.parent.mkdir(parents=True, exist_ok=True)
-                    sf.write_text(json.dumps(prof, ensure_ascii=False, indent=1),
-                                  encoding="utf-8")
+                    _ss_self.atomic_write_json(str(sf), prof)
                 except Exception:
                     pass
 
@@ -974,8 +985,11 @@ def install(app, namespace):
 
         return jsonify(out)
 
+    def _custom_mem_path():
+        return Path(os.getenv("DATA_DIR", "./data")) / "memory" / "custom_memory.json"
+
     def _load_custom_memory():
-        dd = Path(os.getenv("DATA_DIR", "./data")) / "memory" / "custom_memory.json"
+        dd = _custom_mem_path()
         try:
             if dd.exists():
                 return (json.loads(dd.read_text(encoding="utf-8")) or {}).get("entries") or []
@@ -984,7 +998,8 @@ def install(app, namespace):
         return []
 
     def _save_custom_memory(entries):
-        dd = Path(os.getenv("DATA_DIR", "./data")) / "memory" / "custom_memory.json"
+        import safe_store as _ss_cm
+        dd = _custom_mem_path()
         dd.parent.mkdir(parents=True, exist_ok=True)
         clean = []
         for it in entries or []:
@@ -997,9 +1012,8 @@ def install(app, namespace):
                 "ts": float((it or {}).get("ts") or time.time()),
             })
         clean = clean[-60:]
-        tmp = dd.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"entries": clean}, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(dd)
+        if not _ss_cm.atomic_write_json(str(dd), {"entries": clean}):
+            raise OSError("custom_memory_write_failed")
         return clean
 
     @app.route("/admin/api/bot/custom-memory", methods=["GET", "POST"])
@@ -1012,23 +1026,27 @@ def install(app, namespace):
             return jsonify({"entries": items, "count": len(items)})
         data = request.get_json(silent=True) or {}
         action = str(data.get("action") or "add").strip().lower()
+        dd = _custom_mem_path()
+        dd.parent.mkdir(parents=True, exist_ok=True)
         try:
-            if action == "add":
-                text = str(data.get("text") or "").strip()
-                if not text:
-                    return jsonify({"error": "内容为空"}), 400
-                items = _load_custom_memory()
-                items.append({"id": secrets.token_hex(4), "text": text[:300], "ts": time.time()})
-                items = _save_custom_memory(items)
-                return jsonify({"ok": True, "entries": items, "count": len(items)})
-            if action == "delete":
-                eid = str(data.get("id") or "").strip()
-                items = [x for x in _load_custom_memory() if str(x.get("id")) != eid]
-                items = _save_custom_memory(items)
-                return jsonify({"ok": True, "entries": items, "count": len(items)})
-            if action == "replace":
-                items = _save_custom_memory(data.get("entries") or [])
-                return jsonify({"ok": True, "entries": items, "count": len(items)})
+            import safe_store as _ss_cm
+            with _ss_cm.file_transaction(str(dd)):
+                if action == "add":
+                    text = str(data.get("text") or "").strip()
+                    if not text:
+                        return jsonify({"error": "内容为空"}), 400
+                    items = _load_custom_memory()
+                    items.append({"id": secrets.token_hex(4), "text": text[:300], "ts": time.time()})
+                    items = _save_custom_memory(items)
+                    return jsonify({"ok": True, "entries": items, "count": len(items)})
+                if action == "delete":
+                    eid = str(data.get("id") or "").strip()
+                    items = [x for x in _load_custom_memory() if str(x.get("id")) != eid]
+                    items = _save_custom_memory(items)
+                    return jsonify({"ok": True, "entries": items, "count": len(items)})
+                if action == "replace":
+                    items = _save_custom_memory(data.get("entries") or [])
+                    return jsonify({"ok": True, "entries": items, "count": len(items)})
             return jsonify({"error": "未知操作"}), 400
         except Exception as e:
             return jsonify({"error": str(e)[:150]}), 500
@@ -1056,6 +1074,7 @@ def install(app, namespace):
                     "Content-Security-Policy",
                     "default-src 'self'; "
                     "img-src 'self' data: blob:; "
+                    "media-src 'self' blob:; "
                     "style-src 'self' 'unsafe-inline'; "
                     "script-src 'self' 'unsafe-inline'; "
                     "connect-src 'self'; "
@@ -1108,7 +1127,8 @@ def install(app, namespace):
             "host": "127.0.0.1", "port": 3001, "backend_mode": "auto",
             "backend_name": "OneBot v11", "qr_path": "", "qr_url": "",
         }
-        port_ok = bool(tmod.tcp_endpoint_open(cfg["ws_url"], timeout=1.5)) if tmod else False
+        native = cfg["backend_mode"] == "native"
+        port_ok = bool(tmod.tcp_endpoint_open(cfg["ws_url"], timeout=1.5)) if tmod and not native else False
         probe = {}
         if port_ok and tmod:
             probe = tmod.probe_onebot_ws(cfg["ws_url"], cfg.get("access_token"), timeout=3.0)
@@ -1120,7 +1140,8 @@ def install(app, namespace):
             "backend_name": cfg["backend_name"],
             "endpoint": cfg["redacted_url"],
             "port_ok": port_ok,
-            "onebot_online": bool(probe.get("online")) if probe else bool(bot_st.get("online")),
+            "onebot_online": _native_online(bot_st) if native else (
+                bool(probe.get("online")) if probe else bool(bot_st.get("online"))),
             "user_id": probe.get("user_id") or "",
             "nickname": probe.get("nickname") or "",
             "bot_transport": bot_st.get("transport") or {},
@@ -1130,6 +1151,15 @@ def install(app, namespace):
                 "heartbeat_age_sec": dc_snap.get("heartbeat_age_sec"),
             },
         }
+
+    def _native_online(status):
+        from datetime import datetime, timezone
+        transport = status.get("transport") or {}
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(status["received_at"])).total_seconds()
+        except (ValueError, TypeError, KeyError):
+            return False
+        return 0 <= age < 120 and transport.get("mode") == "native" and transport.get("online") is True
 
     @app.route("/admin/api/bot/transport/status", methods=["GET"])
     def api_transport_status():
@@ -1230,6 +1260,12 @@ def install(app, namespace):
             "has_qr": False, "qr_age": -1, "container": "",
             "backend_mode": mode, "backend_name": cfg.get("backend_name", "OneBot v11"),
         }
+        if mode == "native":
+            status = _read_bot_status_file()
+            out["online"] = _native_online(status)
+            out["state"] = "online" if out["online"] else "unknown"
+            out["desktop"] = (status.get("transport") or {}).get("desktop") or {}
+            return jsonify({"ok": True, "data": out})
         out["port_ok"] = bool(tmod.tcp_endpoint_open(cfg["ws_url"], timeout=1.5)) if tmod else False
         if out["port_ok"] and tmod:
             probe = tmod.probe_onebot_ws(cfg["ws_url"], cfg.get("access_token"), timeout=3.0)
@@ -1278,6 +1314,8 @@ def install(app, namespace):
         from flask import Response as _Resp
         tmod = _transport_mod()
         cfg = tmod.load_config() if tmod else {}
+        if cfg.get("backend_mode") == "native":
+            return jsonify({"ok": False, "error": "请在本机 QQ 客户端登录"}), 404
         qr_path = str(cfg.get("qr_path") or "").strip()
         if qr_path and os.path.isfile(qr_path):
             with open(qr_path, "rb") as f:
@@ -1399,6 +1437,18 @@ self.addEventListener('fetch', (e) => {
         resp.headers["Cache-Control"] = "no-cache, max-age=0"
         return resp
 
+    def _asr_ready():
+        try:
+            import sys as _sys
+            from pathlib import Path as _P
+            _bot = str(_P(__file__).resolve().parent.parent / "bot")
+            if _bot not in _sys.path:
+                _sys.path.insert(0, _bot)
+            import asr as _asr_mod
+            return bool(_asr_mod.configured())
+        except Exception:
+            return False
+
     @app.route("/admin/api/direct-chat/history", methods=["GET"])
     def api_direct_chat_history():
         if not session.get("ceylan_admin"):
@@ -1415,8 +1465,27 @@ self.addEventListener('fetch', (e) => {
         bot_st = _read_bot_status_file()
         snap["onebot_online"] = bool(bot_st.get("online"))
         snap["backend_name"] = (bot_st.get("transport") or {}).get("backend") or "OneBot v11"
+        snap["asr_ready"] = _asr_ready()
         snap["ok"] = True
         return jsonify(snap)
+
+    @app.route("/admin/api/direct-chat/audio", methods=["GET"])
+    def api_direct_chat_audio():
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        mod = _media()
+        if mod is None:
+            return jsonify({"error": "media_upload 不可用"}), 500
+        name = (request.args.get("name") or "").strip()
+        abs_path = mod.resolve_audio(name)
+        if not abs_path:
+            return jsonify({"error": "not_found"}), 404
+        ext = Path(abs_path).suffix.lower().lstrip(".")
+        mime = mod.ALLOWED_AUDIO_EXT.get(ext, "application/octet-stream")
+        resp = send_file(abs_path, mimetype=mime, conditional=True)
+        resp.headers["Cache-Control"] = "private, max-age=3600"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
 
     @app.route("/admin/api/direct-chat/send", methods=["POST"])
     def api_direct_chat_send():
@@ -1429,6 +1498,8 @@ self.addEventListener('fetch', (e) => {
             return jsonify({"error": "direct_chat module unavailable"}), 500
         text = ""
         image_marks = []
+        audio_mark = ""
+        audio_duration = 0.0
         if request.content_type and "multipart/form-data" in request.content_type.lower():
             text = str(request.form.get("text") or "").strip()
             mod = _media()
@@ -1442,13 +1513,33 @@ self.addEventListener('fetch', (e) => {
                 if mod is None:
                     return jsonify({"error": "media_upload 不可用"}), 500
                 try:
-                    body = f.read()
+                    _limit = 10 * 1024 * 1024
+                    body = f.stream.read(_limit + 1)
+                    if len(body) > _limit:
+                        return jsonify({"error": "图片超过 10 MB 上限"}), 413
                     saved = mod.save_upload(body, str(f.filename or ""))
                     mark = mod.token(saved)
                     if mark:
                         image_marks.append(mark)
                 except Exception as exc:
                     return jsonify({"error": "图片校验失败: " + str(exc)[:80]}), 400
+            audio_file = request.files.get("audio") or request.files.get("voice")
+            if audio_file and getattr(audio_file, "filename", ""):
+                if mod is None:
+                    return jsonify({"error": "media_upload 不可用"}), 500
+                try:
+                    _limit = 10 * 1024 * 1024
+                    abody = audio_file.stream.read(_limit + 1)
+                    if len(abody) > _limit:
+                        return jsonify({"error": "语音超过 10 MB 上限"}), 413
+                    saved_audio = mod.save_audio_upload(abody, str(audio_file.filename or "voice.wav"))
+                    audio_mark = mod.audio_token(saved_audio)
+                    try:
+                        audio_duration = float(request.form.get("audio_duration") or 0.0)
+                    except (TypeError, ValueError):
+                        audio_duration = 0.0
+                except Exception as exc:
+                    return jsonify({"error": "语音校验失败: " + str(exc)[:80]}), 400
         else:
             body = request.get_json(silent=True) or {}
             text = str(body.get("text") or "").strip()
@@ -1458,9 +1549,14 @@ self.addEventListener('fetch', (e) => {
                 for m in raw_marks[:4]:
                     if mod and mod.resolve(str(m)):
                         image_marks.append(str(m))
-        if not text and not image_marks:
+        if not text and not image_marks and not audio_mark:
             return jsonify({"error": "empty"}), 400
-        rec = dc.enqueue_user_message(text=text, images=image_marks)
+        rec = dc.enqueue_user_message(
+            text=text,
+            images=image_marks,
+            audio=audio_mark,
+            audio_duration=audio_duration,
+        )
         if not rec:
             return jsonify({"error": "empty"}), 400
         return jsonify({"ok": True, "message": rec["message"], "request_id": rec["request_id"]})
@@ -1675,6 +1771,22 @@ self.addEventListener('fetch', (e) => {
                         "scale": {"min": af.MIN_SCORE, "max": af.MAX_SCORE,
                                   "daily_cap": af.DAILY_CAP}})
 
+    @app.get("/admin/api/bot/group-memory/<group_id>")
+    def api_group_memory(group_id):
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized"}), 401
+        blocked = {value.strip() for value in os.getenv("BLOCKED_GROUP_IDS", "").split(",")}
+        if not group_id.isascii() or not group_id.isdecimal() or group_id in blocked:
+            return jsonify({"error": "群组不可用"}), 404
+        from ceylan_dashboard_memory import group_memory_page
+        page = max(1, request.args.get("page", 1, type=int))
+        query = request.args.get("q", "").strip()[:120]
+        try:
+            return jsonify(group_memory_page(Path(os.getenv("DATA_DIR", "./data")), group_id, page, query))
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            app.logger.warning("group memory read failed: %s", type(exc).__name__)
+            return jsonify({"error": "群长期记忆暂时不可读"}), 503
+
     @app.route("/admin/api/bot/memories", methods=["GET"])
     def api_memories():
         """列出机器人记住的所有会话（私聊/群聊），供面板查看长期记忆。"""
@@ -1756,20 +1868,19 @@ self.addEventListener('fetch', (e) => {
         data_dir = Path(os.getenv("DATA_DIR", "./data"))
         mem_dir = data_dir / "memory"
         try:
-            mem_dir.mkdir(parents=True, exist_ok=True)
+            import sys
+            bot_dir = str(Path(__file__).resolve().parents[1] / "bot")
+            if bot_dir not in sys.path:
+                sys.path.insert(0, bot_dir)
+            from safe_store import atomic_write_json, file_transaction
             req_file = mem_dir / "rebuild_requests.json"
-            reqs = {}
-            if req_file.exists():
-                try:
-                    reqs = json.loads(req_file.read_text(encoding="utf-8")) or {}
-                except Exception:
-                    reqs = {}
-            req_id = secrets.token_hex(8)
-            reqs[req_id] = {"key": key, "kind": kind, "ts": time.time()}
-            tmp = req_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(reqs, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(req_file)
-            return jsonify({"ok": True, "id": req_id, "note": "已提交，机器人会在 20 秒内处理"})
+            with file_transaction(req_file):
+                reqs = json.loads(req_file.read_text(encoding="utf-8")) if req_file.exists() else {}
+                req_id = secrets.token_hex(8)
+                reqs[req_id] = {"key": key, "kind": kind, "ts": time.time()}
+                if not atomic_write_json(req_file, reqs):
+                    return jsonify({"error": "无法保存记忆整理请求"}), 503
+            return jsonify({"ok": True, "id": req_id, "note": "已提交整理请求"})
         except Exception as e:
             return jsonify({"error": str(e)[:150]}), 500
 

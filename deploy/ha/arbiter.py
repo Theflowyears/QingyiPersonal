@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ha_common  # noqa: E402
 
 _STATE_LOCK = threading.Lock()
+_NONCE_CACHE = {}
 
 
 def state_file_path():
@@ -80,7 +81,7 @@ def _hk_alive(state, now, stale_sec):
     ts = float(hk.get("ts") or 0.0)
     if ts <= 0 or (now - ts) > stale_sec:
         return False
-    return bool(hk.get("qqbot_active") or hk.get("web_ok"))
+    return bool(hk.get("qqbot_active"))
 
 
 def evaluate_state(state, now=None, cfg=None):
@@ -342,15 +343,21 @@ class ArbiterHandler(BaseHTTPRequestHandler):
         except Exception:
             return _json_response(self, 400, {"ok": False, "error": "invalid_json"})
 
-        ok, why = ha_common.verify_payload(cfg.get("HA_SHARED_SECRET"), body)
+        with _STATE_LOCK:
+            ok, why = ha_common.verify_payload(
+                cfg.get("HA_SHARED_SECRET"), body, nonce_cache=_NONCE_CACHE
+            )
         if not ok:
             return _json_response(self, 403, {"ok": False, "error": why})
         payload = body.get("payload") or {}
+        sender = str(body.get("sender") or "").lower().strip()
 
         if self.path == "/v1/heartbeat":
             role = str(payload.get("role") or "").lower().strip()
             if role not in ("hk", "us"):
                 return _json_response(self, 400, {"ok": False, "error": "invalid_role"})
+            if sender and sender != role:
+                return _json_response(self, 403, {"ok": False, "error": "sender_mismatch"})
             now = time.time()
             with _STATE_LOCK:
                 st = _load_state_unlocked()
@@ -378,6 +385,9 @@ class ArbiterHandler(BaseHTTPRequestHandler):
             now = time.time()
             with _STATE_LOCK:
                 st = _load_state_unlocked()
+                us_active = bool((st.get("us") or {}).get("qqbot_active"))
+                if st.get("owner") == "us" and us_active and not ha_common.parse_bool(payload.get("us_stopped")):
+                    return _json_response(self, 409, {"ok": False, "error": "us_still_active"})
                 st["owner"] = "hk"
                 st["state"] = "ACTIVE_HK"
                 st["epoch"] = int(st.get("epoch") or 1) + 1
@@ -385,12 +395,14 @@ class ArbiterHandler(BaseHTTPRequestHandler):
                 st["failover_reason"] = ""
                 st["recovery_notified"] = False
                 st["failback_at"] = now
+                if ha_common.parse_bool(payload.get("us_stopped")):
+                    st.setdefault("us", {})["qqbot_active"] = False
                 ha_common.write_json_atomic(state_file_path(), st)
                 snap = copy.deepcopy(st)
             return _json_response(self, 200, {"ok": True, "state": snap})
 
         if self.path == "/v1/maintenance":
-            flag = bool(payload.get("maintenance"))
+            flag = ha_common.parse_bool(payload.get("maintenance"), default=False)
             with _STATE_LOCK:
                 st = _load_state_unlocked()
                 st["maintenance"] = flag

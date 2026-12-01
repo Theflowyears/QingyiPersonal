@@ -40,7 +40,7 @@ Flask 面板只绑 `WEB_HOST=127.0.0.1`，外网一律走域名。若要把 OneB
 
 1. 记录当前 commit 和服务状态。
 2. 备份代码目录、systemd 单元和环境文件；数据库与状态文件单独备份。
-3. 在临时目录拉取新版本并运行 `pytest -q`。
+3. 在临时目录拉取新版本并运行 `python tests/run_all.py`（隔离 `unittest` 运行器）。
 4. 使用安装器更新，它会再次生成代码备份。
 5. `python3 -m compileall -q` 后重启服务并检查日志。
 

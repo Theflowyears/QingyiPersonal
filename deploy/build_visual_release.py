@@ -11,7 +11,7 @@ from zipfile import ZipFile
 FILES = (
     ".env.example", "LICENSE", "launcher.py", "requirements.txt", "setup.py",
     "install-windows.cmd", "install-linux.sh", "docs/VISUAL_INSTALL.md",
-    "deploy/visual_installer.py", "deploy/visual_installer.html", "bot", "website",
+    "deploy/visual_installer.py", "deploy/visual_installer.html", "bot", "website", "desktop/qq_native",
 )
 FORBIDDEN_COMPONENTS = {"data", "memory", "personas", "logs", "venv", "__pycache__",
                         "keys", "config.env", ".git", ".env"}

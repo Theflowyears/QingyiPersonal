@@ -48,7 +48,7 @@ def receipt_status(response):
 
 
 async def submit(send, action, params, scope, evidence, *, action_id="", logical_key=None,
-                 part=0, parts=1, delivery_payload=None):
+                 part=0, parts=1, delivery_payload=None, bind_operation=False):
     intent = delivery_payload or {'action': action, 'params': params}
     # Evidence identifies the actual turn; payload distinguishes bubbles in that turn.
     # No evidence means no claim of cross-invocation identity.
@@ -64,7 +64,11 @@ async def submit(send, action, params, scope, evidence, *, action_id="", logical
     response = None
     status = 'unknown'
     try:
-        response = await send(action, params)
+        options = {}
+        if bind_operation:
+            operation = json.dumps([key, part], ensure_ascii=True)
+            options["operation_key"] = hashlib.sha256(operation.encode("utf-8")).hexdigest()
+        response = await send(action, params, **options)
         if response is not None:
             status = receipt_status(response)
     except Exception as exc:

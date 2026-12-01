@@ -44,6 +44,21 @@ def _names_in(context):
         return set()
 
 
+def _is_other_emotion_claim(text, names):
+    """Return True only if an emotion/state word likely attributes a state to someone else."""
+    other_markers = ("你", "他", "她", "你们", "他们", "她们")
+    self_markers = ("我", "本鱼", "自己")
+    for w in STATE_WORDS:
+        idx = text.find(w)
+        if idx < 0:
+            continue
+        win = text[max(0, idx - 14): min(len(text), idx + len(w) + 6)]
+        if any(m in win for m in self_markers) and not any(m in win for m in other_markers) and not any(n and n in win for n in names):
+            continue
+        return True
+    return False
+
+
 def score(draft, context):
     """给"这句话有多可能在断言别人的事"打分。返回 (分数, 理由)。"""
     text = str(draft or "")
@@ -54,7 +69,7 @@ def score(draft, context):
     if any(name and name in text for name in names):
         total += 1
         why.append("指名")
-    if any(word in text for word in STATE_WORDS):
+    if _is_other_emotion_claim(text, names):
         total += 2
         why.append("断言情绪")
     if any(word in text for word in PAST_WORDS):

@@ -811,3 +811,9 @@ button.chip.on { border-color: var(--cyan); color: var(--cyan); background: var(
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after { animation-duration:.001ms!important; transition-duration:.001ms!important; scroll-behavior:auto!important; }
 }
+.gm-fact { padding: 10px 11px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.gm-fact-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.gm-fact p { margin-top: 5px; white-space: pre-wrap; }
+.gm-fact details { margin-top: 6px; color: var(--dim); font-size: 12px; }
+.gm-fact summary { cursor: pointer; }
+#gm-search-form,#gm-pages { margin-top: 8px; }

@@ -243,11 +243,18 @@ def record_tool_result(tool, ref, ok=_TOOL_STATUS_UNSET, *, session="", visibili
     synthetic = origin == "verification"
     if synthetic:
         payload["synthetic"] = True
-    return record_event(
+    eid = record_event(
         "tool_result", ts=ts, session=session,
         source="synthetic:tool" if synthetic else "tool_observation",
         visibility=visibility, payload=payload,
         dedupe="tool:" + _sha(_j([str(tool), execution])))
+    if not synthetic and type(status) is bool:
+        try:
+            import affect_engine
+            affect_engine.on_tool_result(tool, status, summary=ref, event_id=eid, now=ts)
+        except Exception:
+            pass
+    return eid
 
 
 def get_event(eid):
@@ -764,6 +771,43 @@ def active_goals_ro(limit=10):
         return [dict(r) for r in rows]
     except Exception:
         return []
+    finally:
+        c.close()
+
+
+def recent_actions_ro(since_ts=0.0, limit=80):
+    """只读返回最近发送动作行；账本不存在时返回空列表且不隐式建库。"""
+    c = _ro_db()
+    if c is None:
+        return []
+    try:
+        rows = c.execute(
+            "SELECT id, ts, kind, target_qq, visibility, status FROM action "
+            "WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+            (float(since_ts), int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+    finally:
+        c.close()
+
+
+def count_events_ro(since_ts=0.0):
+    """只读统计指定时间以来的真实事件数量；账本不存在时返回 0。"""
+    c = _ro_db()
+    if c is None:
+        return 0
+    try:
+        row = c.execute(
+            "SELECT COUNT(*) FROM event WHERE ts >= ?",
+            (float(since_ts),),
+        ).fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
+    finally:
+        c.close()
 
 
 # ── 目标 ──────────────────────────────────────────

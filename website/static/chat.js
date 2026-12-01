@@ -3,6 +3,7 @@
   const byId = id => document.getElementById('dc-' + id);
   const feed = byId('feed'), input = byId('input'), form = byId('form');
   const previews = byId('previews'), picker = byId('file'), send = byId('send');
+  const voiceBtn = byId('voice-btn'), voiceIcon = byId('voice-ic'), audioPicker = byId('audio-file');
   const status = byId('status-bar'), link = byId('lightbox');
   const readOnly = document.body.dataset.readOnly === 'true';
   const prefix = '/admin/api/direct-chat/';
@@ -11,6 +12,7 @@
   const themes = {daylight:'#edf2ff', aurora:'#f1eafa', abyss:'#11162c'};
   let files = [], previewUrls = [], promptEvent, timer, historyRequest, writing = false;
   let busyUntil = 0, networkWarning = false, standalone = false;
+  let recMedia = null, recStream = null, recChunks = [], recTimer = null, recStarted = 0;
 
   function announce(text) { status.textContent = text; }
 
@@ -119,13 +121,28 @@
     const user = message.role === 'user';
     const images = Array.isArray(message.images) ? message.images : [];
     const stickers = Array.isArray(message.stickers) ? message.stickers : [];
+    const textBody = message.text || message.transcript || '';
     const row = document.createElement('article');
     row.className = 'dc-msg-row ' + (user ? 'user' : 'assistant') + (message.status === 'error' ? ' error' : '');
     row.setAttribute('aria-label', user ? '你' : '助手');
-    if (message.text || !images.length && !stickers.length) {
+    if (message.audio) {
+      const audioEl = document.createElement('audio');
+      audioEl.className = 'dc-audio';
+      audioEl.controls = true;
+      audioEl.preload = 'none';
+      audioEl.src = '/admin/api/direct-chat/audio?name=' + encodeURIComponent(message.audio);
+      row.append(audioEl);
+    }
+    if (textBody || (!images.length && !stickers.length && !message.audio)) {
       const bubble = document.createElement('div');
       bubble.className = 'dc-bubble';
-      bubble.textContent = message.text || '';
+      bubble.textContent = textBody;
+      row.append(bubble);
+    } else if (message.audio) {
+      const bubble = document.createElement('div');
+      bubble.className = 'dc-bubble';
+      bubble.textContent = (message.status === 'pending' || message.status === 'processing')
+        ? '语音转写中…' : '语音消息';
       row.append(bubble);
     }
     if (images.length || stickers.length) {
@@ -137,7 +154,8 @@
     const meta = document.createElement('div');
     meta.className = 'dc-meta';
     const part = {pending:'已入队', processing:'回复中', error:'失败'};
-    meta.textContent = [shortTime(message.ts), user ? part[message.status]
+    const durLabel = message.audio && message.audio_duration ? Number(message.audio_duration).toFixed(0) + ' 秒语音' : '';
+    meta.textContent = [shortTime(message.ts), durLabel, user ? part[message.status]
       : message.elapsed_ms ? (message.elapsed_ms / 1000).toFixed(1) + ' 秒' : ''].filter(Boolean).join(' · ');
     row.append(meta);
     return row;
@@ -226,6 +244,7 @@
     if (readOnly || writing) return false;
     writing = true;
     send.disabled = true;
+    if (voiceBtn) voiceBtn.disabled = true;
     byId('clear-yes').disabled = true;
     if (historyRequest) historyRequest.abort();
     clearTimeout(timer);
@@ -234,14 +253,181 @@
   function endWrite() {
     writing = false;
     send.disabled = false;
+    if (voiceBtn) voiceBtn.disabled = false;
     byId('clear-yes').disabled = false;
     schedule(0);
+  }
+
+  function encodeWavFromAudioBuffer(audioBuffer, targetRate = 16000) {
+    const chCount = Math.max(1, audioBuffer.numberOfChannels || 1);
+    const len = audioBuffer.length;
+    const mono = new Float32Array(len);
+    for (let c = 0; c < chCount; c++) {
+      const chan = audioBuffer.getChannelData(c);
+      for (let i = 0; i < len; i++) mono[i] += chan[i] / chCount;
+    }
+    const srcRate = audioBuffer.sampleRate || targetRate;
+    const ratio = srcRate / targetRate;
+    const outLen = Math.max(1, Math.floor(len / ratio));
+    const buf = new ArrayBuffer(44 + outLen * 2);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + outLen * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, outLen * 2, true);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const i0 = Math.min(len - 1, Math.floor(pos));
+      const i1 = Math.min(len - 1, i0 + 1);
+      const frac = pos - i0;
+      const sample = Math.max(-1, Math.min(1, mono[i0] * (1 - frac) + mono[i1] * frac));
+      view.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    }
+    return new Blob([buf], {type: 'audio/wav'});
+  }
+
+  async function blobToUploadVoiceFile(blob) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      let ctx = null;
+      try {
+        ctx = new AudioCtx();
+        const arr = await blob.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr);
+        const wavBlob = encodeWavFromAudioBuffer(decoded, 16000);
+        return new File([wavBlob], 'voice.wav', {type: 'audio/wav'});
+      } catch (_) {
+      } finally {
+        if (ctx && typeof ctx.close === 'function') ctx.close().catch(() => {});
+      }
+    }
+    const rawType = String(blob.type || '').toLowerCase();
+    const ext = rawType.includes('ogg') ? 'ogg' : rawType.includes('mp4') || rawType.includes('m4a') ? 'm4a'
+      : rawType.includes('mpeg') ? 'mp3' : rawType.includes('wav') ? 'wav' : 'webm';
+    return new File([blob], 'voice.' + ext, {type: rawType || 'audio/' + ext});
+  }
+
+  async function sendVoiceFile(file, durationSec) {
+    if (!file || !beginWrite()) return;
+    const text = input.value.trim();
+    const data = new FormData();
+    data.append('text', text);
+    data.append('audio', file);
+    if (durationSec > 0) data.append('audio_duration', String(Number(durationSec).toFixed(1)));
+    try {
+      announce('正在上传并识别语音…');
+      const res = await jsonRequest('send', {method: 'POST', body: data});
+      if (res) {
+        if (input.value.trim() === text) input.value = '';
+        resizeInput();
+        announce('语音已交给会话服务。');
+        busyUntil = Date.now() + 1800;
+      }
+    } catch (error) {
+      announce(error.message || '语音发送失败。');
+    } finally {
+      endWrite();
+    }
+  }
+
+  function resetRecorderUi() {
+    clearInterval(recTimer);
+    recTimer = null;
+    if (voiceBtn) {
+      voiceBtn.classList.remove('recording');
+      voiceBtn.setAttribute('aria-label', '录制语音');
+      voiceBtn.title = '录制语音';
+    }
+    if (voiceIcon) voiceIcon.setAttribute('href', '#ic-mic');
+    if (recStream) {
+      try { recStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      recStream = null;
+    }
+    recMedia = null;
+  }
+
+  function stopVoiceRecording() {
+    if (recMedia && recMedia.state === 'recording') {
+      try { recMedia.stop(); } catch (_) { resetRecorderUi(); }
+    } else resetRecorderUi();
   }
 
   if (readOnly) announce('观察员 · 只读');
   else {
     byId('attach-btn').onclick = () => { if (!writing) picker.click(); };
     picker.onchange = () => { addFiles(Array.from(picker.files)); picker.value = ''; };
+    if (audioPicker) {
+      audioPicker.onchange = async () => {
+        const picked = audioPicker.files && audioPicker.files[0];
+        audioPicker.value = '';
+        if (picked) await sendVoiceFile(picked, 0);
+      };
+    }
+    if (voiceBtn) {
+      voiceBtn.onclick = async () => {
+        if (writing) return;
+        if (recMedia && recMedia.state === 'recording') {
+          stopVoiceRecording();
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+          announce('当前环境不支持直接录音，请选择本地音频文件。');
+          if (audioPicker) audioPicker.click();
+          return;
+        }
+        try {
+          recStream = await navigator.mediaDevices.getUserMedia({audio: true});
+        } catch (_) {
+          announce('未能获取麦克风权限，可改选音频文件上传。');
+          if (audioPicker) audioPicker.click();
+          return;
+        }
+        try {
+          recChunks = [];
+          recStarted = Date.now();
+          const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+          const chosenMime = (typeof MediaRecorder.isTypeSupported === 'function')
+            ? (mimeCandidates.find(t => MediaRecorder.isTypeSupported(t)) || '') : '';
+          recMedia = chosenMime ? new MediaRecorder(recStream, {mimeType: chosenMime}) : new MediaRecorder(recStream);
+          recMedia.ondataavailable = ev => { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+          recMedia.onstop = async () => {
+            const elapsedSec = Math.max(0.5, (Date.now() - recStarted) / 1000);
+            const rawBlob = new Blob(recChunks, {type: recMedia?.mimeType || 'audio/webm'});
+            resetRecorderUi();
+            if (!rawBlob.size) { announce('录音为空，请再试一次。'); return; }
+            const uploadFile = await blobToUploadVoiceFile(rawBlob);
+            await sendVoiceFile(uploadFile, elapsedSec);
+          };
+          recMedia.start(250);
+          voiceBtn.classList.add('recording');
+          voiceBtn.setAttribute('aria-label', '停止并发送语音');
+          voiceBtn.title = '停止并发送语音';
+          if (voiceIcon) voiceIcon.setAttribute('href', '#ic-stop');
+          announce('正在录音 00:00 · 再次点击发送');
+          recTimer = setInterval(() => {
+            const secs = Math.floor((Date.now() - recStarted) / 1000);
+            const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+            const ss = String(secs % 60).padStart(2, '0');
+            announce(`正在录音 ${mm}:${ss} · 再次点击发送`);
+            if (secs >= 60) stopVoiceRecording();
+          }, 500);
+        } catch (_) {
+          resetRecorderUi();
+          announce('录音初始化失败，请选择本地音频文件。');
+          if (audioPicker) audioPicker.click();
+        }
+      };
+    }
     input.oninput = resizeInput;
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 &&

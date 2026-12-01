@@ -37,6 +37,7 @@ def install_bot(args) -> None:
     target = args.target.resolve()
     backup = backup_target(target, args.backup_root)
     copy_tree(ROOT / "bot", target)
+    copy_tree(ROOT / "desktop" / "qq_native", target / "desktop" / "qq_native")
     if args.venv:
         subprocess.run([sys.executable, "-m", "venv", str(target / "venv")], check=True)
         subprocess.run([str(target / "venv/bin/pip"), "install", "-r", str(ROOT / "requirements.txt")], check=True)

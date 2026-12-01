@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """HK / US Node Heartbeat Agent communicating with AU Arbiter via SSH forced-command RPC."""
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
 import subprocess
@@ -33,7 +36,31 @@ def _docker_running(name):
         return False
 
 
-def call_arbiter_rpc(endpoint, payload=None):
+def _epoch_path():
+    return os.getenv("HA_EPOCH_FILE", "/opt/qingyi-ha/fencing_epoch.json")
+
+
+def load_fencing_epoch():
+    data = ha_common.read_json(_epoch_path(), default={})
+    try:
+        return max(0, int((data or {}).get("epoch") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def advance_fencing_epoch(epoch):
+    try:
+        val = int(epoch or 0)
+    except (TypeError, ValueError):
+        return load_fencing_epoch()
+    cur = load_fencing_epoch()
+    if val >= cur:
+        ha_common.write_json_atomic(_epoch_path(), {"epoch": val, "updated_at": time.time()})
+        return val
+    return cur
+
+
+def call_arbiter_rpc(endpoint, payload=None, *, sender=None):
     """Send an HMAC-signed RPC over SSH forced-command to the AU arbiter."""
     au_host = ha_common.get_cfg("AU_HOST", "")
     au_user = ha_common.get_cfg("AU_SSH_USER", "ubuntu")
@@ -44,7 +71,7 @@ def call_arbiter_rpc(endpoint, payload=None):
 
     req_obj = {"endpoint": endpoint}
     if endpoint != "status":
-        req_obj["envelope"] = ha_common.sign_payload(secret, payload or {})
+        req_obj["envelope"] = ha_common.sign_payload(secret, payload or {}, sender=sender)
 
     cmd = [
         "ssh",
@@ -86,17 +113,24 @@ def run_hk():
         "web_ok": bool(web_res.get("ok")),
         "last_sync_ts": float(sync_meta.get("synced_at") or 0.0),
     }
-    resp = call_arbiter_rpc("heartbeat", payload)
+    resp = call_arbiter_rpc("heartbeat", payload, sender="hk")
     ha_common.write_json_atomic("/opt/qingyi-ha/agent_hk_last.json", {"ts": time.time(), "resp": resp})
 
     d = resp.get("directive") or {}
-    if resp.get("ok") and not d.get("simulated") and d.get("action") == "fence_hk":
-        # Non-simulated fence order from AU when US owns production -> prevent split-brain
-        if qqbot_up:
-            subprocess.run(["systemctl", "stop", "qqbot"], capture_output=True, timeout=30)
-        if napcat_up:
-            subprocess.run(["docker", "stop", "napcat"], capture_output=True, timeout=30)
-        print("[HA代理-HK] 收到 fence_hk 指令，已停止本地 qqbot/napcat 防止双活", flush=True)
+    if resp.get("ok") and not d.get("simulated"):
+        d_epoch = int(d.get("epoch") or 0)
+        seen_epoch = load_fencing_epoch()
+        if d_epoch < seen_epoch:
+            print("[HA代理-HK] 忽略过期指令 epoch=%d < local=%d" % (d_epoch, seen_epoch), flush=True)
+            return resp
+        advance_fencing_epoch(d_epoch)
+        if d.get("action") == "fence_hk":
+            # Non-simulated fence order from AU when US owns production -> prevent split-brain
+            if qqbot_up:
+                subprocess.run(["systemctl", "stop", "qqbot"], capture_output=True, timeout=30)
+            if napcat_up:
+                subprocess.run(["docker", "stop", "napcat"], capture_output=True, timeout=30)
+            print("[HA代理-HK] 收到 fence_hk 指令，已停止本地 qqbot/napcat 防止双活", flush=True)
     return resp
 
 
@@ -107,6 +141,7 @@ def run_us():
     hk_probe = ha_common.probe_https(hk_url, timeout=8) if hk_url else {"ok": False}
     ready = promote_us.check_standby_readiness()
     qqbot_up = _svc_active("qqbot")
+    napcat_up = _docker_running("napcat")
 
     payload = {
         "role": "us",
@@ -116,17 +151,31 @@ def run_us():
         "sync_age_sec": int(ready.get("sync_age_sec", -1)),
         "sync_db_count": int(ready.get("db_count", 0)),
     }
-    resp = call_arbiter_rpc("heartbeat", payload)
+    resp = call_arbiter_rpc("heartbeat", payload, sender="us")
     ha_common.write_json_atomic("/opt/qingyi-ha/agent_us_last.json", {"ts": time.time(), "resp": resp})
 
     d = resp.get("directive") or {}
-    if resp.get("ok") and not d.get("simulated") and d.get("action") == "promote" and not qqbot_up:
-        lock_path = "/var/lock/qingyi-promote.lock"
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-        with open(lock_path, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            promote_us.promote_live(reason=str(d.get("reason") or "AU 仲裁触发自动切换"))
-            print("[HA代理-US] 已自动拉起备用清漪与 NapCat 并启动扫码提醒", flush=True)
+    if resp.get("ok") and not d.get("simulated"):
+        d_epoch = int(d.get("epoch") or 0)
+        seen_epoch = load_fencing_epoch()
+        if d_epoch < seen_epoch:
+            print("[HA代理-US] 忽略过期指令 epoch=%d < local=%d" % (d_epoch, seen_epoch), flush=True)
+            return resp
+        advance_fencing_epoch(d_epoch)
+        action = d.get("action")
+        if action == "promote" and not qqbot_up:
+            lock_path = "/var/lock/qingyi-promote.lock"
+            os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+            with open(lock_path, "w") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                promote_us.promote_live(reason=str(d.get("reason") or "AU 仲裁触发自动切换"))
+                print("[HA代理-US] 已自动拉起备用清漪与 NapCat 并启动扫码提醒", flush=True)
+        elif action == "standby" and (qqbot_up or napcat_up):
+            if qqbot_up:
+                subprocess.run(["systemctl", "stop", "qqbot"], capture_output=True, timeout=30)
+            if napcat_up:
+                subprocess.run(["docker", "stop", "napcat"], capture_output=True, timeout=30)
+            print("[HA代理-US] 主权已回切港机，已停止美机 qqbot/napcat 防止双活", flush=True)
     return resp
 
 

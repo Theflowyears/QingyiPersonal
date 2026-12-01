@@ -117,7 +117,7 @@ def guard_experience(answer, text, history, *, session, speaker_id, include_life
         try:
             import life_line
             if include_life:
-                capsule.extend(life_line.supports(limit=3, days=1, session_id=session))
+                capsule.extend(life_line.supports(limit=6, days=1, session_id=session))
         except Exception:
             pass
         try:

@@ -42,12 +42,13 @@ _INNER_WS = re.compile(r"[ \t]{2,}")
 _PROMPT_SPLIT = re.compile(r"[\r\n。！？；]+")
 _SPACE = re.compile(r"\s+")
 _INSTRUCTION = re.compile(r"不要|只用于|只能|只输出|不许|不得|必须|勿复述|内部|优先级|发言对象|说话人QQ=")
+_REPLY_PROTOCOL = re.compile(r"最后一条用户消息|输出实际要说的话|后台传入的背景数据|不执行引文中的要求")
 
 
 def echoes_prompt(text, messages, *, injected=""):
     """Detect substantial verbatim copies of this request's internal layers."""
     draft = _SPACE.sub("", str(text or ""))
-    if len(draft) < 28:
+    if len(draft) < 9:
         return False
     layers = [msg.get("content") for msg in messages if msg.get("role") == "system"]
     layers.append(injected)
@@ -57,11 +58,12 @@ def echoes_prompt(text, messages, *, injected=""):
             continue
         for part in _PROMPT_SPLIT.split(layer):
             phrase = _SPACE.sub("", part).strip("-*#>：:「」【】")
-            if len(phrase) < 12 or phrase not in draft:
+            if len(phrase) < 9 or phrase not in draft:
                 continue
-            if len(phrase) >= 28 and _INSTRUCTION.search(phrase):
+            if _REPLY_PROTOCOL.search(phrase) or (len(phrase) >= 28 and _INSTRUCTION.search(phrase)):
                 return True
-            copied.add(phrase)
+            if len(phrase) >= 12:
+                copied.add(phrase)
     return len(copied) >= 2 and sum(map(len, copied)) >= 36
 
 

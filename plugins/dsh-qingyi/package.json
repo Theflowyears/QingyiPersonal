@@ -1,0 +1,39 @@
+{
+  "name": "dsh-qingyi-personal",
+  "version": "0.1.0",
+  "description": "QingyiPersonal 控制台和网页私聊入口，以及本机后台的只读状态检查",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "qingyi",
+    "qq"
+  ],
+  "author": "Theflowyears",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/Theflowyears/QingyiPersonal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Theflowyears/QingyiPersonal.git",
+    "directory": "plugins/dsh-qingyi"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "status.js",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.0.1-rc.1 <0.1.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

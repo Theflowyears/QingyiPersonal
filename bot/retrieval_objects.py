@@ -212,7 +212,7 @@ def _group_items(ctx):
     items = []
     for gid, group in ((data or {}).get('groups') or {}).items():
         for entry in (group or {}).get('entries') or []:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get("status") == "pending_review":
                 continue
             text = str(entry.get('text') or '').strip()
             if not text:

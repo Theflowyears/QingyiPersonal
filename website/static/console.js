@@ -2670,6 +2670,7 @@
   }
 
   /* ---------- memory ---------- */
+  var groupFactRequest = 0, groupFactPage = 1;
   async function loadMemory(){
     loadCustomMemory();
     var data = await api('memories');
@@ -2693,7 +2694,7 @@
       });
     }
 
-    // 记忆页需要完整的群缓存和记忆正文（首屏用的是 slim 版，没有这些）。
+    // 记忆页需要群缓存概览，长期事实正文单独按页查询。
     // 拉一次缓存起来，反复切页不再重复下载 62KB。
     var ctrl = STATE.ctrlFull;
     if(!ctrl || !ctrl._ts || Date.now() - ctrl._ts > 60000){
@@ -2705,11 +2706,15 @@
     var groups = ((ctrl && ctrl.state) || {}).groups || [];
     STATE.groups = groups;
     var sel = $('gm-select');
+    var current = sel.value;
     sel.innerHTML = '<option value="">选择群组…</option>' + groups.map(function(g){
-      var n = (g.memory || '').length;
-      return '<option value="' + esc(g.id) + '">群 ' + esc(g.id) + ' · ' + n + ' 字</option>';
+      return '<option value="' + esc(g.id) + '">群 ' + esc(g.id) + '</option>';
     }).join('');
-    if(groups.length){ sel.value = groups[0].id; showGroupMemory(); }
+    if(groups.length){
+      sel.value = groups.some(function(g){return String(g.id) === current;}) ? current : groups[0].id;
+      if(sel.value !== current) groupFactPage = 1;
+    }
+    showGroupMemory();
   }
 
   async function openSession(key, summary){
@@ -2730,31 +2735,79 @@
     box.innerHTML = h;
   }
 
-  function showGroupMemory(){
+  async function showGroupMemory(){
+    var request = ++groupFactRequest;
     var gid = $('gm-select').value;
-    if(!gid){ $('gm-body').innerHTML = '<div class="empty">未选择</div>'; return; }
+    $('gm-pages').hidden = true;
+    if(!gid){
+      $('gm-body').innerHTML = '<div class="empty">未选择</div>';
+      $('gm-len').textContent = '—';
+      $('gm-stats').innerHTML = '';
+      $('gm-cache').innerHTML = '';
+      $('gm-cache-n').textContent = '—';
+      return;
+    }
     var g = (STATE.groups || []).filter(function(x){ return String(x.id) === String(gid); })[0] || {};
-    var mem = g.memory || '';
-    $('gm-len').textContent = mem.length + ' 字';
-    $('gm-body').innerHTML = mem ? '<div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;color:var(--text)">' + esc(mem) + '</div>'
-                                 : '<div class="empty">暂无记忆摘要</div>';
+    $('gm-len').textContent = '—';
+    $('gm-body').innerHTML = '<div class="empty">正在读取条目…</div>';
     var h = '';
     h += kv('群号', esc(gid));
-    h += kv('缓存消息', num((g.cache||[]).length,0) + ' 条');
+    h += kv('缓存消息', num(g.cache_total == null ? (g.cache||[]).length : g.cache_total,0) + ' 条');
     h += kv('最近更新', esc(relTime(g.memory_updated)));
     h += kv('修订版本', esc(String(g.memory_revision||'--').slice(0,8)));
     $('gm-stats').innerHTML = h;
 
     var cache = g.cache || [];
-    $('gm-cache-n').textContent = cache.length + ' 条';
+    $('gm-cache-n').textContent = Math.min(cache.length, 14) + ' 条';
     $('gm-cache').innerHTML = cache.slice(-14).map(function(m){
       return '<div style="font-size:11.5px;padding:3px 0;border-bottom:1px dashed rgba(40,64,85,.4)">' +
         '<span class="dim mono">[' + esc(m.time||'') + ']</span> <span style="color:var(--cyan-d)">' + esc(m.nickname||'') + '</span> ' +
         esc(String(m.text||'').slice(0,60)) + '</div>';
     }).join('') || '<div class="empty">缓存为空</div>';
+
+    var page = await api('group-memory/' + encodeURIComponent(gid), 'GET', null,
+                         {page: groupFactPage, q: $('gm-search').value.trim()});
+    if(request !== groupFactRequest) return;
+    if(!page || !page.ok || !Array.isArray(page.rows)){
+      $('gm-body').innerHTML = '<div class="empty">群记忆暂时不可读</div>';
+      return;
+    }
+    var totals = page.totals || {};
+    $('gm-len').textContent = num(totals.facts,0) + ' 条';
+    h += kv('已关联来源', num(totals.source_linked,0) + ' 条');
+    h += kv('归档原条目', num(totals.archived,0) + ' 条');
+    h += kv('待核对', num(totals.pending_review,0) + ' 条');
+    h += kv('旧版合并摘要', num(totals.historical_summaries,0) + ' 条');
+    $('gm-stats').innerHTML = h;
+    var labels = {active:'活跃', archived:'归档', pending_review:'待核对'};
+    $('gm-body').innerHTML = page.rows.map(function(row){
+      var status = row.historic_summary ? '旧版合并摘要' : (labels[row.status] || '条目');
+      var prior = row.prior_versions || [];
+      return '<article class="gm-fact"><div class="gm-fact-head"><b>' + esc(row.topic || '其他') +
+        '</b><span class="hint">' + esc(status) + ' · ' +
+        (row.sources ? esc(row.sources) + ' 个来源' : '暂无来源') + '</span></div>' +
+        '<p>' + esc(row.text) + '</p>' +
+        (prior.length ? '<details><summary>历史版本（' + prior.length + '）</summary>' +
+          prior.map(function(t){ return '<p>' + esc(t) + '</p>'; }).join('') + '</details>' : '') +
+        '</article>';
+    }).join('') || (page.legacy_summary ?
+      '<article class="gm-fact"><b>旧版文本摘要</b><p>' + esc(page.legacy_summary) + '</p></article>' :
+      '<div class="empty">没有匹配的记忆条目</div>');
+    groupFactPage = page.page;
+    $('gm-pages').hidden = page.pages < 2;
+    $('gm-prev').disabled = page.page <= 1;
+    $('gm-next').disabled = page.page >= page.pages;
+    $('gm-page-label').textContent = page.page + ' / ' + page.pages + ' 页 · ' + page.matched + ' 条';
   }
 
-  $('gm-select').addEventListener('change', showGroupMemory);
+  $('gm-select').addEventListener('change', function(){
+    groupFactPage = 1;
+    $('gm-search').value = '';
+    showGroupMemory();
+  });
+  $('gm-search-form').onsubmit = function(e){ e.preventDefault(); groupFactPage = 1; showGroupMemory(); };
+  $('gm-prev').onclick = function(){ groupFactPage = Math.max(1, groupFactPage - 1); showGroupMemory(); };
+  $('gm-next').onclick = function(){ groupFactPage += 1; showGroupMemory(); };
 
   $('gm-rebuild').addEventListener('click', async function(){
     var gid = $('gm-select').value;
@@ -2762,8 +2815,8 @@
     $('gm-status').textContent = '提交中…';
     var r = await api('memories/rebuild', 'POST', { key: 'group-' + gid, kind: 'group' });
     if(r && r.ok){
-      $('gm-status').textContent = '已提交，机器人将在一轮内重建';
-      toast('重建请求已提交', 'ok');
+      $('gm-status').textContent = '已提交，等待机器人整理近期消息';
+      toast('整理请求已提交', 'ok');
       setTimeout(function(){ loadMemory(); }, 8000);
     } else {
       $('gm-status').textContent = '';
@@ -3743,7 +3796,6 @@
         (d.url ? '<div class="hint" style="margin-top:5px">端点：' + esc(d.url) + '</div>' : '') +
         (d.error ? '<div class="hint" style="color:#e06">' + esc(d.error) + '</div>' : '');
     }
-    if($('asr-model')) $('asr-model').value = d.model || '';
 
     var pol = d.policy || {};
     if($('asr-chance')) $('asr-chance').value = num(pol.voice_reply_chance, 50);

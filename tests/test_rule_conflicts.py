@@ -609,7 +609,6 @@ class ComposedPromptTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(b, '_mark_talk'), \
                 patch.object(b, '_fatigue_touch'), \
                 patch.object(b, '_spawn', side_effect=spawn), \
-                patch.object(b, 'STICKER_PROB', 0), \
                 patch.object(b, 'get_persona_context', return_value=''), \
                 patch.object(b, 'call_openclaw', side_effect=model), \
                 patch.object(b, '_hold_bubble', new=AsyncMock(return_value=False)), \
@@ -741,11 +740,11 @@ class ComposedPromptTests(unittest.IsolatedAsyncioTestCase):
             await self.drive('卫戍协议多人联机怎么样', reply='等我查查。[[查: 卫戍协议]]')
         self.assertEqual(runs, [])
 
-    async def test_random_tone_does_not_instruct_incorrect_answers(self):
-        with patch.object(b, '_mood_now', return_value='困'):
-            calls = await self.drive('帮我把这句话翻译一下')
+    async def test_unobserved_mood_does_not_supply_a_reply_style(self):
+        calls = await self.drive('帮我把这句话翻译一下')
         prompt = '\n'.join(str(m.get('content', '')) for m in calls[0])
         self.assertFalse('容易答非所问' in prompt, '随机语气正在要求答非所问')
+        self.assertNotIn('懒得多说', prompt)
 
     async def test_private_background_is_not_labeled_as_group_chatter(self):
         calls = await self.drive('这个建议挺好的', context_note='主人在控制台回复她刚才的愿望。')
