@@ -173,7 +173,7 @@ class Installation:
             folder = data_path(self.bootstrap.ROOT, read_env(self.cfg))
             if not local_ready(folder, configured_port(self.cfg)):
                 raise ValueError("未找到这个目录启动且可验证的后台。")
-            self.state.update(phase="stopping", message="正在等待后台保存状态并退出")
+            self.state.update(phase="stopping", message="正在等待本实例后台退出")
             Thread(target=self.finish_stop, args=(folder,), daemon=False).start()
 
     def finish_stop(self, folder):
@@ -242,9 +242,9 @@ class Installation:
             if isinstance(exc, SystemExit):
                 reason = str(exc)
                 if reason.startswith("venv"):
-                    message = "创建 Python 环境失败。Linux 请确认已安装 python3-venv。"
+                    message = "创建 Python 环境失败。Linux 请确认已安装 python3-venv。Windows 可使用内置运行环境的 EXE。"
                 elif reason.startswith("依赖"):
-                    message = "安装 Python 依赖失败，请检查软件源是否可达。"
+                    message = reason
             print(message, flush=True)
             self.finish("failed", message)
         finally:

@@ -63,28 +63,41 @@ def ensure_python():
 def ensure_venv(skip, report=say):
     if skip:
         report("使用当前 Python 环境")
-        pip = [sys.executable, "-m", "pip"]
+        interpreter = sys.executable
     else:
-        if not Path(py_in_venv()).is_file():
+        interpreter = py_in_venv()
+        if not Path(interpreter).is_file():
             report("创建独立 Python 环境")
-            r = run([sys.executable, "-m", "venv", str(ROOT / "venv")], timeout=180)
+            r = run([sys.executable, "-X", "utf8", "-m", "venv", str(ROOT / "venv")], timeout=180)
             if r.returncode != 0:
-                raise SystemExit("venv 创建失败：%s" % (r.stderr or r.stdout)[-300:])
+                raise SystemExit("venv 创建失败。请确认 Python 已启用 venv，且当前目录可写。")
         else:
             report("检查现有 Python 环境")
-        pip = [py_in_venv(), "-m", "pip"]
     requirements = ROOT / "requirements.txt"
     stamp = ROOT / "venv" / ".requirements-sha256"
     expected = hashlib.sha256(requirements.read_bytes()).hexdigest()
     if not skip and stamp.is_file() and stamp.read_text(encoding="ascii").strip() == expected:
-        probe = run([pip[0], "-c", "import flask, httpx, websockets"], timeout=25)
+        probe = run([interpreter, "-X", "utf8", "-c", "import flask, httpx, websockets"], timeout=25)
         if probe.returncode == 0:
             report("复用已有运行环境")
             return
     report("正在安装项目 Python 依赖")
-    r = run(pip + ["install", "--disable-pip-version-check", "--no-input", "-r", str(requirements)], timeout=600)
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    r = run([interpreter, "-X", "utf8", "-m", "pip", "install", "--disable-pip-version-check",
+             "--no-input", "--progress-bar", "off", "-r", str(requirements)], env=env, timeout=600)
     if r.returncode != 0:
-        raise SystemExit("依赖安装失败：%s" % (r.stderr or r.stdout)[-400:])
+        details = (r.stderr + "\n" + r.stdout).lower()
+        diagnoses = (
+            ("unicodeencodeerror", "Python 编码与安装路径不兼容。"),
+            ("winerror 206", "路径过长，请移到更短的目录。"),
+            ("permissionerror", "安装目录不可写或被其他进程占用。"),
+            ("no matching distribution found", "本机 Python 版本或软件源缺少所需依赖，请使用 Python 3.14 或 Windows EXE。"),
+            ("certificate verify failed", "软件源的 TLS 证书校验失败。"),
+            ("failed building wheel", "软件源只提供源码或本机缺少构建工具，请使用 Windows EXE 或预编译 wheel。"),
+            ("subprocess-exited-with-error", "依赖的构建进程退出。"),
+        )
+        clue = next((hint for pattern, hint in diagnoses if pattern in details), "检查 Python 环境和软件源是否可达。")
+        raise SystemExit(f"依赖安装失败（退出码 {r.returncode}）。{clue}")
     if not skip:
         atomic_text(stamp, expected + "\n")
     report("Python 依赖已就绪")
