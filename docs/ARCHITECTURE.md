@@ -2,13 +2,15 @@
 
 ## 运行平面
 
-NapCat 通过 OneBot 11 WebSocket 把事件交给 Bridge。Bridge 在入口完成去重、发送者忽略和群黑名单判断，再决定写入上下文、调用视觉模型或 OpenClaw、以及回复 QQ。
+系统总览、回复流水线、记忆检索、认知反馈与高可用拓扑见 [README 架构图](../README.md#系统架构与核心算法)。
 
-群长期记忆只保存压缩摘要；短期缓存和巡群状态分别落盘。黑名单过滤在入口、装饰器、状态读写和遥测四处重复执行，避免单点遗漏。
+QQ 通道可接 OneBot v11 正向 WebSocket，也可用 [Moonbridge QQ](../desktop/qq_native/README.md) 从官方客户端桌面会话读取事件。Bridge 在入口完成去重、发送者忽略和群黑名单判断。Web 直连通过持久化队列交给同一个 Bot 进程，纯 Web 部署可独立启动。
+
+群内摘要、原始会话流水和认知证据各有独立的存储与读取用途。群黑名单同时约束入口、运行任务、状态读写和遥测。
 
 ## 对话与投递
 
-`launcher.py` 持有进程级单实例锁，负责一起启动和回收 Bot 与 Web。NapCat
+`launcher.py` 持有实例锁，负责启动和回收 Bot 与 Web 子进程。QQ
 接入、入站去重和并发上限由 `bot/ceylan_runtime.py` 管理。Bridge 保留 QQ 协议、
 会话分流和现有配置入口。
 
@@ -17,7 +19,7 @@ NapCat 通过 OneBot 11 WebSocket 把事件交给 Bridge。Bridge 在入口完�
   `bot/reply_review.py` 处理归属、复读及亲历来源检查。
 - Dialogue V2 / Reply V3 的复核与改稿在后处理共享预算内只调用一次模型（`reply_postprocess.py`），并在短聊首条预算耗尽后回退本地规则。
   `bot/history_log.py` 增量维护近期会话索引，并在流水轮转或被其他进程更新时重建。
-- PWA 直连（`direct_chat.py`）保留持久化 `in_flight` 队列，Worker 异常退出后超时自动重入队（上限 2 次）或标错，不丢消息也不永久卡在 `processing`；直连与 QQ 主人私聊共享 `private-user-<master_uid>` 连续记忆。
+- PWA 直连（`direct_chat.py`）保留持久化 `in_flight` 队列。Worker 异常退出后，过期认领最多重入队两次，超限记录失败。已配置对应主人 QQ 身份时，直连沿用该私聊的连续记忆。
 - `cognition_runtime.py` 周期驱动 M07/M08/L01-L03/G02-G04 闭环，并在保持纯契约模块无 I/O 不变性的前提下接通实时回复与外发回执确认。
 - 悄悄话和愿望留言在一次落盘中写入可见消息与待答请求。回复成功后原子出队，
   失败时按顺序重试，终止失败保留在控制台的计数中。每条愿望有独立对话。
@@ -35,6 +37,24 @@ NapCat 通过 OneBot 11 WebSocket 把事件交给 Bridge。Bridge 在入口完�
   `bot/self_model.py` 统一写入认知账本，SQL 结构放在 `bot/cognition_schema.py`。
 - Web 面板的模型、文风、工具和贴图路由分别有注册入口。路由继续使用原有路径和
   Flask 管理员会话。
+
+## 证据读写与召回预算
+
+[memory_runtime.py](../bot/memory_runtime.py) 从当前文本、说话人与当轮会话焦点建立查询。召回读模型先按会话范围、证据有效性和查询时间过滤，再用词项相关性筛候选，调用融合排序和一跳解析。每条入选材料保留来源及知识类型，装配时按整块扣除字符预算。读取失败记录为降级，冲突由证据解析器标注。
+
+| 本轮请求 | 候选上限 | 初召回条数 | 一跳扩展上限 | 记忆装配字符上限 |
+|---|---:|---:|---:|---:|
+| 最多 24 字的非显式回忆 | 48 | 2 | 1 | 900 |
+| 其他普通对话 | 80 | 4 | 2 | 2000 |
+| 显式回忆 | 160 | 8 | 4 | 2400 |
+
+表中是 `recall_for_turn()` 的默认配额。最终提示词中的数量取决于会话范围、实际匹配、冲突处理和可用字符。世界知识检索另有搜索限额并参与最终字符预算。[召回编排](../bot/memory_runtime.py) · [证据渲染](../bot/ripple_evidence.py) · [预算装配](../bot/memory_manifest.py)
+
+## 确认、情绪与后台循环
+
+- **QQ 回复证据**。发件箱将证据和待发内容用于生成投递键，每个气泡单独领取和记录。渠道同步确认、明确失败、结果不确定分别记为 `accepted`、`failed`、`unknown`。渠道确认记录的是接口接受结果，接收方实际看见需单独验收。[投递逻辑](../bot/conversation_delivery.py)
+- **实时情绪**。情绪状态向各自基线指数回归，分人态度将长期关系和带时间衰减的近期互动结合。对话侧接收语气和关系措辞线索。运行态由授权文件决定，授权模式包括 `direct` 和 `reviewed`。面板用独立状态字段展示当前授权和影子内核。[情绪引擎](../bot/affect_engine.py) · [授权解析](../bot/expression_gate.py)
+- **主动话题**。空闲任务确认时段和会话近况，选取来源清楚且尚未用过的素材，再检查与已发话题的重复程度。生活线候选按记录类别限定鲜度。工具查询和送达事件可进入认知闭环，供下一轮状态更新。[生活线候选](../bot/life_line.py) · [话题入口](../bot/qq_openclaw_bridge.py) · [认知闭环](../bot/cognition_runtime.py)
 
 ## 控制平面
 
@@ -65,7 +85,7 @@ sequenceDiagram
 
 ## 同机部署的文件桥
 
-当机器人与网站在同一台主机（本项目现状）时，HTTP 往返被整体绕过：网站直接读 `data/control-v4/state.json`，并把命令 JSON 写进 `data/control-v4/inbox/`，由机器人的事件循环消费。`launcher.py` 负责把两端的 `CEYLAN_*` 路径对齐到同一个 `DATA_DIR`。
+同机部署可使用共享文件桥。网站从 `data/control-v4/state.json` 读取状态，将命令 JSON 写进 `data/control-v4/inbox/`，由机器人的事件循环消费。`launcher.py` 负责把两端的 `CEYLAN_*` 路径对齐到同一个 `DATA_DIR`。
 
 ## 目录
 

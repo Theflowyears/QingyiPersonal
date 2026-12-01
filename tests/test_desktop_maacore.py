@@ -1,7 +1,9 @@
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from copy import deepcopy
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
@@ -75,7 +77,10 @@ class ParseEvent(unittest.TestCase):
 class Bindings(unittest.TestCase):
     def setUp(self):
         self.lib = FakeLib()
-        self.core = mc.MaaCore(dll_dir=r'D:\somewhere\MAA', user_dir=r'D:\somewhere\work',
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.root = Path(fixture.name)
+        self.core = mc.MaaCore(dll_dir=self.root / 'MAA', user_dir=self.root / 'work',
                                lib=self.lib)
 
     def test_load_returns_version_and_loads_resources_from_dll_dir(self):
@@ -84,7 +89,7 @@ class Bindings(unittest.TestCase):
         self.assertIn('userdir', names)
         self.assertIn('res', names)
         self.assertEqual([c[1][0] for c in self.lib.calls if c[0] == 'res'],
-                         [rb'D:\somewhere\MAA'])
+                         [str(self.root / 'MAA').encode('utf-8')])
 
     def test_connect_passes_the_handle_first_then_adb_address_config(self):
         self.core.connect(r'E:\YXArkNights-12.0\shell\adb.exe', '127.0.0.1:16384',
@@ -220,27 +225,40 @@ class ReadConnection(unittest.TestCase):
         self.assertEqual(conn.address, '127.0.0.1:16384')
 
     def test_adb_path_that_does_not_exist_falls_back_to_path(self):
-        conn = ds.read_connection(GUI_CFG)
-        if not Path(conn.adb_path).exists():
-            self.assertTrue(conn.adb_path != 'E:\\YXArkNights-12.0\\shell\\.\\adb.exe'
-                            or '改用 PATH' in conn.source)
+        cfg = deepcopy(GUI_CFG)
+        with tempfile.TemporaryDirectory() as root:
+            missing = Path(root) / 'missing' / 'adb.exe'
+            fallback = str(Path(root) / 'bin' / 'adb')
+            cfg['Configurations']['Default']['Gui']['ConnectSettings']['AdbPath'] = str(missing)
+            with patch.object(ds.shutil, 'which', return_value=fallback):
+                conn = ds.read_connection(cfg)
+        self.assertEqual(conn.adb_path, fallback)
+        self.assertIn('改用 PATH', conn.source)
 
 
 class EmulatorProbe(unittest.TestCase):
     """MuMuManager 的字段名是实测来的：is_android_started / is_process_started。"""
 
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.emulator = fixture.name
+        manager = Path(self.emulator) / "shell" / "MuMuManager.exe"
+        manager.parent.mkdir()
+        manager.touch()
+
     def test_android_started_is_running(self):
         class Out:
             stdout = b'{"index":"0","name":"Mumu","is_android_started":true,' \
                      b'"is_process_started":true}'
-        ok, why = ds.emulator_running('E:\\YXArkNights-12.0', run=lambda *a, **k: Out())
+        ok, why = ds.emulator_running(self.emulator, run=lambda *a, **k: Out())
         self.assertTrue(ok)
         self.assertIn('安卓系统', why)
 
     def test_process_up_but_android_down_is_its_own_answer(self):
         class Out:
             stdout = b'{"name":"Mumu","is_android_started":false,"is_process_started":true}'
-        ok, why = ds.emulator_running('E:\\YXArkNights-12.0', run=lambda *a, **k: Out())
+        ok, why = ds.emulator_running(self.emulator, run=lambda *a, **k: Out())
         self.assertFalse(ok)
         self.assertIn('安卓系统还没起来', why)
 
@@ -248,7 +266,7 @@ class EmulatorProbe(unittest.TestCase):
         class Out:
             stdout = '{"name":"明日方舟-MuMu模拟器12","is_android_started":false,'\
                      '"is_process_started":false}'.encode('utf-8')
-        ok, why = ds.emulator_running('E:\\YXArkNights-12.0', run=lambda *a, **k: Out())
+        ok, why = ds.emulator_running(self.emulator, run=lambda *a, **k: Out())
         self.assertFalse(ok)
         self.assertIn('明日方舟-MuMu模拟器12', why)
         self.assertNotIn('{', why)  # 不能把整坨 JSON 甩到面板上
@@ -256,7 +274,7 @@ class EmulatorProbe(unittest.TestCase):
     def test_unparsable_output_is_reported_not_guessed(self):
         class Out:
             stdout = b'[MW] cannot connect to service'
-        ok, why = ds.emulator_running('E:\\YXArkNights-12.0', run=lambda *a, **k: Out())
+        ok, why = ds.emulator_running(self.emulator, run=lambda *a, **k: Out())
         self.assertFalse(ok)
         self.assertIn('不是 JSON', why)
 

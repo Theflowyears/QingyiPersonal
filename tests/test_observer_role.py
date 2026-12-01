@@ -27,6 +27,7 @@ SCRIPT = textwrap.dedent('''
     sys.path.insert(0, os.environ["WEB_DIR"])
     import app
     from pathlib import Path
+    from unittest.mock import patch
 
     out = {}
     admin = app.app.test_client()
@@ -91,8 +92,13 @@ SCRIPT = textwrap.dedent('''
     out["admin_qr_code"] = admin.get("/admin/api/bot/napcat/qr").status_code
 
     # admin 的写必须照常（账号行为一点没变）
-    r = admin.post("/admin/api/bot/personality",
-                   json={"name": "清漪", "persona": "测试人设", "trigger_words": "清漪"})
+    sys.path.append(str(Path(os.environ["WEB_DIR"]).parent / "bot"))
+    cfg = persona.parent.parent / "config.env"
+    cfg.write_text("BOT_TRIGGER_WORDS=old", encoding="utf-8")
+    with patch("config_store.default_path", return_value=str(cfg)):
+        r = admin.post("/admin/api/bot/personality",
+                       json={"name": "清漪", "persona": "测试人设", "trigger_words": "清漪"})
+    out["trigger_saved"] = "BOT_TRIGGER_WORDS=清漪" in cfg.read_text(encoding="utf-8")
     out["admin_write"] = {"code": r.status_code, "body": r.get_json()}
     out["persona_saved"] = persona.exists() and json.loads(
         persona.read_text(encoding="utf-8")).get("name") == "清漪"
@@ -209,6 +215,7 @@ class ObserverRoleTests(unittest.TestCase):
         self.assertEqual(self.out["admin_write"]["code"], 200)
         self.assertTrue(self.out["admin_write"]["body"].get("ok"))
         self.assertTrue(self.out["persona_saved"])
+        self.assertTrue(self.out["trigger_saved"])
 
     def test_legacy_admin_session_keeps_full_access(self):
         self.assertEqual(self.out["legacy_write"], 200)

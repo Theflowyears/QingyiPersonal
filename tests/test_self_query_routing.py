@@ -42,7 +42,8 @@ class SelfQueryClassify(unittest.TestCase):
 
     def test_specific_day_parsed(self):
         import datetime
-        now = datetime.datetime(2026, 11, 17, 21, 30).timestamp()
+        from zoneinfo import ZoneInfo
+        now = datetime.datetime(2026, 11, 17, 21, 30, tzinfo=ZoneInfo("Asia/Hong_Kong")).timestamp()
         got = self.sq.classify("11月15号那天你干嘛了", now=now)
         self.assertEqual("date", got["kind"])
         self.assertEqual((11, 15), (got["day"].month, got["day"].day))

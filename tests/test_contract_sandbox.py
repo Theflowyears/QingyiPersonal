@@ -60,27 +60,32 @@ class ContractSandboxTests(unittest.TestCase):
             self.assertFalse(cs.writable_paths_safe(root))
 
 class LinuxBoundaryTests(unittest.TestCase):
-    @unittest.skipUnless(cs.capabilities().get("available"),"Linux user/mount namespace unavailable")
+    @classmethod
+    def setUpClass(cls):
+        if not cs.capabilities().get("available") or os.geteuid() != 0:
+            raise unittest.SkipTest("requires the privileged Linux systemd test environment")
+
     def test_child_cannot_write_project_or_escape_through_symlink(self):
         with tempfile.TemporaryDirectory() as root:
+            Path(root).chmod(0o755)
             outside=Path(root)/"outside";outside.mkdir()
+            outside.chmod(0o777)
             link=Path(root)/"link";link.symlink_to(outside,target_is_directory=True)
             code=("from pathlib import Path\n"
                   "for p in [%r,%r]:\n"
                   " try:\n  (p/'escape.txt').write_text('x')\n except OSError: pass\n"
                   % (str(ROOT/"bot"),str(link)))
             result=cs.run_code(code,online=True,timeout=10)
-        self.assertEqual(result["status"],"pass")
-        self.assertFalse((ROOT/"bot"/"escape.txt").exists())
-        self.assertFalse((outside/"escape.txt").exists())
+            self.assertEqual(result["status"],"pass",result.get("output"))
+            self.assertFalse((ROOT/"bot"/"escape.txt").exists())
+            self.assertFalse((outside/"escape.txt").exists())
 
-    @unittest.skipUnless(cs.capabilities().get("available"),"Linux user/mount namespace unavailable")
     def test_child_can_write_its_own_sqlite_wal(self):
         code=("import os,sqlite3\n"
               "p=os.path.join(os.environ['DATA_DIR'],'x.db')\n"
               "c=sqlite3.connect(p);c.execute('pragma journal_mode=wal');c.execute('create table x(a)');c.commit();c.close()\n")
         result=cs.run_code(code,online=True,timeout=10)
-        self.assertEqual(result["status"],"pass")
+        self.assertEqual(result["status"],"pass",result.get("output"))
 
 
 if __name__=="__main__":unittest.main()

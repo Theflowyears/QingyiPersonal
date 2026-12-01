@@ -17,7 +17,22 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            desktop/requirements.txt
       - name: Install project dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check -r requirements.txt -r desktop/requirements.txt
+      - name: Verify the Linux systemd sandbox
+        run: |
+          test -d /run/systemd/system
+          command -v systemd-run
+          probe_dir=$(mktemp -d)
+          chmod 0755 "$probe_dir"
+          install -D -m 0644 bot/contract_sandbox.py "$probe_dir/bot/contract_sandbox.py"
+          install -D -m 0644 tests/test_contract_sandbox.py "$probe_dir/tests/test_contract_sandbox.py"
+          cd "$probe_dir/tests"
+          sudo -- "$(command -v python)" -B -m unittest -v test_contract_sandbox.LinuxBoundaryTests
       - name: Run isolated regression suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -X utf8 tests/run_all.py

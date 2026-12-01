@@ -123,7 +123,8 @@ class MaaCore:
     @staticmethod
     def _declare(lib) -> None:
         """只给真 DLL 声明签名；注入的假 lib 原样跳过。"""
-        if not isinstance(lib, ctypes.WinDLL):
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if win_dll is None or not isinstance(lib, win_dll):
             return
         b, i, p = ctypes.c_bool, ctypes.c_int, ctypes.c_void_p
         cp = ctypes.c_char_p

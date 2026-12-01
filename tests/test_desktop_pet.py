@@ -18,6 +18,7 @@ import runner as RN
 from discovery import Connection
 
 
+@unittest.skipUnless(SP.ASSETS.is_dir(), "optional desktop artwork is absent from the source checkout")
 class Sprites(unittest.TestCase):
     # 桌面端会切到的状态，一个都不能缺帧
     USED = ["idle", "talk", "think", "working", "done", "fail", "file",
@@ -52,21 +53,38 @@ class Sprites(unittest.TestCase):
         self.assertTrue(SP.frames("working", 245, "maid"))
         self.assertTrue(SP.frames("done", 245, "maid"))
 
-    def test_unknown_state_falls_back_to_idle_instead_of_blank(self):
-        self.assertEqual([p.name for p in SP.frames("没有这个状态", skin="fish")],
-                         [p.name for p in SP.frames("idle", skin="fish")])
-
-    def test_missing_size_degrades_to_the_nearest_one(self):
-        self.assertEqual(SP.pick_size(200), 245)
-        self.assertEqual(SP.pick_size(60), 122)
-        self.assertTrue(SP.frames("done", 999, "maid"))
-
     def test_asset_provenance_is_written_down(self):
         root = Path(__file__).resolve().parents[1] / 'desktop' / 'assets'
         self.assertTrue((root / 'SOURCE.txt').exists())
         self.assertTrue((root / 'LICENSE.deepseek-dafeiyu-pet').exists())
         text = (root / 'SOURCE.txt').read_text(encoding='utf-8')
         self.assertIn('个人使用', text)
+
+
+class SpriteSelection(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        root = Path(fixture.name)
+        self.fish = root / "fish"
+        self.maid = root / "maid"
+        patcher = patch.dict(SP.SKIN_ROOT, fish=self.fish, maid=self.maid)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_unknown_state_falls_back_to_idle_instead_of_blank(self):
+        frame = self.fish / "idle" / "0001.png"
+        frame.parent.mkdir(parents=True)
+        frame.touch()
+        self.assertEqual(SP.frames("没有这个状态", skin="fish"), [frame])
+
+    def test_missing_size_degrades_to_the_nearest_one(self):
+        frame = self.maid / "done" / "1_306.png"
+        frame.parent.mkdir(parents=True)
+        frame.touch()
+        self.assertEqual(SP.pick_size(200), 245)
+        self.assertEqual(SP.pick_size(60), 122)
+        self.assertEqual(SP.frames("done", 999, "maid"), [frame])
 
 
 class FakeStore:
