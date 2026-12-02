@@ -131,6 +131,7 @@ class WizardEndpoints(unittest.TestCase):
 
     def test_installed_instance_can_change_qq_without_resetting_setup(self):
         self.login()
+        sw._update_env({"ONEBOT_TOKEN": "old-gateway-credential"})
         self.client.post('/admin/api/setup/complete')
         page = self.client.get('/admin/connections')
         self.assertEqual(page.status_code, 200)
@@ -144,6 +145,7 @@ class WizardEndpoints(unittest.TestCase):
         self.assertNotIn('test-only-gateway-token', result.get_data(as_text=True))
         values = sw._read_env()
         self.assertEqual(values['ONEBOT_WS'], 'ws://127.0.0.1:3012')
+        self.assertEqual(values['ONEBOT_TOKEN'], '')
         self.assertEqual(values['ONEBOT_ENABLED'], '1')
         self.assertEqual(values['QQ_DRY_RUN'], '0')
         self.assertEqual(values['LLM_TEXT_MODEL'], 'old')

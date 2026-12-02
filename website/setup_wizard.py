@@ -181,7 +181,8 @@ def install(app):
             enable = mode != "web"
             updates = {"ONEBOT_ENABLED": str(int(enable)), "QQ_DRY_RUN": str(int(not enable))}
             if url and mode != "web":
-                updates.update(ONEBOT_WS=url, ONEBOT_ACCESS_TOKEN=token, ONEBOT_BACKEND_MODE=backend)
+                updates.update(ONEBOT_WS=url, ONEBOT_ACCESS_TOKEN=token, ONEBOT_TOKEN="",
+                               ONEBOT_BACKEND_MODE=backend)
             if mode == "native":
                 updates.update(ONEBOT_BACKEND_MODE="native", QQ_NATIVE_CONFIG="")
             _update_env(updates)
