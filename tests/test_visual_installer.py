@@ -1,6 +1,9 @@
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import setup
 from deploy.visual_installer import test_connection as probe_connection, validate
+from deploy import setup_connections as connections
 
 
 class VisualInstallationTests(unittest.TestCase):
@@ -65,3 +69,87 @@ class VisualInstallationTests(unittest.TestCase):
             self.assertEqual(request.full_url, "http://127.0.0.1:7777/v1/chat/completions")
             self.assertEqual(request.get_header("Authorization"), "Bearer fixture-key")
             self.assertNotIn(b"fixture-key", request.data)
+
+    def test_provider_urls_match_the_normal_runtime_path(self):
+        from bot.llm_router import ModelConfig
+        for base, prefix in (
+            ("https://api.deepseek.com", "https://api.deepseek.com"),
+            ("https://api.example.com", "https://api.example.com/v1"),
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("https://api.example.com/compatible-mode", "https://api.example.com/compatible-mode/v1"),
+            ("https://api.example.com/compatible-mode/v1", "https://api.example.com/compatible-mode/v1"),
+            ("https://api.example.com/custom/chat/completions", "https://api.example.com/custom"),
+        ):
+            with self.subTest(base=base):
+                expected = prefix + "/chat/completions"
+                self.assertEqual(ModelConfig("text", base, "fake", "test").url, expected)
+                self.assertEqual(connections.chat_endpoint(base), expected)
+
+    def test_auto_discovery_and_config_import_keep_token_on_server(self):
+        fixture = {"network": {"websocketServers": [
+            {"enable": True, "host": "0.0.0.0", "port": 39425, "token": "synthetic-gateway-secret"},
+            {"enable": True, "host": "remote.example.com", "port": 39426, "token": "ignored"},
+        ]}}
+        secret = b"discovery-session"
+        with tempfile.TemporaryDirectory() as folder, patch.object(connections, "listening", return_value=False):
+            root = Path(folder)
+            encoded = json.dumps(fixture)
+            (root / "onebot11.json").write_text(encoded, encoding="utf-8")
+            with patch.dict(os.environ, {"NAPCAT_CONFIG_DIR": folder}):
+                rows = connections.candidates(root / "config.env", secret)
+                match = next(row for row in rows if row["address"] == "ws://127.0.0.1:39425")
+                self.assertTrue(match["has_token"])
+                self.assertNotIn("synthetic-gateway-secret", json.dumps(match))
+                self.assertEqual(connections.select_connection({"candidate": match["id"]}, root / "config.env", secret),
+                                 ("ws://127.0.0.1:39425", "synthetic-gateway-secret", "napcat"))
+                with self.assertRaises(ValueError):
+                    connections.select_connection({"candidate": match["id"]}, root / "config.env", b"different")
+        self.assertEqual(len(connections.import_options({"onebot_config": fixture})["options"]), 1)
+
+    def test_onebot_fixture_is_read_only_and_masks_the_account(self):
+        from websockets.sync.server import serve
+
+        seen = []
+
+        def handle(ws):
+            req = json.loads(ws.recv(timeout=3))
+            seen.append((req["action"], ws.request.headers.get("Authorization")))
+            ws.send(json.dumps({"status": "ok", "echo": req["echo"], "data": {"user_id": 12345678}}))
+
+        with serve(handle, "127.0.0.1", 0) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                result = connections.probe_onebot(f"ws://127.0.0.1:{server.socket.getsockname()[1]}", "sample-token")
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
+        self.assertEqual(result["state"], "online")
+        self.assertEqual(result["account_tail"], "5678")
+        self.assertNotIn("12345678", json.dumps(result))
+        self.assertEqual(seen, [("get_login_info", "Bearer sample-token")])
+
+    def test_models_list_uses_the_same_provider_prefix(self):
+        with patch.object(connections, "model_request", return_value={"data": [
+            {"id": "text-fixture"}, {"id": "<invalid>"}, {"id": "text-fixture"}
+        ]}) as get:
+            self.assertEqual(connections.list_models("https://api.example.com/v1", "synthetic-key"), ["text-fixture"])
+            get.assert_called_once_with("https://api.example.com/v1/models", "synthetic-key")
+
+    def test_saved_text_model_is_loaded_by_the_chat_runtime(self):
+        from bot import llm_router as router
+
+        original = router.ModelConfig("env", "https://api.example.com/v1", "fixture-env", "original")
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"DATA_DIR": folder}), +                patch.object(router, "LLM_TEXT", original):
+            config = Path(folder) / "models_config.json"
+            config.write_text(json.dumps({"text": {"model": "same-provider"}}), encoding="utf-8")
+            self.assertEqual(router.get_text_model().model, "same-provider")
+            config.write_text(json.dumps({"text": {
+                "base_url": "https://new-api.example.org/v1", "model": "missing-new-key"
+            }}), encoding="utf-8")
+            self.assertIs(router.get_text_model(), original)
+            config.write_text(json.dumps({"text": {
+                "base_url": "https://new-api.example.org/v1", "model": "new-model", "api_key": "fixture-new"
+            }}), encoding="utf-8")
+            self.assertEqual(router.get_text_model().model, "new-model")
+            self.assertEqual(router.get_text_model().api_key, "fixture-new")

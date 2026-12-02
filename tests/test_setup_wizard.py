@@ -129,6 +129,33 @@ class WizardEndpoints(unittest.TestCase):
         r = self.client.get('/setup')
         self.assertEqual(r.status_code, 302)
 
+    def test_installed_instance_can_change_qq_without_resetting_setup(self):
+        self.login()
+        self.client.post('/admin/api/setup/complete')
+        page = self.client.get('/admin/connections')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'qq-mode', page.data)
+        with patch.object(sw.connections, 'probe_onebot', return_value={'state': 'online'}):
+            result = self.client.post('/admin/api/setup/save-qq', json={
+                'qq_mode': 'advanced', 'onebot_url': 'ws://127.0.0.1:3012',
+                'onebot_token': 'test-only-gateway-token'
+            })
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn('test-only-gateway-token', result.get_data(as_text=True))
+        values = sw._read_env()
+        self.assertEqual(values['ONEBOT_WS'], 'ws://127.0.0.1:3012')
+        self.assertEqual(values['ONEBOT_ENABLED'], '1')
+        self.assertEqual(values['QQ_DRY_RUN'], '0')
+        self.assertEqual(values['LLM_TEXT_MODEL'], 'old')
+
+    def test_observer_cannot_probe_or_configure_qq(self):
+        self.login()
+        with self.client.session_transaction() as session:
+            session["ceylan_role"] = "observer"
+        self.assertEqual(self.client.get('/admin/api/setup/qq-candidates').status_code, 403)
+        self.assertEqual(self.client.post('/admin/api/setup/test-qq', json={}).status_code, 403)
+        self.assertEqual(self.client.post('/admin/api/setup/save-qq', json={"qq_mode": "web"}).status_code, 403)
+
     def test_test_model_no_key_leak_and_error(self):
         self.login()
         import urllib.error

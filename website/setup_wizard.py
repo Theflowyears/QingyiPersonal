@@ -11,10 +11,12 @@
   · 所有端点都要求管理员会话（ceylan_admin），不引入新的认证体系。
   · 「完成」落一个 data/.setup_complete 标记；一旦完成，向导页重定向回面板、
     写配置/测试/重启等端点一律 409——已配置的生产部署里本模块完全惰性。
-  · 只允许写白名单内的 LLM_* 通道键；绝不回显/记录 api_key。
+  · 首次模型向导允许写白名单内的 LLM_* 通道键。
+  · 已安装实例可通过独立的 QQ 连接页查找、核验和保存通道。
   · 受控重启只重启 qqbot 服务，绝不触碰 NapCat 容器（QQ 登录态红线）。
 """
 import json
+import hmac
 import os
 import subprocess
 import time
@@ -23,6 +25,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from flask import jsonify, request, session, redirect, Response
 from bot.safe_store import file_transaction
+from deploy import setup_connections as connections
 from deploy.startup import NoRedirect, atomic_text, endpoint, read_env
 
 
@@ -34,6 +37,7 @@ CHANNELS = {
     "deep":    ("LLM_DEEP_",    "深度长文 · 可留空"),
 }
 _FIELDS = ("base_url", "model", "api_key")
+_QQ_FORM = Path(connections.__file__).with_name("connection_form.html")
 
 
 def _data_dir():
@@ -106,6 +110,86 @@ def _require_incomplete():
 
 
 def install(app):
+    def qq_form(html):
+        return Response(html.replace("<!-- CONNECTION_FORM -->", _QQ_FORM.read_text(encoding="utf-8")),
+                        mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+    def qq_secret():
+        return hmac.digest(str(app.secret_key).encode(), b"setup OneBot discovery", "sha256")
+
+    @app.get("/admin/connections")
+    def qq_page():
+        if not session.get("ceylan_admin"):
+            return redirect("/admin/login")
+        if session.get("ceylan_role") == "observer":
+            return Response(status=403)
+        return qq_form(CONNECTIONS_HTML)
+
+    @app.get("/admin/api/setup/qq-candidates")
+    def qq_candidates():
+        error = _require_admin()
+        if error:
+            return error
+        response = jsonify(candidates=connections.candidates(_config_path(), qq_secret()))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/admin/api/setup/<task>")
+    def qq_action(task):
+        if task not in {"qq-import", "test-qq", "save-qq"}:
+            return jsonify(error="请求不存在"), 404
+        error = _require_admin()
+        if error:
+            return error
+        if request.content_length is None or request.content_length > 65536:
+            return jsonify(error="请求内容须小于 64 KB"), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="配置须为 JSON 对象"), 400
+        mode = data.get("qq_mode")
+        if not isinstance(mode, str):
+            mode = ""
+        try:
+            if task == "qq-import":
+                return jsonify(connections.import_options(data))
+            url, token, backend = connections.select_connection(data, _config_path(), qq_secret())
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        try:
+            native = data.get("native_config") if mode == "native" else None
+            if task == "test-qq":
+                return jsonify(connections.probe_onebot(url, token))
+            if mode not in {"web", "auto", "import", "advanced", "native"}:
+                raise ValueError("请选择网页私聊或 QQ 接入方式。")
+            if mode == "native":
+                from desktop.qq_native.transport import parse_config
+
+                if not isinstance(native, dict):
+                    raise ValueError("请选择有效的 Moonbridge QQ 配置文件。")
+                parse_config(native)
+                path = _data_dir() / "qq_native" / "config.json"
+                with file_transaction(path):
+                    if path.is_file():
+                        if json.loads(path.read_text(encoding="utf-8")) != native:
+                            raise ValueError("这个实例已有另一份 Moonbridge 配置，请在实例目录核对后更换。")
+                    else:
+                        atomic_text(path, json.dumps(native, ensure_ascii=False) + "\n")
+            elif mode != "web":
+                result = connections.probe_onebot(url, token)
+                if result["state"] not in {"online", "login"}:
+                    return jsonify(error=result["message"]), 400
+            enable = mode != "web"
+            updates = {"ONEBOT_ENABLED": str(int(enable)), "QQ_DRY_RUN": str(int(not enable))}
+            if url and mode != "web":
+                updates.update(ONEBOT_WS=url, ONEBOT_ACCESS_TOKEN=token, ONEBOT_BACKEND_MODE=backend)
+            if mode == "native":
+                updates.update(ONEBOT_BACKEND_MODE="native", QQ_NATIVE_CONFIG="")
+            _update_env(updates)
+            return jsonify(ok=True, restart_needed=True,
+                           message="已保存。重启 QingyiPersonal 后会使用新设置。")
+        except (TypeError, ValueError, OSError):
+            return jsonify(error="无法保存或核验，请检查所选配置和网关状态。"), 400
+
     @app.get("/setup")
     def setup_page():
         if not session.get("ceylan_admin"):
@@ -114,7 +198,7 @@ def install(app):
             return Response(status=403)
         if _setup_complete():
             return redirect("/admin/dashboard")
-        return Response(WIZARD_HTML, mimetype="text/html")
+        return qq_form(WIZARD_HTML)
 
     @app.get("/admin/api/setup/state")
     def setup_state():
@@ -155,6 +239,11 @@ def install(app):
                 v = v.strip()
                 if field == "base_url" and v and not endpoint(v, "http", "https"):
                     return jsonify({"error": "%s 的 base_url 需使用 HTTPS 或本机 HTTP" % role}), 400
+                if field == "api_key":
+                    try:
+                        connections.auth_value(v)
+                    except ValueError as exc:
+                        return jsonify(error=str(exc)), 400
                 env_key = prefix + {"base_url": "BASE_URL", "model": "MODEL",
                                     "api_key": "API_KEY"}[field]
                 updates[env_key] = v
@@ -178,40 +267,35 @@ def install(app):
         base_url = str(data.get("base_url") or "").strip().rstrip("/")
         model = str(data.get("model") or "").strip()
         api_key = str(data.get("api_key") or "").strip()
-        if not endpoint(base_url, "http", "https") or base_url.endswith("/chat/completions"):
-            return jsonify({"ok": False, "error": "请填写 HTTPS 或本机 HTTP 基础地址"}), 400
-        if not model or len(model) > 160 or len(api_key) > 512 or not api_key.isascii() or any(ord(c) < 32 for c in api_key):
+        if not endpoint(base_url, "http", "https"):
+            return jsonify({"ok": False, "error": "请填写 HTTPS 或本机 HTTP 模型接口地址"}), 400
+        if not model or len(model) > 160 or not isinstance(data.get("role", "text"), str):
             return jsonify({"ok": False, "error": "请检查模型 ID 和密钥格式"}), 400
-        import urllib.request
-        import urllib.error
-        url = base_url + "/chat/completions"
-        payload = json.dumps({"model": model,
-                              "messages": [{"role": "user", "content": "ping"}],
-                              "max_tokens": 5}).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, method="POST",
-                                     headers={"Content-Type": "application/json",
-                                              "Authorization": "Bearer " + api_key})
+        role = data.get("role", "text")
+        if role not in CHANNELS:
+            return jsonify(ok=False, error="未知模型用途"), 400
+        if not api_key:
+            env = _read_env()
+            prefix = CHANNELS[role][0]
+            stored = env.get(prefix + "BASE_URL")
+            if stored and connections.chat_endpoint(stored) == connections.chat_endpoint(base_url):
+                api_key = env.get(prefix + "API_KEY", "")
+        if not api_key:
+            return jsonify(ok=False, error="请填写此供应商的 API 密钥"), 400
+        payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 32}
         t0 = time.time()
         try:
-            with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=20) as resp:
-                body = resp.read(65536).decode("utf-8", "replace")
-            latency = int((time.time() - t0) * 1000)
-            try:
-                parsed = json.loads(body)
-                ok = isinstance(parsed, dict) and bool(parsed.get("choices"))
-                preview = ""
-                if ok and parsed.get("choices"):
-                    preview = str(parsed["choices"][0].get("message", {}).get("content", ""))[:40]
-                return jsonify({"ok": bool(ok), "latency_ms": latency,
-                                "reply_preview": preview,
-                                "error": "" if ok else "响应不含 choices"})
-            except ValueError:
-                return jsonify({"ok": False, "latency_ms": latency,
-                                "error": "响应不是合法 JSON"})
-        except urllib.error.HTTPError as e:
-            return jsonify({"ok": False, "error": "HTTP %d（检查 key/模型/地址）" % e.code})
-        except Exception as e:
-            return jsonify({"ok": False, "error": "连接失败：%s" % type(e).__name__})
+            parsed = connections.model_request(connections.chat_endpoint(base_url), api_key, payload,
+                                               build_opener(ProxyHandler({}), NoRedirect()))
+            choices = parsed.get("choices")
+            reply = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+            message = reply.get("message")
+            if not isinstance(message, dict):
+                return jsonify(ok=False, error="模型服务没有返回可用回复，请检查模型 ID。")
+            preview = str(message.get("content", "")).replace(api_key, "••••")[:40]
+            return jsonify(ok=True, latency_ms=int((time.time() - t0) * 1000), reply_preview=preview)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc))
 
     @app.post("/admin/api/setup/restart")
     def setup_restart():
@@ -264,7 +348,7 @@ h1{font-size:22px;margin:0 0 4px}.sub{color:var(--dim);margin:0 0 24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
 .card h2{font-size:16px;margin:0 0 12px}
 label{display:block;color:var(--dim);font-size:12px;margin:10px 0 4px}
-input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#0d1117;color:var(--tx);font-size:13px}
+input,select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#0d1117;color:var(--tx);font-size:13px}
 .row{display:flex;gap:10px}.row>div{flex:1}
 button{padding:9px 16px;border:none;border-radius:8px;background:var(--ac);color:#fff;cursor:pointer;font-size:13px;margin-top:14px}
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--tx)}
@@ -289,7 +373,9 @@ a{color:var(--ac)}
 
 <div id="p0">
   <div class="card"><h2>模型通道</h2>
-    <p class="hint">至少填「文本对话」。OpenAI 兼容接口即可（base_url 通常以 /v1 结尾）。保存后需重启 bot 生效。</p>
+    <p class="hint">先配文本对话即可使用网页私聊。接口地址来自供应商文档，模型 ID 来自模型列表，API 密钥由供应商签发并用于鉴权和计费。可粘贴基础地址或完整生成接口。</p>
+    <button type="button" class="ghost" onclick="deepseek()">使用 DeepSeek 文本模板</button>
+    <p class="hint">DeepSeek 模板自动填写地址和模型。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">创建供应商 API 密钥</a></p>
     <div id="chans"></div>
     <button onclick="saveKeys()">保存到 config.env</button>
     <button class="ghost" onclick="restartBot()">保存并重启服务</button>
@@ -299,7 +385,7 @@ a{color:var(--ac)}
 
 <div id="p1" style="display:none">
   <div class="card"><h2>QQ 账号登录</h2>
-    <p class="hint">QQ 接入可选。根据你配置的网关或原生适配器完成登录。</p>
+    <p class="hint">网页私聊可以跳过这一步。已有本机网关可自动发现，也可以从网关配置文件读取连接信息。<a href="/admin/connections">打开 QQ 连接引导</a></p>
     <div>状态：<span class="badge" id="napstate">检测中…</span></div>
     <img id="qr" alt="登录二维码">
     <div class="msg" id="napmsg"></div>
@@ -322,21 +408,29 @@ a{color:var(--ac)}
 <p class="hint">返回 <a href="/admin/dashboard">常规面板</a> · <a href="/admin/deployment">部署与备援</a></p>
 </div>
 <script>
-var ROLES=[["text","文本对话 · 必需"],["vision","视觉识别 · 可留空"],["summary","记忆摘要 · 可留空"],["deep","深度长文 · 可留空"]];
+var ROLES=[
+  ["text","文本对话","用于回答网页和 QQ 的文字消息。先配这一个即可开始聊天。"],
+  ["vision","视觉识别","用于看图片、读图中文字、理解未知表情包。若留空，只有文本模型也支持图片时才能处理原图。"],
+  ["summary","记忆摘要","把较长聊天整理成摘要。可先沿用文本模型。"],
+  ["deep","深度长文","为故事、长篇回复等任务选一个擅长长输出的模型。可先沿用文本模型。"]
+];
 var setupState=null;
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function go(n){for(var i=0;i<3;i++){$("p"+i).style.display=i===n?"":"none";$("st"+i).className="step"+(i===n?" on":"")}if(n===1)pollNap();if(n===2)loadHealth()}
 function buildChans(st){var h="";ROLES.forEach(function(r){var c=(st&&st.channels&&st.channels[r[0]])||{};
- h+='<div class="chan"><div class="t">'+r[0]+'</div><div class="d">'+r[1]+'</div>'
- +'<label>Base URL</label><input id="'+r[0]+'_base_url" value="'+esc(c.base_url)+'" placeholder="https://api.example.com/v1">'
+ h+=r[0]==="text"?'<div class="chan">':'<details class="chan"><summary>'+r[1]+' · 按需配置</summary>';
+ h+='<div class="t">'+r[1]+'</div><div class="d">'+r[2]+'</div>'
+ +'<label>接口地址</label><input id="'+r[0]+'_base_url" value="'+esc(c.base_url)+'" placeholder="https://api.example.com/v1">'
  +'<div class="row"><div><label>模型 ID</label><input id="'+r[0]+'_model" value="'+esc(c.model)+'" placeholder="model-name"></div>'
  +'<div><label>API Key'+(c.has_key?'（已配置，留空不改）':'')+'</label><input id="'+r[0]+'_api_key" type="password" placeholder="'+(c.has_key?'••••••••':'sk-…')+'"></div></div>'
- +'<button class="ghost" onclick="testChan(\''+r[0]+'\')">测试连接</button><span class="msg" id="'+r[0]+'_test"></span></div>'});
+ +'<button class="ghost" onclick="testChan(\''+r[0]+'\')">测试文本请求</button><span class="msg" id="'+r[0]+'_test"></span>'
+ +(r[0]==="text"?'</div>':'</details>')});
  $("chans").innerHTML=h}
+function deepseek(){if(!$("text_base_url"))return;$("text_base_url").value="https://api.deepseek.com";$("text_model").value="deepseek-flash";$("text_api_key").value="";$("text_api_key").focus()}
 function collect(role){var o={};["base_url","model","api_key"].forEach(function(f){var v=$(role+"_"+f).value.trim();if(v!=="")o[f]=v});return o}
 function testChan(role){var m=$(role+"_test");m.className="msg";m.textContent="测试中…";
- var body=collect(role);if(!body.base_url||!body.model){m.className="msg warn";m.textContent="请先填 base_url 和模型";return}
+ var body=collect(role);body.role=role;if(!body.base_url||!body.model){m.className="msg warn";m.textContent="请先填写接口地址和模型 ID";return}
  fetch("/admin/api/setup/test-model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
  .then(function(r){return r.json()}).then(function(d){if(d.ok){m.className="msg ok";m.textContent="✓ 连通 "+(d.latency_ms||"?")+"ms"+(d.reply_preview?" · "+d.reply_preview:"")}else{m.className="msg err";m.textContent="✗ "+(d.error||"失败")}})
  .catch(function(e){m.className="msg err";m.textContent="请求失败"})}
@@ -368,5 +462,59 @@ function finish(){var m=$("finmsg");fetch("/admin/api/setup/complete",{method:"P
 function loadState(){fetch("/admin/api/setup/state").then(function(r){return r.json()}).then(function(d){if(d.complete){location.href="/admin/dashboard";return}setupState=d;buildChans(d)}).catch(function(){buildChans(null)})}
 setInterval(function(){if($("p1").style.display!=="none")pollNap()},3000);
 loadState();
+</script></body></html>
+"""
+
+
+CONNECTIONS_HTML = WIZARD_HTML.split("</head><body>", 1)[0] + r"""</head><body>
+<main class="wrap">
+  <h1>连接 QQ 与模型</h1>
+  <p class="sub">已有网关可在这里查找和检查。模型供应商和各功能的用途在模型配置页。</p>
+  <p><a href="/setup">首次配置文本模型</a> · <a href="/admin/dashboard#models">管理各类 API</a> · <a href="/admin/dashboard">返回控制台</a></p>
+  <div class="card">
+    <!-- CONNECTION_FORM -->
+    <button id="save-qq" type="button">保存所选接入方式</button>
+    <p class="hint">保存时会检查网关。使用快速安装包的实例可在安装向导点「重启后台」。由 systemd 管理的服务从服务器管理入口重启。</p>
+    <div id="save-message" class="msg" role="status"></div>
+  </div>
+</main>
+<script>
+(() => {
+  async function api(path, body) {
+    const response = await fetch('/admin/api/setup' + path, {
+      method:body ? 'POST' : 'GET', cache:'no-store',
+      headers:body ? {'Content-Type':'application/json'} : undefined,
+      body:body ? JSON.stringify(body) : undefined
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '请求失败');
+    return data;
+  }
+  QingyiQQ.init(api);
+  const save = document.getElementById('save-qq');
+  const message = document.getElementById('save-message');
+  let activeQQ;
+  save.disabled = true;
+  api('/state').then(data => {
+    activeQQ = data.qq_enabled;
+    message.textContent = activeQQ ? '当前设置为接入 QQ。' : '当前设置为网页私聊。';
+    save.disabled = false;
+  }).catch(error => { message.textContent = error.message; });
+  save.onclick = async () => {
+    const selection = await QingyiQQ.selection().catch(error => {
+      message.textContent = error.message;
+      return null;
+    });
+    if (!selection) return;
+    if (activeQQ && selection.qq_mode === 'web' && !confirm('改为网页私聊后，重启会停用 QQ 收发。继续保存吗？')) return;
+    save.disabled = true;
+    message.textContent = '正在核验并保存…';
+    try {
+      message.textContent = (await api('/save-qq', selection)).message;
+      activeQQ = selection.qq_mode !== 'web';
+    } catch (error) { message.textContent = error.message; }
+    finally { save.disabled = false; }
+  };
+})();
 </script></body></html>
 """

@@ -1,0 +1,119 @@
+<div id="qq-connection">
+  <label>我想怎么聊天
+    <select id="qq-mode">
+      <option value="web">先用网页私聊</option>
+      <option value="auto">自动连接本机 QQ 网关</option>
+      <option value="import">导入 NapCat 网关配置</option>
+      <option value="native">导入 Moonbridge QQ 配置</option>
+      <option value="advanced">手动连接已有网关</option>
+    </select>
+  </label>
+  <p class="hint" id="qq-web">安装后可直接打开网页聊天，只需配置文本模型。</p>
+  <div id="qq-auto" hidden>
+    <p class="hint">查找运行 QingyiPersonal 的电脑或服务器。找到已登录的网关后，选中它即可。</p>
+    <label>查找结果<select id="qq-candidate" aria-label="查找结果"></select></label>
+    <button id="qq-discover" type="button">重新查找</button>
+    <p class="hint">若这里暂时没有结果，请先打开已有网关。还没有网关时，可先试用网页，或按官方向导准备网关，再用手机 QQ 确认登录。<a href="https://napneko.github.io/" target="_blank" rel="noopener noreferrer">NapCat 官方安装指引</a></p>
+  </div>
+  <div id="qq-import" hidden>
+    <p class="hint">在 NapCat 配置目录选择名字以 onebot11 开头的 JSON。此处会读取监听端口和令牌。</p>
+    <label>网关配置<input id="qq-config-file" type="file" accept=".json,application/json"></label>
+    <label>配置里的服务<select id="qq-import-choice"></select></label>
+  </div>
+  <div id="qq-native" hidden>
+    <p class="hint">选择已校验过的 Moonbridge QQ 配置。请在同一桌面里打开官方 QQ 并完成登录。<a href="https://github.com/Theflowyears/MoonbridgeQQ#从零开始" target="_blank" rel="noopener noreferrer">Moonbridge 准备步骤</a></p>
+    <label>原生 QQ 配置<input id="native-config" type="file" accept=".json,application/json"></label>
+  </div>
+  <div id="qq-advanced" hidden>
+    <p class="hint">在网关面板打开「正向 WebSocket」服务。连接地址来自网关，默认本机地址通常可用自动查找。远程网关使用加密的 wss:// 连接。</p>
+    <label>连接地址<input id="qq-url" type="url" placeholder="ws://127.0.0.1:3001" maxlength="255"></label>
+    <label>网关访问令牌<input id="qq-token" type="password" maxlength="255" autocomplete="new-password"></label>
+    <p class="hint">如果网关设置了访问令牌，在这里填同一串字符。手机 QQ 登录在网关侧完成。</p>
+  </div>
+  <button id="qq-test" type="button" hidden>检查网关与登录</button>
+  <p class="hint" id="qq-result" role="status"></p>
+</div>
+<script>
+window.QingyiQQ = (() => {
+  const $ = id => document.getElementById(id);
+  let api;
+  let imported;
+  async function read(file) {
+    if (!file) throw new Error('请先选择 JSON 配置文件');
+    if (file.size > 48 * 1024) throw new Error('配置文件须小于 48 KB');
+    try { return JSON.parse(await file.text()); }
+    catch { throw new Error('配置文件的 JSON 格式无效'); }
+  }
+  function fill(select, rows, label) {
+    select.replaceChildren();
+    const first = new Option(rows.length ? '请选择网关' : '暂无可选网关', '');
+    select.add(first);
+    for (const row of rows) select.add(new Option(label(row), row.id));
+    if (rows.length === 1) select.value = rows[0].id;
+  }
+  async function find() {
+    $('qq-result').textContent = '正在查找本机网关…';
+    $('qq-discover').disabled = true;
+    try {
+      const data = await api('/qq-candidates');
+      fill($('qq-candidate'), data.candidates, row =>
+        row.source + ' · ' + row.address + (row.listening ? ' · 端口可达' : ' · 等待网关启动'));
+      $('qq-result').textContent = data.candidates.length ? '找到候选，可检查网关与登录。' : '未找到网关，可先用网页私聊。';
+    } catch (error) { $('qq-result').textContent = error.message; }
+    finally { $('qq-discover').disabled = false; }
+  }
+  async function selection() {
+    const mode = $('qq-mode').value;
+    const body = {qq_mode: mode};
+    if (mode === 'auto') body.candidate = $('qq-candidate').value;
+    if (mode === 'import') {
+      if (!imported || $('qq-import-choice').value === '') throw new Error('请导入并选择网关服务');
+      body.onebot_config = imported;
+      body.onebot_config_index = Number($('qq-import-choice').value);
+    }
+    if (mode === 'native') body.native_config = await read($('native-config').files[0]);
+    if (mode === 'advanced') {
+      body.onebot_url = $('qq-url').value.trim();
+      body.onebot_token = $('qq-token').value.trim();
+    }
+    return body;
+  }
+  function init(request) {
+    api = request;
+    $('qq-mode').addEventListener('change', () => {
+      const mode = $('qq-mode').value;
+      for (const key of ['web', 'auto', 'import', 'native', 'advanced']) $('qq-' + key).hidden = key !== mode;
+      $('qq-test').hidden = mode === 'web' || mode === 'native';
+      $('qq-result').textContent = '';
+      if (mode === 'auto') find();
+    });
+    $('qq-discover').addEventListener('click', find);
+    $('qq-config-file').addEventListener('change', async () => {
+      imported = undefined;
+      $('qq-import-choice').replaceChildren();
+      try {
+        const config = await read($('qq-config-file').files[0]);
+        const data = await api('/qq-import', {onebot_config: config});
+        imported = config;
+        fill($('qq-import-choice'), data.options, row => row.address + (row.has_token ? ' · 含令牌' : ''));
+        $('qq-result').textContent = '配置已读取，可检查网关与登录。';
+      } catch (error) { $('qq-result').textContent = error.message; }
+    });
+    $('qq-test').addEventListener('click', async () => {
+      $('qq-test').disabled = true;
+      $('qq-result').textContent = '正在核验网关…';
+      try {
+        const data = await api('/test-qq', await selection());
+        $('qq-result').textContent = data.message + (data.account_tail ? ' 账号尾号 ' + data.account_tail : '');
+      } catch (error) { $('qq-result').textContent = error.message; }
+      finally { $('qq-test').disabled = false; }
+    });
+  }
+  function clear() {
+    imported = undefined;
+    $('qq-token').value = '';
+    for (const id of ['native-config', 'qq-config-file']) $('' + id).value = '';
+  }
+  return {init, selection, clear};
+})();
+</script>

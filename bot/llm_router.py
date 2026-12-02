@@ -41,10 +41,11 @@ class ModelConfig:
     
     @property
     def url(self) -> str:
-        # 兼容各种 API 格式
-        if self.base_url.endswith("/chat/completions"):
-            return self.base_url
-        return f"{self.base_url}/v1/chat/completions"
+        if __package__:
+            from .model_endpoint import chat_endpoint
+        else:
+            from model_endpoint import chat_endpoint
+        return chat_endpoint(self.base_url)
     
     def is_configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
@@ -127,6 +128,9 @@ LLM_FALLBACKS = [m for m in LLM_FALLBACKS if m and m.is_configured() and not _ke
 
 def get_text_model() -> ModelConfig:
     """获取当前文本模型"""
+    configured = _runtime_overrides.get("text") or _console_chat_model("text", LLM_TEXT)
+    if configured:
+        return configured
     if LLM_TEXT and LLM_TEXT.is_configured():
         return LLM_TEXT
     raise RuntimeError(
@@ -140,12 +144,50 @@ def get_vision_model() -> ModelConfig:
     未配置、或 API Key 仍是占位符时，回退到文本模型（qwen3.8-flash 本身支持多模态），
     避免因一个无效视觉 Key 让带图消息直接失败。
     """
+    configured = _runtime_overrides.get("vision") or _console_chat_model("vision", LLM_VISION)
+    if configured:
+        return configured
     if LLM_VISION and LLM_VISION.is_configured() and not _key_looks_placeholder(LLM_VISION.api_key):
         return LLM_VISION
     return get_text_model()
 
 
 _CONSOLE_VIDEO = {"sig": None, "cfg": None}
+_CONSOLE_MODELS = {"signature": None, "data": {}}
+
+
+def _console_settings():
+    path = os.path.join(os.getenv("DATA_DIR", "./data"), "models_config.json")
+    try:
+        stat = os.stat(path)
+        signature = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        if signature != _CONSOLE_MODELS["signature"]:
+            with open(path, encoding="utf-8") as stream:
+                data = json.load(stream)
+            _CONSOLE_MODELS.update(signature=signature, data=data if isinstance(data, dict) else {})
+        return _CONSOLE_MODELS["data"]
+    except (OSError, ValueError):
+        return {}
+
+
+def _console_chat_model(role, previous):
+    item = _console_settings().get(role)
+    if not isinstance(item, dict):
+        return None
+    base = str(item.get("base_url") or (previous.base_url if previous else "")).strip()
+    model = str(item.get("model") or (previous.model if previous else "")).strip()
+    key = str(item.get("api_key") or "").strip()
+    if not key and previous and base.rstrip("/") == previous.base_url:
+        key = previous.api_key
+    if not (base and key and model):
+        return None
+    try:
+        return ModelConfig(role, base, key, model,
+                           int(item.get("max_tokens") or 2048),
+                           float(item.get("timeout") or 120),
+                           item.get("reasoning_effort") or "")
+    except (TypeError, ValueError):
+        return None
 
 
 def _console_video_model() -> Optional[ModelConfig]:
@@ -158,7 +200,7 @@ def _console_video_model() -> Optional[ModelConfig]:
     path = os.path.join(os.getenv("DATA_DIR", "./data"), "models_config.json")
     try:
         st = os.stat(path)
-        sig = (st.st_mtime_ns, st.st_size)
+        sig = (os.path.abspath(path), st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         _CONSOLE_VIDEO.update(sig=None, cfg=None)
         return None
@@ -179,7 +221,8 @@ def _console_video_model() -> Optional[ModelConfig]:
                 except RuntimeError:
                     vision = None
                 base = base or (vision.base_url if vision else "")
-                key = key or (vision.api_key if vision else "")
+                if not key and vision and base.rstrip("/") == vision.base_url:
+                    key = vision.api_key
             if base and key:
                 cfg = ModelConfig(
                     "video", base, key, model,
@@ -234,6 +277,9 @@ def get_video_model() -> ModelConfig:
 
 def get_summary_model() -> ModelConfig:
     """获取摘要模型，未配置则回退到文本模型"""
+    configured = _runtime_overrides.get("summary") or _console_chat_model("summary", LLM_SUMMARY)
+    if configured:
+        return configured
     if LLM_SUMMARY and LLM_SUMMARY.is_configured():
         return LLM_SUMMARY
     return get_text_model()
@@ -741,18 +787,14 @@ def get_sol_model():
     深度模型（中转站）抽风时先换它，比直接掉到水群模型保底得多。
     不配就返回 None，调用方自己决定下一步。
     """
-    if "cfg" in _SOL_CACHE:
-        return _SOL_CACHE["cfg"]
-    try:
-        cfg = _get_model_from_env("LLM_SOL_")
-    except Exception:
-        cfg = None
-    if cfg and not cfg.is_configured():
-        cfg = None
-    if cfg and _key_looks_placeholder(cfg.api_key):
-        cfg = None
-    _SOL_CACHE["cfg"] = cfg
-    return cfg
+    if "cfg" not in _SOL_CACHE:
+        try:
+            cfg = _get_model_from_env("LLM_SOL_")
+        except (ValueError, TypeError):
+            cfg = None
+        _SOL_CACHE["cfg"] = cfg if cfg and not _key_looks_placeholder(cfg.api_key) else None
+    cfg = _SOL_CACHE["cfg"]
+    return _console_chat_model("sonnet", cfg) or cfg
 
 
 def get_deep_model() -> ModelConfig:
@@ -763,6 +805,7 @@ def get_deep_model() -> ModelConfig:
     """
     try:
         cfg = _get_model_from_env("LLM_DEEP_")
+        cfg = _console_chat_model("deep", cfg) or cfg
         if cfg and cfg.is_configured():
             return cfg
     except Exception:

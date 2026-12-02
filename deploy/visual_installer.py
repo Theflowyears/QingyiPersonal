@@ -2,6 +2,7 @@
 
 import argparse
 import hmac
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -10,18 +11,20 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 from threading import Lock, Thread
-from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, build_opener
 import webbrowser
 
 from bot.launcher_lock import acquire_lock, release_lock
-from .startup import NoRedirect, data_path, endpoint, local_ready, read_env, wait_ready
+from .startup import NoRedirect, data_path, local_ready, read_env, wait_ready
 from . import topology
+from . import setup_connections as connections
 
 
 PAGE = Path(__file__).with_suffix(".html")
 TOPOLOGY_FORM = PAGE.with_name("topology_form.html")
+CONNECTION_FORM = PAGE.with_name("connection_form.html")
 LOOPBACK = "127.0.0.1"
 
 
@@ -33,12 +36,11 @@ def field(data, name, limit):
 
 
 def model_config(data):
-    base = field(data, "model_url", 255).rstrip("/")
-    key = field(data, "model_key", 255)
+    base = connections.model_base(field(data, "model_url", 255))
+    key = connections.auth_value(field(data, "model_key", 255))
     model = field(data, "model_name", 160)
-    if any((base, key, model)) and (not all((base, key, model)) or not endpoint(base, "http", "https")
-                                  or base.endswith("/chat/completions") or not key.isascii()):
-        raise ValueError("请完整填写模型配置。基础地址应以 /v1 等路径结尾。")
+    if any((base, key, model)) and not all((base, key, model)):
+        raise ValueError("请填齐基础地址、模型 ID 和密钥，或清空该组配置，稍后在后台填写。")
     return base, key, model
 
 
@@ -47,21 +49,14 @@ def test_connection(data):
     if not base:
         raise ValueError("请先填写 API 基础地址、模型名和密钥。")
     payload = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 32}
-    request = Request(base + "/chat/completions", json.dumps(payload).encode(),
-                      {"Content-Type": "application/json", "Authorization": "Bearer " + key})
-    try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=12) as response:
-            result = json.loads(response.read(65537))
-            if not isinstance(result, dict) or not result.get("choices"):
-                raise ValueError("模型服务返回了无法识别的结果。")
-    except HTTPError as exc:
-        raise ValueError("模型服务拒绝了测试请求（HTTP %d）。请核对地址、模型和密钥。" % exc.code) from None
-    except (OSError, URLError, json.JSONDecodeError, UnicodeError):
-        raise ValueError("模型连接测试失败。请检查地址和网络。") from None
+    result = connections.model_request(connections.chat_endpoint(base), key, payload,
+                                       build_opener(ProxyHandler({}), NoRedirect()))
+    if not result.get("choices"):
+        raise ValueError("模型服务没有返回可用回复，请检查模型 ID。")
     return {"message": "模型连接成功"}
 
 
-def validate(data):
+def validate(data, selected=None):
     user = field(data, "username", 48) or "admin"
     password = field(data, "password", 128)
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", user):
@@ -75,9 +70,7 @@ def validate(data):
     except (TypeError, ValueError):
         raise ValueError("Web 端口应为 1024 到 65535。") from None
     base, key, model = model_config(data)
-    onebot, token = field(data, "onebot_url", 255), field(data, "onebot_token", 255)
-    if (onebot and not endpoint(onebot, "ws", "wss")) or (token and not onebot):
-        raise ValueError("OneBot 请填写本机 ws 地址或远程 wss 地址。")
+    onebot, token, backend = selected or connections.select_connection(data, Path("config.env"), b"")
     native = data.get("native_config")
     if native is not None:
         from desktop.qq_native.transport import parse_config
@@ -104,6 +97,8 @@ def validate(data):
         "LLM_TEXT_API_KEY": key,
         "LLM_TEXT_MODEL": model,
     }
+    if backend == "napcat":
+        overrides["ONEBOT_BACKEND_MODE"] = backend
     if native is not None:
         overrides.update(ONEBOT_BACKEND_MODE="native", QQ_NATIVE_CONFIG="")
     plan = topology.validate(data.get("deployment", {}))
@@ -132,8 +127,35 @@ class Installation:
     def __init__(self, bootstrap):
         self.bootstrap = bootstrap
         self.cfg = bootstrap.ROOT / "config.env"
+        self.selection_secret = secrets.token_bytes(32)
+        self.verified_model = None
         self.lock = Lock()
         self.state = {"phase": "ready", "message": "等待开始", "chat": "", "console": ""}
+
+    def selected(self, data):
+        return connections.select_connection(data, self.cfg, self.selection_secret)
+
+    def check_model(self, data):
+        result = test_connection(data)
+        self.verified_model = sha256(json.dumps(model_config(data)).encode()).digest()
+        return result
+
+    def test_qq(self, selected):
+        url, token, _ = selected
+        if self.bootstrap.portable_runtime():
+            return connections.probe_onebot(url, token)
+        interpreter = self.bootstrap.py_in_venv()
+        if not Path(interpreter).is_file():
+            return {"state": "setup", "message": "安装时会准备运行环境并自动核验这个网关。"}
+        try:
+            result = subprocess.run([interpreter, "-X", "utf8", "-m", "deploy.setup_connections"],
+                                    cwd=self.bootstrap.ROOT, input=json.dumps([url, token]),
+                                    capture_output=True, encoding="utf-8", timeout=12)
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        return {"state": "unreachable", "message": "暂时无法核验网关，请检查运行环境和网关状态。"}
 
     def report(self, message):
         with self.lock:
@@ -159,27 +181,34 @@ class Installation:
                 port = configured_port(self.cfg)
                 setup_data, overrides = None, {}
             else:
-                setup_data, overrides = validate(data)
+                selection = self.selected(data)
+                if data.get("qq_mode") in ("auto", "import", "advanced") and not selection[0]:
+                    raise ValueError("请选中一个网关，或选择先用网页私聊。")
+                setup_data, overrides = validate(data, selection)
                 port = setup_data.port
                 if setup_data.plan["role"] == "primary":
                     check_port(port)
             self.state = {"phase": "running", "message": "正在检查安装目录", "chat": "", "console": ""}
             Thread(target=self.install, args=(setup_data, overrides, port), daemon=False).start()
 
-    def stop(self):
+    def stop(self, restart=False):
         with self.lock:
             if self.state["phase"] in {"running", "stopping"} or not self.cfg.is_file():
                 raise ValueError("暂无可停止的后台，或已有任务正在执行。")
             folder = data_path(self.bootstrap.ROOT, read_env(self.cfg))
-            if not local_ready(folder, configured_port(self.cfg)):
+            port = configured_port(self.cfg)
+            if not local_ready(folder, port):
                 raise ValueError("未找到这个目录启动且可验证的后台。")
             self.state.update(phase="stopping", message="正在等待本实例后台退出")
-            Thread(target=self.finish_stop, args=(folder,), daemon=False).start()
+            Thread(target=self.finish_stop, args=(folder, port, restart), daemon=False).start()
 
-    def finish_stop(self, folder):
+    def finish_stop(self, folder, port, restart):
         try:
             self.bootstrap.stop_stack(folder)
-            self.finish("ready", "后台已停止，再次启动会沿用原配置。")
+            if restart:
+                self.install(None, {}, port)
+            else:
+                self.finish("ready", "后台已停止，再次启动会沿用原配置。")
         except (OSError, ValueError):
             self.finish("failed", "未能确认后台停止，请查看 logs/。")
 
@@ -202,6 +231,13 @@ class Installation:
             folder = data_path(self.bootstrap.ROOT, cfg)
             plan = args.plan if args is not None else topology.load(folder)[0]
             standby = plan["role"] == "standby"
+            if args is not None and not standby and cfg.get("LLM_TEXT_BASE_URL"):
+                model = {f"model_{field}": cfg[key] for field, key in (
+                    ("url", "LLM_TEXT_BASE_URL"), ("key", "LLM_TEXT_API_KEY"), ("name", "LLM_TEXT_MODEL"))}
+                fingerprint = sha256(json.dumps(model_config(model)).encode()).digest()
+                if fingerprint != self.verified_model:
+                    self.report("正在验证文本模型")
+                    self.check_model(model)
             if args is not None or not local_ready(folder, port):
                 if not standby:
                     check_port(port)
@@ -210,6 +246,11 @@ class Installation:
                 else:
                     self.bootstrap.ensure_venv(False, self.report)
                 if args is not None:
+                    if overrides.get("ONEBOT_WS") and not standby:
+                        self.report("正在验证 QQ 网关与登录状态")
+                        probe = self.test_qq((overrides["ONEBOT_WS"], overrides["ONEBOT_ACCESS_TOKEN"], ""))
+                        if probe["state"] not in {"online", "login"}:
+                            raise ValueError(probe["message"])
                     folder.mkdir(parents=True, exist_ok=True)
                     if args.native is not None:
                         path = folder / "qq_native" / "config.json"
@@ -229,7 +270,7 @@ class Installation:
                 child = self.bootstrap.start_stack(self.report)
                 self.report("正在等待本实例的启动回执")
                 wait_ready(folder, port, child)
-            if args is not None and all(cfg.get(key) for key in ("LLM_TEXT_BASE_URL", "LLM_TEXT_MODEL", "LLM_TEXT_API_KEY")):
+            if args is not None and not standby and cfg.get("LLM_TEXT_BASE_URL"):
                 (folder / ".setup_complete").touch(exist_ok=True)
             address = f"http://{LOOPBACK}:{port}"
             self.finish("done", "已验证本机 Web 后台。QQ 和模型状态请在登录后查看。",
@@ -288,16 +329,20 @@ def run_wizard(bootstrap, args):
                 return
             if self.path == "/":
                 html = PAGE.read_text(encoding="utf-8").replace("<!-- TOPOLOGY_FORM -->", TOPOLOGY_FORM.read_text(encoding="utf-8"))
+                html = html.replace("<!-- CONNECTION_FORM -->", CONNECTION_FORM.read_text(encoding="utf-8"))
                 self.respond(200, html.encode("utf-8"), "text/html; charset=utf-8")
             elif self.path == "/api/status":
                 self.respond(200, installer.status())
+            elif self.path == "/api/qq-candidates":
+                self.respond(200, {"candidates": connections.candidates(installer.cfg, installer.selection_secret)})
             else:
                 self.respond(404, {"error": "页面不存在"})
 
         def do_POST(self):
             if not self.allowed(require_token=True):
                 return
-            if self.path not in {"/api/install", "/api/test-model", "/api/topology", "/api/stop"}:
+            if self.path not in {"/api/install", "/api/test-model", "/api/models", "/api/test-qq",
+                                 "/api/qq-import", "/api/topology", "/api/stop", "/api/restart"}:
                 self.respond(404, {"error": "页面不存在"})
                 return
             try:
@@ -309,11 +354,18 @@ def run_wizard(bootstrap, args):
                 if not isinstance(data, dict):
                     raise ValueError("请求格式无效。")
                 if self.path == "/api/test-model":
-                    self.respond(200, test_connection(data))
+                    self.respond(200, installer.check_model(data))
+                elif self.path == "/api/models":
+                    self.respond(200, {"models": connections.list_models(
+                        connections.model_base(field(data, "model_url", 255)), field(data, "model_key", 255))})
+                elif self.path == "/api/test-qq":
+                    self.respond(200, installer.test_qq(installer.selected(data)))
+                elif self.path == "/api/qq-import":
+                    self.respond(200, connections.import_options(data))
                 elif self.path == "/api/topology":
                     self.respond(200, topology.archive(data), "application/zip")
-                elif self.path == "/api/stop":
-                    installer.stop()
+                elif self.path in {"/api/stop", "/api/restart"}:
+                    installer.stop(restart=self.path == "/api/restart")
                     self.respond(202, installer.status())
                 else:
                     installer.start(data)

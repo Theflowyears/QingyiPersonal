@@ -10,8 +10,9 @@ from zipfile import ZipFile
 
 FILES = (
     ".env.example", "LICENSE", "launcher.py", "requirements.txt", "setup.py",
-    "install-windows.cmd", "install-linux.sh", "docs/VISUAL_INSTALL.md",
+    "install-windows.cmd", "install-linux.sh", "docs/VISUAL_INSTALL.md", "docs/CONFIGURATION.md",
     "deploy/visual_installer.py", "deploy/visual_installer.html", "deploy/startup.py",
+    "deploy/setup_connections.py", "deploy/connection_form.html",
     "deploy/topology.py", "deploy/topology_form.html", "deploy/ha", "docs/DEPLOYMENT.md",
     "bot", "website", "desktop/qq_native",
 )

@@ -141,7 +141,7 @@ def api_models_config():
             base_url = os.getenv(f"{prefix}BASE_URL", "") or os.getenv(f"{prefix}URL", "")
             model = os.getenv(f"{prefix}MODEL", default_model)
             name = os.getenv(f"{prefix}NAME", label)
-            key = os.getenv(f"{prefix}API_KEY", "") or os.getenv("LLM_TEXT_API_KEY", "")
+            key = os.getenv(f"{prefix}API_KEY", "")
             maxtok = int(os.getenv(f"{prefix}MAX_TOKENS", "2048"))
             timeout = int(os.getenv(f"{prefix}TIMEOUT", "120"))
             effort = os.getenv(f"{prefix}REASONING_EFFORT", "").strip()
@@ -161,7 +161,7 @@ def api_models_config():
                     effort = vm.reasoning_effort or effort
                 else:
                     key = ""
-            configured = bool(model and key)
+            configured = bool(model and key and (base_url or role in {"flare", "image", "tts"}))
             models.append({
                 "role": role,
                 "label": label,
@@ -189,6 +189,8 @@ def api_models_config():
                         override = saved[m["role"]]
                         m.update({k: v for k, v in override.items() if k != "api_key"})
                         m["has_saved_key"] = bool(override.get("api_key"))
+                        if m["has_saved_key"]:
+                            m["configured"] = bool(m["model"] and (m["base_url"] or m["role"] in {"flare", "image", "tts"}))
             except Exception:
                 pass
 
@@ -252,8 +254,20 @@ def api_models_config():
         return jsonify({"ok": True, "providers": prov})
 
     role = str(data.get("role", "text")).strip().lower()
-    if role not in ("text", "vision", "video", "summary", "image", "tts"):
+    if role not in ("text", "vision", "video", "summary", "deep", "sonnet", "flare", "image", "tts"):
         return jsonify({"error": "未知模型类型: " + role}), 400
+
+    from deploy.setup_connections import auth_value, model_base
+    base = data.get("base_url", "")
+    model_id = data.get("model", "qwen3.8-flash")
+    if (not isinstance(base, str) or len(base) > 512 or not isinstance(model_id, str)
+            or len(model_id) > 160 or any(ord(char) < 32 for char in model_id)):
+        return jsonify(error="请检查接口地址和模型 ID 格式"), 400
+    try:
+        base = model_base(base.strip())
+        key = auth_value(data.get("api_key") or "")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
 
     effort = str(data.get("reasoning_effort", "") or "").strip().lower()
     if effort not in ("low", "medium", "high", "none", "minimal"):
@@ -271,15 +285,17 @@ def api_models_config():
             old_role = existing.get(role) if isinstance(existing.get(role), dict) else {}
             entry = {
                 "name": data.get("name", ""),
-                "base_url": data.get("base_url", ""),
-                "model": data.get("model", "qwen3.8-flash"),
+                "base_url": base,
+                "model": model_id.strip(),
                 "max_tokens": data.get("max_tokens", 2048),
                 "timeout": data.get("timeout", 120),
                 "reasoning_effort": effort,
             }
-            if data.get("api_key"):
-                entry["api_key"] = data["api_key"]
+            if key:
+                entry["api_key"] = key
             elif old_role.get("api_key"):
+                if base.rstrip("/") != str(old_role.get("base_url") or "").rstrip("/"):
+                    return jsonify(error="更换接口地址时请填写这个地址对应的 API 密钥。"), 400
                 entry["api_key"] = old_role["api_key"]
             existing[role] = entry
             if not ss.atomic_write_json(str(models_file), existing, mode=0o600):

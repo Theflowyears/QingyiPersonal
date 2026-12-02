@@ -19,18 +19,21 @@
 | `ONEBOT_WS` | `ws://127.0.0.1:3001` | OneBot WebSocket |
 | `ONEBOT_ACCESS_TOKEN` | 空 | OneBot 鉴权；留空时必须保证该端口不可从公网抵达 |
 | `CEYLAN_ONEBOT_CONFIG` | 自动发现 | NapCat OneBot 配置路径 |
+| `NAPCAT_CONFIG_DIR` | 常用本机目录 | 安装向导和 QQ 连接引导读取 `onebot11*.json` 的附加目录 |
+
+图形向导和控制台说明见 [可视化安装](VISUAL_INSTALL.md)。本机和云端的「自动发现」都以运行 QingyiPersonal 的机器为准。
 
 ### 模型通道（实际主链路）
 
-文本、视觉、摘要、长文、备胎各自是一组 `<PREFIX>_BASE_URL / _API_KEY / _MODEL / _MAX_TOKENS / _TIMEOUT / _REASONING_EFFORT / _NAME`：
+文本、视觉、摘要、长文和备用通道各自有一组 `<PREFIX>_BASE_URL / _API_KEY / _MODEL / _MAX_TOKENS / _TIMEOUT / _REASONING_EFFORT / _NAME`。控制台保存的模型项在后续调用时读取。手工修改环境变量时按以下时机生效。
 
 | 前缀 | 角色 | 读取时机 |
 |---|---|---|
-| `LLM_TEXT_` | 日常水群主链路 | 进程启动时 |
+| `LLM_TEXT_` | 网页和 QQ 日常对话 | 进程启动时 |
 | `LLM_VISION_` | 带图请求 | 进程启动时 |
 | `LLM_SUMMARY_` | 记忆压缩（建议与主链路不同供应商，避免抢配额） | 进程启动时 |
 | `LLM_DEEP_` | 长文/认真答 | 每次调用重读 |
-| `LLM_SOL_` | 长文备胎（`temperature` 不发送） | 每次调用重读 |
+| `LLM_SOL_` | 长文备用通道 | 首次调用时读取 |
 | `LLM_FB1_` / `LLM_FB2_` | 故障转移链，由 `LLM_FALLBACK_PREFIXES` 逗号列举 | 进程启动时 |
 | `LLM_TEXT_FALLBACK_` | 延迟劣化时的自动降档目标 | 每次调用重读 |
 

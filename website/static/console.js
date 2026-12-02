@@ -3265,7 +3265,22 @@
     });
   }
 
+  var modelPurposes = {
+    text: '日常网页和 QQ 文字回复。第一次安装优先完成这一项。',
+    vision: '看图片、识字、理解陌生表情包。文本模型支持图片时也可沿用文本通道。',
+    video: '读视频画面，按供应商支持范围处理视频输入。需要明确支持视频的模型。',
+    summary: '整理较长的聊天历史。留空会沿用文本模型。',
+    deep: '生成故事、长文和需要更长输出的回答。留空可沿用文本模型。',
+    sonnet: '长文首选服务失败时使用的备用模型。按需配置。',
+    flare: '首选画图服务。填写供应商的图像生成请求地址，通常以 /images/generations 结尾。',
+    image: '首选画图服务失败后的备用通道。使用它对应的图像服务地址和密钥。',
+    tts: '把文字回答转换成语音。使用供应商的语音合成接口地址和授权。',
+    asr: '把 QQ 或网页录音转成文字。填写 DashScope 兼容的语音识别模型、wss:// 地址和密钥。'
+  };
+
   function fillModelForm(role){
+    $('md-purpose').textContent = modelPurposes[role] || '';
+    $('md-deepseek').hidden = role !== 'text';
     if(role === 'asr'){
       $('md-role').value = 'asr';
       $('md-model').value = ASR_INFO.model || '';
@@ -3411,6 +3426,14 @@
     } else {
       toast('保存失败: ' + ((r&&r.error)||'未知'), 'err');
     }
+  });
+
+  $('md-deepseek').addEventListener('click', function(){
+    $('md-model').value = 'deepseek-flash';
+    $('md-url').value = 'https://api.deepseek.com';
+    $('md-key').value = '';
+    $('md-msg').textContent = '已带入地址和模型 ID，请填写在 DeepSeek 平台创建的 API 密钥。';
+    $('md-key').focus();
   });
 
   var agSave = $('ag-save');

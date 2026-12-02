@@ -54,24 +54,46 @@ button:disabled{opacity:.5;cursor:wait}
         </div>
         <div class="cols">
           <label>管理员账号<input name="username" value="admin" autocomplete="username" maxlength="48" required></label>
-          <label>管理员密码<input name="password" type="password" placeholder="至少 12 位" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+          <label>管理员密码<input id="admin-password" name="password" type="password" placeholder="至少 12 位" minlength="12" maxlength="128" autocomplete="new-password" required></label>
         </div>
+        <button id="generate-password" type="button">生成管理员密码</button>
+        <p id="password-note" class="hint" role="status">登录自己的控制台和网页私聊时使用。请保存在密码管理器中。</p>
         <details open>
           <summary>连接模型 API</summary>
-          <p class="hint">可稍后在控制台配置。填写时请提供 OpenAI 兼容的基础地址、模型名和密钥。</p>
-          <label>API 基础地址<input name="model_url" type="url" placeholder="https://example.com/v1" maxlength="255"></label>
-          <label>模型名<input name="model_name" maxlength="160"></label>
-          <label>API 密钥<input name="model_key" type="password" maxlength="255"></label>
-          <button id="test-model" type="button">测试模型</button>
-          <p class="hint" id="model-result" role="status"></p>
+          <p class="hint">文本模型负责日常回复。先配这一个就能聊天。图片、视频和语音等功能可以等用到时再配置。</p>
+          <label>模型供应商
+            <select id="model-provider">
+              <option value="defer">先安装，稍后配置模型</option>
+              <option value="deepseek">DeepSeek · 自动填地址和模型</option>
+              <option value="custom">其他 OpenAI 兼容供应商</option>
+            </select>
+          </label>
+          <div id="model-fields" hidden>
+            <p class="hint" id="deepseek-note" hidden>到供应商平台创建 API 密钥，粘贴到这里即可。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">创建 DeepSeek API 密钥</a></p>
+            <label>API 密钥<input id="model-key" name="model_key" type="password" maxlength="255" autocomplete="new-password" disabled></label>
+            <p class="hint">供应商用它验证调用和计费。请使用平台生成的 API 密钥。</p>
+            <details id="model-address">
+              <summary>接口地址和模型 ID</summary>
+              <label>API 基础地址<input id="model-url" name="model_url" type="url" placeholder="https://api.example.com/v1" maxlength="255" disabled></label>
+              <p class="hint">从供应商接入文档复制。也支持直接粘贴完整的 chat/completions 地址。</p>
+              <label>模型 ID<input id="model-name" name="model_name" list="model-list" maxlength="160" disabled></label>
+              <datalist id="model-list"></datalist>
+              <p class="hint">模型 ID 是供应商接口使用的名称。可读取列表后选择，或从供应商控制台复制。</p>
+              <button id="list-models" type="button">读取可用模型</button>
+            </details>
+            <button id="test-model" type="button">测试模型</button>
+            <p class="hint">测试和首次配置会发送一条短句验证连接，供应商可能计费。</p>
+            <p class="hint" id="model-result" role="status"></p>
+          </div>
+          <details>
+            <summary>图片、视频、长文和语音需要哪些 API</summary>
+            <p class="hint"><strong>看图和表情包</strong>用能接收图片的视觉模型。<strong>看视频</strong>用支持视频输入的模型。<strong>记忆摘要</strong>整理较长的历史，<strong>长文</strong>生成故事或长篇回复，普通聊天可沿用文本通道。</p>
+            <p class="hint"><strong>语音识别（ASR）</strong>把你发的录音转成文字。<strong>语音合成（TTS）</strong>把回复念出来。<strong>图像生成</strong>负责画图。这些入口可在「模型配置」按需启用。</p>
+          </details>
         </details>
-        <details>
-          <summary>QQ / OneBot 接入</summary>
-          <p class="hint">填入已部署的 OneBot v11 正向 WebSocket 地址。留空时只启动网页直连。</p>
-          <label>WebSocket 地址<input name="onebot_url" type="url" placeholder="ws://127.0.0.1:3001" maxlength="255"></label>
-          <label>访问令牌<input name="onebot_token" type="password" maxlength="255"></label>
-          <label>原生 QQ 配置文件<input id="native-config" type="file" accept=".json,application/json"></label>
-          <p class="hint">已有原生适配器配置时可选用 JSON 文件。官方 QQ 需先登录。原生模式和外部 OneBot 任选其一。</p>
+        <details open>
+          <summary>网页私聊或连接 QQ</summary>
+          <!-- CONNECTION_FORM -->
         </details>
       </fieldset>
       <button id="submit" type="submit" disabled>安装并启动</button>
@@ -81,8 +103,10 @@ button:disabled{opacity:.5;cursor:wait}
       <a class="action" id="chat" target="_blank" rel="noopener">打开直连私聊</a>
       <a class="action" id="console" target="_blank" rel="noopener">打开控制台</a>
       <a class="action" id="deployment" target="_blank" rel="noopener">部署与备援</a>
+      <a class="action" id="configure-chat" target="_blank" rel="noopener">配置模型与 QQ</a>
     </div>
     <button id="stop" type="button" hidden>停止后台</button>
+    <button id="restart" type="button" hidden>重启后台</button>
     <p class="hint" id="complete" hidden>可关闭此页面和向导终端。服务日志位于解压目录的 logs/。</p>
   </section>
 </main>
@@ -115,6 +139,11 @@ button:disabled{opacity:.5;cursor:wait}
       loadedPlan = true;
     }
     const locking = ['running','stopping','done','prepared'].includes(data.phase);
+    if (posted && ['done','prepared'].includes(data.phase)) {
+      $('admin-password').value = '';
+      $('model-key').value = '';
+      QingyiQQ.clear();
+    }
     $('status').dataset.phase = data.phase;
     $('status').textContent = data.message;
     $('heading').textContent = data.existing && !posted ? '启动已有实例' : '安装新实例';
@@ -123,12 +152,13 @@ button:disabled{opacity:.5;cursor:wait}
     $('settings').disabled = data.existing || locking;
     $('submit').disabled = locking;
     if (data.existing && !locking) $('submit').textContent = '检查并启动';
-    $('stop').hidden = data.phase !== 'done';
+    $('stop').hidden = $('restart').hidden = data.phase !== 'done';
     $('links').hidden = $('complete').hidden = data.phase !== 'done';
     if (data.phase === 'done') {
       $('chat').href = data.chat;
       $('console').href = data.console;
       $('deployment').href = data.deployment;
+      $('configure-chat').href = new URL('/admin/connections', data.console).href;
     }
   }
   async function refresh() {
@@ -140,24 +170,50 @@ button:disabled{opacity:.5;cursor:wait}
   }
   $('install').addEventListener('submit', async event => {
     event.preventDefault();
-    const entries = Object.fromEntries(new FormData(event.target));
-    entries.deployment = QingyiDeployment.value();
     $('submit').disabled = true;
     try {
-      const native = $('native-config').files[0];
-      if (native) {
-        if (native.size > 48 * 1024) throw new Error('原生 QQ 配置须小于 48 KB');
-        entries.native_config = JSON.parse(await native.text());
-      }
+      const entries = {...Object.fromEntries(new FormData(event.target)), ...await QingyiQQ.selection()};
+      entries.deployment = QingyiDeployment.value();
       const data = await request('/api/install', entries);
       posted = true;
-      for (const input of event.target.querySelectorAll('input[type=password]')) input.value = '';
       paint(data);
       setTimeout(refresh, 600);
     } catch (error) {
       $('status').textContent = error.message;
       $('submit').disabled = false;
     }
+  });
+  QingyiQQ.init((path, body) => request('/api' + path, body));
+  $('generate-password').addEventListener('click', () => {
+    const random = crypto.getRandomValues(new Uint8Array(18));
+    const password = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+    $('admin-password').value = password;
+    $('admin-password').type = 'text';
+    $('password-note').textContent = '已生成管理员密码。请复制并保存，之后登录控制台时需要用它。';
+  });
+  $('model-provider').addEventListener('change', () => {
+    const kind = $('model-provider').value;
+    $('model-fields').hidden = kind === 'defer';
+    $('deepseek-note').hidden = kind !== 'deepseek';
+    $('model-address').open = kind === 'custom';
+    for (const id of ['model-url','model-name','model-key']) $(id).disabled = kind === 'defer';
+    $('model-url').value = kind === 'deepseek' ? 'https://api.deepseek.com' : '';
+    $('model-name').value = kind === 'deepseek' ? 'deepseek-flash' : '';
+    $('model-key').value = '';
+    $('model-list').replaceChildren();
+    $('model-result').textContent = '';
+  });
+  $('list-models').addEventListener('click', async () => {
+    $('list-models').disabled = true;
+    $('model-result').textContent = '正在读取模型列表…';
+    try {
+      const data = await request('/api/models', {model_url:$('model-url').value, model_key:$('model-key').value});
+      $('model-list').replaceChildren(...data.models.map(id => new Option(id, id)));
+      if (!$('model-name').value && data.models.length === 1) $('model-name').value = data.models[0];
+      $('model-result').textContent = data.models.length ? '模型列表已更新，可在模型 ID 输入框选择。' : '暂无可用模型，请检查供应商账户。';
+      $('model-name').focus();
+    } catch (error) { $('model-result').textContent = error.message; }
+    finally { $('list-models').disabled = false; }
   });
   $('export-plan').addEventListener('click', async () => {
     $('plan-result').textContent = '正在生成部署指南';
@@ -169,14 +225,16 @@ button:disabled{opacity:.5;cursor:wait}
       $('plan-result').textContent = '已生成指南和适用的服务模板';
     } catch (error) { $('plan-result').textContent = error.message; }
   });
-  $('stop').addEventListener('click', async () => {
-    $('stop').disabled = true;
+  async function changeProcess(action) {
+    $('stop').disabled = $('restart').disabled = true;
     try {
-      paint(await request('/api/stop', {}));
+      paint(await request('/api/' + action, {}));
       setTimeout(refresh, 600);
     } catch (error) { $('status').textContent = error.message; }
-    finally { $('stop').disabled = false; }
-  });
+    finally { $('stop').disabled = $('restart').disabled = false; }
+  }
+  $('stop').addEventListener('click', () => changeProcess('stop'));
+  $('restart').addEventListener('click', () => changeProcess('restart'));
   $('test-model').addEventListener('click', async () => {
     const fields = new FormData($('install'));
     $('test-model').disabled = true;

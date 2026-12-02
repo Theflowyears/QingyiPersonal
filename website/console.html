@@ -824,8 +824,16 @@ qwen3.8-flash
     <section class="view" id="view-models">
       <div class="page-heading">
         <h1>模型<span>配置</span></h1>
-        <p class="sub">文本、视觉、视频（Omni 全模态）、摘要、语音识别、图像生成（首选 flare / 兜底 z-image-turbo）、语音合成，改完即时生效。</p>
+        <p class="sub">先配文本模型就能聊天。图片、视频、语音和绘图按需启用。</p>
+        <a href="/admin/connections">打开 QQ 连接引导</a>
       </div>
+
+      <details class="card">
+        <summary>第一次配置 API，从哪里拿到这三项</summary>
+        <p class="hint"><strong>接口地址</strong>从供应商接入文档复制。文本、视觉、视频、摘要和长文模型可填写 OpenAI 兼容的基础地址或完整 chat/completions 地址。</p>
+        <p class="hint"><strong>模型 ID</strong>从供应商模型列表复制，用于指定模型。视觉和视频必须支持相应的输入格式。</p>
+        <p class="hint"><strong>API 密钥</strong>在供应商控制台创建，用于鉴权和计费。同一家供应商的密钥是否能跨模型使用，取决于密钥权限。已有密钥在同一接口下可留空沿用。</p>
+      </details>
 
       <div class="card spotlight-card">
         <h2>模型矩阵 <small>MODEL MATRIX</small></h2>
@@ -851,8 +859,10 @@ qwen3.8-flash
               <option value="asr">语音识别 · ASR</option>
             </select>
           </label>
-          <label class="f"><span>模型 ID</span><input type="text" id="md-model" placeholder="qwen3.8-flash"></label>
-          <label class="f"><span>接口地址 BASE URL</span><input type="text" id="md-url" placeholder="https://.../v1"></label>
+          <p class="hint" id="md-purpose"></p>
+          <button class="btn" id="md-deepseek" type="button">填入 DeepSeek 文本模板</button>
+          <label class="f"><span>模型 ID</span><input type="text" id="md-model" placeholder="供应商给出的模型 ID"></label>
+          <label class="f"><span>接口地址</span><input type="text" id="md-url" placeholder="https://api.example.com/v1"></label>
           <label class="f"><span>API KEY <em style="font-style:normal;color:var(--dim2)">（留空则不修改）</em></span><input type="password" id="md-key" placeholder="sk-..."></label>
           <div class="inline">
             <button class="btn primary" id="md-save">保存模型</button>
