@@ -18,6 +18,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from zipfile import ZipFile
+from websockets.exceptions import ConnectionClosed
 
 PASSWORD = "synthetic-ui-admin-password"
 API_KEY = "synthetic-ui-model-key"
@@ -84,14 +85,18 @@ def wait_phase(api, expected, timeout):
 def onebot_fixture(ws):
     if ws.request.headers.get("Authorization") != "Bearer " + QQ_TOKEN:
         return
-    for raw in ws:
-        request = json.loads(raw)
-        data = {
-            "get_login_info": {"user_id": 98765001, "nickname": "Package fixture"},
-            "get_version_info": {"app_name": "fixture", "protocol_version": "11"},
-            "get_status": {"online": True, "good": True},
-        }.get(request.get("action"), {})
-        ws.send(json.dumps({"status": "ok", "retcode": 0, "data": data, "echo": request.get("echo")}))
+    try:
+        for raw in ws:
+            request = json.loads(raw)
+            data = {
+                "get_login_info": {"user_id": 98765001, "nickname": "Package fixture"},
+                "get_version_info": {"app_name": "fixture", "protocol_version": "11"},
+                "get_status": {"online": True, "good": True},
+            }.get(request.get("action"), {})
+            ws.send(json.dumps({"status": "ok", "retcode": 0, "data": data, "echo": request.get("echo")}))
+    except ConnectionClosed:
+        # On restart the runtime can exit before a closing WebSocket frame arrives.
+        pass
 
 
 def run_wizard(root, python, model_port, gateway_port):

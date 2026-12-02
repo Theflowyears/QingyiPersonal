@@ -140,7 +140,11 @@ class VisualInstallationTests(unittest.TestCase):
         from bot import llm_router as router
 
         original = router.ModelConfig("env", "https://api.example.com/v1", "fixture-env", "original")
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"DATA_DIR": folder}), +                patch.object(router, "LLM_TEXT", original):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"DATA_DIR": folder}),
+            patch.object(router, "LLM_TEXT", original),
+        ):
             config = Path(folder) / "models_config.json"
             config.write_text(json.dumps({"text": {"model": "same-provider"}}), encoding="utf-8")
             self.assertEqual(router.get_text_model().model, "same-provider")
