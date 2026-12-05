@@ -112,7 +112,8 @@ def record(scene, session, messages, selected, dropped, attempt=1, *, runtime=No
         request_text = "\n".join(texts)
         request_hash = _digest(request_text)
         rendered = {row["id"]: _digest(row["text"])[:16] for row in selected}
-        present = {row["id"]: (_norm(row["text"])[:64] in _norm(request_text))
+        request_norm = _norm(request_text)
+        present = {row["id"]: bool(_norm(row["text"]) and _norm(row["text"]) in request_norm)
                    for row in selected}
         manifest = {
             "ts": round(time.time(), 3),
@@ -134,11 +135,19 @@ def record(scene, session, messages, selected, dropped, attempt=1, *, runtime=No
         }
         if runtime is not None:
             manifest['runtime'] = {k: runtime[k] for k in
-                                   ('status','filtered','correction','paths','degradation','pipeline','dialogue_projected','expression_source')
+                                   ('status','filtered','correction','paths','degradation','pipeline',
+                                    'dialogue_projected','expression_source','transport')
                                    if k in runtime}
             manifest['runtime']['queries'] = [
                 {'kind':q.get('kind',''), 'sha256':_digest(q.get('text','')),
                  'time_constraints':q.get('time_constraints') or {}} for q in runtime.get('queries') or []]
+            if 'paths' in manifest['runtime']:
+                manifest['runtime']['paths'] = [{
+                    k: path[k] for k in ('path_id', 'seed_id', 'object_id', 'hops', 'root_source_ids') if k in path
+                } | {
+                    'edge_type': (path.get('basis') or {}).get('edge_type', ''),
+                    'present': bool(present.get(path.get('seed_id')) and present.get(path.get('object_id'))),
+                } for path in runtime['paths']]
         path = _manifest_path()
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(manifest, ensure_ascii=False,

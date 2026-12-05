@@ -137,6 +137,24 @@ class ResultEventsTests(unittest.TestCase):
         self.assertEqual(named['address_basis'], 'direct_name')
         self.assertFalse(named['quoted'])
 
+    def test_researched_drawing_delivers_to_the_requesting_scene(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        import qq_openclaw_bridge as bridge
+
+        for private in (False, True):
+            group = None if private else "88"
+            audience = "private" if private else "group"
+            with self.subTest(private=private), patch("draw_flow.PENDING", {}), \
+                    patch("draw_flow.gather", AsyncMock(return_value={})), patch("draw_flow.log_draw"), \
+                    patch("image_gen.flare_ready", return_value=True), \
+                    patch("image_gen.generate", AsyncMock(return_value={"ok": True, "path": "fixture.png"})) as generate, \
+                    patch.object(bridge, "_send_image_file", AsyncMock(return_value=True)) as deliver:
+                asyncio.run(bridge._draw_with_research(None, "画一朵云", group, "123", private))
+                self.assertEqual(generate.await_args.kwargs["visibility"], audience)
+                self.assertEqual(generate.await_args.kwargs["session"], "private:123" if private else "group:88")
+                deliver.assert_awaited_once_with(None, "fixture.png", group, "123" if private else None)
+
     def test_group_audio_and_drawing_keep_event_scope_at_the_bridge_boundary(self):
         import asyncio
         import wave

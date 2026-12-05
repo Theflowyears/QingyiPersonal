@@ -193,6 +193,10 @@ try{
         <svg class="ui-icon" aria-hidden="true"><use href="#ui-people"/></svg>
         <span class="nav-label">访客分析</span>
       </button>
+      <button class="nav-item" data-view="training" type="button" title="标注训练">
+        <svg class="ui-icon" aria-hidden="true"><use href="#ui-zap"/></svg>
+        <span class="nav-label">标注训练</span>
+      </button>
     </div>
 
 
@@ -1293,6 +1297,157 @@ qwen3.8-flash
       <div class="card spotlight-card">
         <h2>最近访问 <small>RECENT</small></h2>
         <div class="tbl-wrap"><table class="t" id="vs-table"></table></div>
+      </div>
+    </section>
+
+    <!-- ============ TRAINING ============ -->
+    <section class="view" id="view-training">
+      <div class="page-heading">
+        <h1>群聊识别与<span>标注训练</span></h1>
+        <p class="sub">审阅真实群聊轨迹、粘贴对话试跑算法、人工标注纠错样本并热更新词典规则（实时生效）。</p>
+      </div>
+
+      <div class="grid g4" style="margin-bottom:16px">
+        <div class="stat cy spotlight-card"><div class="k">LIVE TRACES</div><div class="v" id="gt-stat-traces">--</div><div class="f">近期捕获轨迹</div></div>
+        <div class="stat am spotlight-card"><div class="k">FLAGGED</div><div class="v" id="gt-stat-flagged">--</div><div class="f">触发纠错/拦截</div></div>
+        <div class="stat spotlight-card"><div class="k">DATASET</div><div class="v" id="gt-stat-anns">--</div><div class="f">人工标注样本</div></div>
+        <div class="stat gr spotlight-card"><div class="k">ACCURACY</div><div class="v" id="gt-stat-acc">--</div><div class="f" id="gt-stat-acc-f">训练集通过率</div></div>
+      </div>
+
+      <div class="qy-filter" style="margin-bottom:14px">
+        <button class="btn mini on" type="button" data-gt-tab="traces">实时轨迹审阅</button>
+        <button class="btn mini" type="button" data-gt-tab="editor">试跑与人工标注</button>
+        <button class="btn mini" type="button" data-gt-tab="dataset">训练集与评测</button>
+        <button class="btn mini" type="button" data-gt-tab="rules">词典与规则热更新</button>
+        <span class="hint" id="gt-status-msg" role="status" aria-live="polite"></span>
+      </div>
+
+      <div class="gt-panel on" id="gt-panel-traces">
+        <div class="card spotlight-card">
+          <div class="qy-anno-actions" style="justify-content:space-between">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn mini primary" type="button" id="gt-traces-refresh">刷新轨迹</button>
+              <label style="display:inline-flex;gap:6px;align-items:center;margin:0;cursor:pointer">
+                <input type="checkbox" id="gt-traces-flagged"> 仅看触发纠错/拦截
+              </label>
+            </div>
+            <span class="hint">点击「载入标注器」可直接把群聊窗口填进右侧标注表进行纠错。</span>
+          </div>
+          <div id="gt-traces-list" class="qy-anno-list"><div class="empty">加载中…</div></div>
+        </div>
+      </div>
+
+      <div class="gt-panel" id="gt-panel-editor">
+        <div class="grid g2">
+          <div class="card spotlight-card">
+            <h2>对话输入与实时试跑 <small>PREVIEW</small></h2>
+            <p class="hint" style="margin-bottom:8px">每行一条群消息，支持格式：<code>[1] 团长 @五月: 让阿衍陪五月吃火锅</code>、<code>[2] 阿衍(回#1): 我得加班</code>、<code>[3] 团长: 下班再吃火锅</code></p>
+            <textarea id="gt-raw-text" rows="8" placeholder="输入或从轨迹载入群聊上下文…"></textarea>
+            <label for="gt-test-draft">可选：测试回复草稿是否会被守卫放行/拦截</label>
+            <input type="text" id="gt-test-draft" placeholder="例如：好耶，阿衍下班再去陪五月吃火锅！">
+            <div class="btn-group">
+              <button class="btn primary" type="button" id="gt-run-preview">实时试跑识别</button>
+              <button class="btn" type="button" id="gt-fill-example">填入示例对话</button>
+            </div>
+            <pre id="gt-preview-out" class="gt-pre">点击「实时试跑识别」查看人物绑定、活动、日程与草稿校验结果…</pre>
+          </div>
+
+          <div class="card spotlight-card">
+            <h2>保存为人工标注样本 <small>LABEL</small></h2>
+            <input type="hidden" id="gt-ann-id">
+            <input type="hidden" id="gt-ann-trace-id">
+            <label for="gt-ann-title">样本标题</label>
+            <input type="text" id="gt-ann-title" placeholder="例如：群聊邀约-阿衍加班-五月吃火锅">
+            <div class="grid g2">
+              <div>
+                <label for="gt-ann-kind">期望识别类型 (kind)</label>
+                <select id="gt-ann-kind">
+                  <option value="">无关联 / 不应绑定 (空)</option>
+                  <option value="schedule">schedule（因日程受限待定）</option>
+                  <option value="reschedule">reschedule（忙完/下班再继续）</option>
+                  <option value="time_update">time_update（否定旧时间/不用去）</option>
+                  <option value="peer_invite">peer_invite（群友直接邀约中）</option>
+                  <option value="inclusion">inclusion（旁观者问那我呢/带我）</option>
+                  <option value="ambiguous">ambiguous（并行邀约歧义）</option>
+                </select>
+              </div>
+              <div>
+                <label for="gt-ann-activity">期望活动 (activity)</label>
+                <input type="text" id="gt-ann-activity" placeholder="如：逛街、吃火锅、打游戏">
+              </div>
+            </div>
+            <div class="grid g2">
+              <div>
+                <label for="gt-ann-subject">同行者 / 主体 (subject)</label>
+                <input type="text" id="gt-ann-subject" placeholder="如：阿衍">
+              </div>
+              <div>
+                <label for="gt-ann-beneficiary">被陪同者 (beneficiary)</label>
+                <input type="text" id="gt-ann-beneficiary" placeholder="如：五月">
+              </div>
+            </div>
+            <div class="grid g2">
+              <div>
+                <label for="gt-ann-schedule">日程状态 (schedule)</label>
+                <input type="text" id="gt-ann-schedule" placeholder="如：上班、加班、上课、开会">
+              </div>
+              <div style="display:flex;align-items:flex-end;padding-bottom:10px">
+                <label style="display:inline-flex;gap:8px;align-items:center;margin:0;cursor:pointer">
+                  <input type="checkbox" id="gt-ann-cosplay"> 涉及出 C / COS
+                </label>
+              </div>
+            </div>
+            <label for="gt-ann-draft-ok">应放行的理想回复示例（可留空）</label>
+            <input type="text" id="gt-ann-draft-ok" placeholder="例如：好耶，阿衍下班再去陪五月吃火锅呀！">
+            <label for="gt-ann-draft-bad">应拦截的错误回复示例（可留空）</label>
+            <input type="text" id="gt-ann-draft-bad" placeholder="例如：行，那我也跟着去吃火锅！">
+            <label for="gt-ann-note">标注备注</label>
+            <input type="text" id="gt-ann-note" placeholder="说明哪里容易串台或需要注意的语境…">
+            <div class="btn-group">
+              <button class="btn primary" type="button" id="gt-save-ann">保存到训练集</button>
+              <button class="btn" type="button" id="gt-reset-ann">清空表单</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="gt-panel" id="gt-panel-dataset">
+        <div class="card spotlight-card">
+          <div class="qy-anno-actions" style="justify-content:space-between">
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn primary mini" type="button" id="gt-run-eval">一键评测全部标注样本</button>
+              <button class="btn mini" type="button" id="gt-anns-refresh">刷新列表</button>
+            </div>
+            <span id="gt-eval-summary" class="hint">尚无评测结果</span>
+          </div>
+          <div id="gt-eval-details" class="qy-anno-list"></div>
+          <h3 style="margin-top:16px">已保存标注样本</h3>
+          <div id="gt-ann-list" class="qy-anno-list"><div class="empty">加载中…</div></div>
+        </div>
+      </div>
+
+      <div class="gt-panel" id="gt-panel-rules">
+        <div class="card spotlight-card">
+          <h2>词典与规则热更新 <small>HOT RELOAD</small></h2>
+          <p class="sub" style="margin-top:0">新增的活动词、别名映射和日程词保存在 <code>data/group_thread/rules_override.json</code>，Bot 与后台按文件更新时间自动热加载，无需重启服务。</p>
+          <div class="grid g2">
+            <div>
+              <label for="gt-rule-acts">额外活动词（每行一个）</label>
+              <textarea id="gt-rule-acts" rows="5" placeholder="撸猫&#10;看展览&#10;拼豆"></textarea>
+              <label for="gt-rule-cues">额外日程 / 忙碌状态词（每行一个）</label>
+              <textarea id="gt-rule-cues" rows="5" placeholder="值守&#10;调休&#10;在开麦"></textarea>
+            </div>
+            <div>
+              <label for="gt-rule-aliases">活动同义归一（每行 <code>原词=标准词</code>）</label>
+              <textarea id="gt-rule-aliases" rows="5" placeholder="下副本=打本&#10;吸猫=撸猫"></textarea>
+              <label for="gt-rule-notnames">非人名停用词（每行一个，防止误把普通词当人名）</label>
+              <textarea id="gt-rule-notnames" rows="5" placeholder="大家伙&#10;楼上"></textarea>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button class="btn primary" type="button" id="gt-save-rules">保存并立即热生效</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>

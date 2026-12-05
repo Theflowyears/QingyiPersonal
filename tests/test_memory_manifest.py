@@ -83,6 +83,18 @@ class RecordTests(unittest.TestCase):
                                           selected, [])
         self.assertFalse(manifest["selected"][0]["present"])
 
+    def test_ripple_path_records_delivery_without_persisting_raw_quote(self):
+        selected = [{"id": oid, "kind": "reported", "text": text, "source": "memory_runtime"}
+                    for oid, text in (("seed", "一段完整的前文"), ("linked", "这句是第二份证据"))]
+        manifest = memory_manifest.record(
+            "dm", "private:9", [{"content": "一段完整的前文\n这句是第二份证据"}],
+            selected, [], runtime={"paths": [{"path_id": "path", "seed_id": "seed",
+                                               "object_id": "linked", "hops": 1,
+                                               "basis": {"quote": "不能存的原始引用",
+                                                         "edge_type": "shared_entity"}}]})
+        self.assertTrue(manifest["runtime"]["paths"][0]["present"])
+        self.assertNotIn("不能存的原始引用", memory_manifest._manifest_path().read_text(encoding="utf-8"))
+
     def test_last_reads_across_previous_days_without_creating_dir(self):
         self.assertEqual([], memory_manifest.last(5))
         m_dir = os.path.join(self.tmp, "memory", "manifests")

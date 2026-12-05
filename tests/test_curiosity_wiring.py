@@ -40,8 +40,8 @@ def run(coro):
         loop.close()
 
 
-def bridge_src():
-    with open(os.path.join(BOT, "qq_openclaw_bridge.py"),
+def bridge_src(module="autonomy"):
+    with open(os.path.join(BOT, "qq_bridge", module + ".py"),
               encoding="utf-8") as f:
         return f.read()
 
@@ -505,20 +505,19 @@ class WorkerRegistrationTests(unittest.TestCase):
     def test_search_lane_accounts_curiosity(self):
         # 她在对话里自己开口要查的那次，也必须记进同一个账本，
         # 否则「私下查的」和「当场查的」又是两套记忆
-        src = bridge_src()
+        src = bridge_src("lookup")
         lane = src[src.index("async def _lookup_then_reply"):]
-        lane = lane[:lane.index("async def _kb_judge")]
         self.assertIn("_curiosity_learn(_ent, True", lane)
         self.assertIn("_curiosity_learn(_ent, False", lane)
         # 两条都得带上「当时是哪几句话」，不然她日后自己去查、去讲还是说不清起因
-        self.assertEqual(lane.count("event_ids=_scene_events("), 2, lane)
+        self.assertEqual(lane.count("event_ids=qq_delivery._scene_events("), 2, lane)
 
     def test_interest_lane_shares_one_search_pipeline(self):
         # 兴趣那圈以前自己写了一遍搜索+入库，现在只准留一条链路
-        src = bridge_src()
+        src = bridge_src("maintenance")
         lane = src[src.index("async def explore_group_interest"):]
-        lane = lane[:lane.index("# ===== 悄悄话通道")]
-        self.assertIn("await _curiosity_lookup(topic)", lane)
+        lane = lane[:lane.index("async def interest_worker")]
+        self.assertIn("await qq_autonomy._curiosity_lookup(topic)", lane)
         self.assertNotIn("web_search.search(", lane)
 
 

@@ -151,7 +151,7 @@ class StaticLockTests(unittest.TestCase):
 
     def test_the_edge_types_and_statuses_are_the_contract_ones(self):
         self.assertEqual(("source_event", "source_url", "subject_ref",
-                          "shared_source", "shared_entity"), ae.EDGE_TYPES)
+                          "shared_source", "shared_entity", "same_speaker_topic"), ae.EDGE_TYPES)
         self.assertEqual(("sufficient", "partial", "not_found", "degraded"), ae.STATUSES)
         self.assertNotIn("conflicting", ae.STATUSES, "矛盾判定是 R05，不许冒充")
 

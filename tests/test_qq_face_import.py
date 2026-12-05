@@ -118,8 +118,9 @@ class PoolWiringTests(Base):
 
     @classmethod
     def setUpClass(cls):
-        with io_open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
-            cls.bridge = f.read()
+        from inspect import getsource
+        from qq_bridge import commands, delivery, video
+        cls.bridge = "\n".join(getsource(module) for module in (commands, delivery, video))
         web = os.path.join(ROOT, "website")
         with io_open(os.path.join(web, "static", "console.js"), encoding="utf-8") as f:
             cls.js = f.read()

@@ -210,7 +210,7 @@ class ConsumerTests(Base):
         self.assertEqual(cu.max_per_day(), 5)
 
     def test_bridge_reads_the_live_quota(self):
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with io.open(os.path.join(BOT, "qq_bridge/autonomy.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertNotIn("cu.MAX_PER_DAY", src,
                          "直接读模块常量 = 面板改了也不生效")

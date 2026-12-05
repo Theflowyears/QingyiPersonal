@@ -132,6 +132,7 @@ def _cognition_items(ctx, *, candidate_query=None):
             row['id'], 'belief', 'cognition', row.get('proposition'),
             revision=_sha(row.get('proposition'), row.get('last_ts')),
             source_session=sessions[0] if sessions else 'cognition', source_sessions=list(sessions),
+            speaker_person_id=row.get('source_actor') or '',
             scope_basis='source_event' if sessions else 'archive',
             visibility=row.get('visibility') if row.get('visibility') in VISIBILITIES else 'private',
             epistemic_kind=epistemic, occurred_at=row.get('first_ts'),
@@ -139,7 +140,9 @@ def _cognition_items(ctx, *, candidate_query=None):
             evidence_spans=[{'event_id': s['event_id'], 'quote': s['quote'],
                              'span_start': s['span_start'], 'span_end': s['span_end'],
                              'source_revision': s['source_revision'],
-                             'match_kind': s['match_kind']} for s in spans],
+                             'match_kind': s['match_kind'],
+                             'subject_ref': s.get('subject_ref', ''),
+                             'subject_basis': s.get('subject_basis', '')} for s in spans],
             legacy=legacy,
             validity='invalidated' if row.get('invalidated') else ('valid' if refs else 'unknown'),
             match={'clues': ['belief'], 'score_parts': {'grounded': 1.0 if spans else 0.0}}))

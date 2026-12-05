@@ -153,7 +153,8 @@
     }
     const meta = document.createElement('div');
     meta.className = 'dc-meta';
-    const part = {pending:'已入队', processing:'回复中', error:'失败'};
+    const part = {pending:'已入队', processing:'回复中', recovering:'正在补答', error:'失败',
+      expired:'已超时', superseded:'已转入新话题', unavailable:'这条未能回复'};
     const durLabel = message.audio && message.audio_duration ? Number(message.audio_duration).toFixed(0) + ' 秒语音' : '';
     meta.textContent = [shortTime(message.ts), durLabel, user ? part[message.status]
       : message.elapsed_ms ? (message.elapsed_ms / 1000).toFixed(1) + ' 秒' : ''].filter(Boolean).join(' · ');
@@ -194,6 +195,46 @@
     timer = setTimeout(loadHistory, wait);
   }
 
+  const pendingDeliveryTimes = new Map();
+  let historyCursor = '';
+  let visibleHistory = [];
+  async function submitTurn(options) {
+    const start = performance.now();
+    const result = await jsonRequest('send', options);
+    if (result?.message?.id) {
+      pendingDeliveryTimes.set(result.message.id, start);
+      if (pendingDeliveryTimes.size > 100) pendingDeliveryTimes.delete(pendingDeliveryTimes.keys().next().value);
+    }
+    return result;
+  }
+
+  function measureRenderedReplies(rows) {
+    const replies = new Map();
+    for (const row of rows) {
+      if (row.role !== 'assistant' || !pendingDeliveryTimes.has(row.reply_to)) continue;
+      if (!replies.has(row.reply_to)) replies.set(row.reply_to, []);
+      replies.get(row.reply_to).push(row);
+    }
+    for (const [traceId, parts] of replies) {
+      const last = parts.at(-1);
+      const status = last.status === 'error' ? 'error' : last.delivery_status;
+      if (!status || (status !== 'error' && (
+        parts.length !== last.reply_parts || parts.some((part, index) => part.reply_part !== index + 1)
+      ))) continue;
+      const start = pendingDeliveryTimes.get(traceId);
+      // A second frame gives the browser a rendering opportunity after DOM insertion.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (document.hidden || pendingDeliveryTimes.get(traceId) !== start) return;
+        const displayed = new Set(Array.from(feed.querySelectorAll('[data-msg-id]'), node => node.dataset.msgId));
+        if (!parts.every(part => displayed.has(part.id))) return;
+        pendingDeliveryTimes.delete(traceId);
+        performance.clearMeasures('direct-chat:rendered');
+        performance.measure('direct-chat:rendered', {start, end:performance.now(),
+          detail:{status, trace_id:traceId, parts:parts.length}});
+      }));
+    }
+  }
+
   async function jsonRequest(path, options) {
     const response = await fetch(prefix + path, {credentials:'same-origin', cache:'no-store', ...options});
     if (response.status === 401) {
@@ -215,7 +256,8 @@
     const deadline = setTimeout(() => request.abort(), 8000);
     let active = false;
     try {
-      const data = await jsonRequest('history', {signal:request.signal});
+      const query = new URLSearchParams({delta:'1', after:historyCursor});
+      const data = await jsonRequest('history?' + query, {signal:request.signal});
       if (!data || request.signal.aborted) return;
       if (networkWarning) announce(readOnly ? '观察员 · 只读' : '');
       networkWarning = false;
@@ -227,7 +269,22 @@
       byId('qq-label').textContent = (data.backend_name || 'QQ') + (data.onebot_online ? ' 在线' : ' 未连接');
       byId('typing').hidden = !data.processing;
       active = Boolean(data.processing || data.pending > 0);
-      renderMessages(Array.isArray(data.messages) ? data.messages : []);
+      const rows = Array.isArray(data.messages) ? data.messages : [];
+      if (data.reset === false) {
+        const updates = new Map((data.updates || []).map(row => [row.id, row]));
+        const merged = new Map(visibleHistory.map(row => [row.id, {...row, ...updates.get(row.id)}]));
+        for (const row of rows) merged.set(row.id, row);
+        visibleHistory = Array.from(merged.values()).slice(-80);
+      } else {
+        visibleHistory = rows;
+      }
+      historyCursor = data.cursor || '';
+      for (const row of visibleHistory) {
+        if (row.role === 'user' && ['expired', 'superseded', 'unavailable', 'silence'].includes(row.status))
+          pendingDeliveryTimes.delete(row.id);
+      }
+      renderMessages(visibleHistory);
+      measureRenderedReplies(visibleHistory);
     } catch (_) {
       if (!writing && !document.hidden) {
         announce('暂时无法读取会话，正在重连。');
@@ -236,7 +293,8 @@
     } finally {
       clearTimeout(deadline);
       historyRequest = null;
-      if (!writing && !document.hidden) schedule(active ? 600 : 2500);
+      const justSent = [...pendingDeliveryTimes.values()].some(start => performance.now() - start < 3000);
+      if (!writing && !document.hidden) schedule(justSent ? 250 : active ? 600 : 2500);
     }
   }
 
@@ -326,7 +384,7 @@
     if (durationSec > 0) data.append('audio_duration', String(Number(durationSec).toFixed(1)));
     try {
       announce('正在上传并识别语音…');
-      const res = await jsonRequest('send', {method: 'POST', body: data});
+      const res = await submitTurn({method: 'POST', body: data});
       if (res) {
         if (input.value.trim() === text) input.value = '';
         resizeInput();
@@ -450,7 +508,14 @@
       if (!beginWrite()) return;
       try {
         const data = await jsonRequest('clear', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-        if (data) { byId('clear-bar').hidden = true; renderMessages([]); announce('已清空直连记录。'); }
+        if (data) {
+          historyCursor = '';
+          visibleHistory = [];
+          pendingDeliveryTimes.clear();
+          byId('clear-bar').hidden = true;
+          renderMessages([]);
+          announce('已清空直连记录。');
+        }
       } catch (error) { announce(error.message || '清空失败，请稍后重试。'); }
       finally { endWrite(); }
     };
@@ -469,7 +534,7 @@
         options.body = JSON.stringify({text});
       }
       try {
-        const data = await jsonRequest('send', options);
+        const data = await submitTurn(options);
         if (data) {
           if (input.value.trim() === text) input.value = '';
           files = [];

@@ -12,6 +12,9 @@ import asyncio
 import re
 import time
 
+import tingxian
+from tingxian.evidence import grounded_state_recap, stated_states, unproven_state_tails, verified_recall
+import chat_expression
 import reply_policy
 from outgoing_sanitize import echoes_prompt
 from reply_text import _is_silence
@@ -114,7 +117,8 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
             pass
 
     # ── Stage 2 · Shared Single-Rewrite LLM Gate ────────────────────
-    if directed and group_id is None and not task_now and messages and not image_urls and not cur.strip():
+    if (directed and (group_id is None or ctx.get("candidate_mode")) and not task_now
+            and messages and not image_urls and not cur.strip() and not dialogue_state.get("group_plan")):
         turns = [m for m in messages if m.get("role") != "system"][-5:]
         cur = await _counted_call(
             [{"role": "system", "content": "接着最后一条消息，像平时聊天那样直接说一句。"}, *turns],
@@ -162,6 +166,18 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
         trace["outcome"] = "recovered"
 
     # Priority 3b: Repetition / novelty rewrite
+    recall_source = ctx.get("expression_user_turns") or ()
+    if recall_source and cur:
+        states = stated_states(recall_source)
+        tails = unproven_state_tails(text,cur,states)
+        for start,end in reversed(tails):
+            cur = cur[:start]+"。"+cur[end:]
+        if tails:
+            trace["guards"].append("tingxian:unsupported_state_inference")
+        recap = "" if verified_recall(text, cur, recall_source) else grounded_state_recap(text, cur, states)
+        if recap:
+            cur = recap
+            trace["guards"].append("tingxian:grounded_state_recap")
     if (
         (max_rewrites - trace["llm_rewrites"]) > 0
         and not task_now
@@ -169,6 +185,7 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
         and not _is_silence(cur)
         and cur != reply_policy.DIRECT_UNANSWERED
         and callable(novel_fn)
+        and not verified_recall(text,cur,recall_source)
     ):
         try:
             prev = cur
@@ -196,6 +213,9 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
                 cur = guarded
                 stage2_modified = True
                 trace["guards"].append("guard_experience")
+                if not directed and group_id is not None and reply_policy.is_degraded_reply(cur):
+                    cur = "[[沉默]]"
+                    trace["guards"].append("guard_experience_silence")
         except Exception:
             pass
 
@@ -211,7 +231,11 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
     ):
         try:
             import expression_review as _er
-            g_ctx = build_group_recent_fn(group_id, limit=30) if callable(build_group_recent_fn) else ""
+            if dialogue_state:
+                from conversation_state import render_context
+                g_ctx = render_context(dialogue_state, max_turns=30)
+            else:
+                g_ctx = build_group_recent_fn(group_id, limit=30) if callable(build_group_recent_fn) else ""
             if isinstance(g_ctx, tuple):
                 g_ctx = g_ctx[0]
             need, score, why = _er.needs_review(cur, g_ctx)
@@ -241,6 +265,22 @@ async def run(answer, ctx: dict) -> tuple[str, dict]:
 
     if stage2_modified and cur and not _is_silence(cur):
         cur = clean_draft(cur)
+
+    if ctx.get("ordinary_chat") and cur:
+        revision = tingxian.revise(text, cur, sent_before, frame=ctx.get("expression_frame"))
+        if revision.edits:
+            cur = revision.text
+            trace["guards"].extend("tingxian:" + edit.reason for edit in revision.edits)
+        trimmed = chat_expression.trim_stock_tail(cur, text, sent_before)
+        if trimmed != cur:
+            cur = trimmed
+            trace["guards"].append("repeated_stock_tail")
+
+    if dialogue_state.get("group_plan") and cur and not _is_silence(cur) and not reply_policy.is_degraded_reply(cur):
+        from conversation_state import group_plan_conflict, group_plan_fallback
+        if group_plan_conflict(dialogue_state, cur):
+            trace["guards"].append("group_plan_conflict")
+            cur = group_plan_fallback(dialogue_state)
 
     if directed and is_q:
         if not str(cur or "").strip() or _is_silence(cur):

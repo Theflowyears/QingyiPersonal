@@ -91,6 +91,70 @@ class GroupDecisionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await b._evaluate_group_turn(None, self.gid))
         self.assertEqual(answer.await_count, 0)
 
+    async def test_picture_reaction_does_not_replace_the_selected_schedule_message(self):
+        self.rows("小林要爽上班")
+        cache = b.group_message_cache[self.gid]
+        cache[-1]["message_id"] = 2
+        cache.append({**cache[-1], "seq": 3, "message_id": 3, "text": "[图片]",
+                      "image_urls": ["synthetic-fixture.gif"]})
+        proposal = '{"reply":true,"target_seq":2,"topic_note":"串台的旧话题"}'
+        with patch.object(b, 'call_openclaw', AsyncMock(return_value=proposal)) as model, \
+             patch.object(b, 'ask_openclaw', AsyncMock(return_value='那得看看几点下班了。')) as answer, \
+             patch.object(b, 'send_group_msg', AsyncMock(return_value=True)):
+            self.assertTrue(await b._evaluate_group_turn(None, self.gid))
+        arbitration = model.await_args.args[0][-1]["content"]
+        self.assertIn("#2 【当前】", arbitration)
+        self.assertNotIn("#3", arbitration)
+        self.assertEqual(answer.await_args.args[1], "小林要爽上班")
+        self.assertEqual(answer.await_args.kwargs["image_urls"], [])
+        self.assertNotIn("context_note", answer.await_args.kwargs)
+
+    async def test_public_group_schedule_uses_only_the_reply_model(self):
+        self.rows("小林要爽上班")
+        cache = b.group_message_cache[self.gid]
+        last = cache[-1]
+        cache.clear()
+        for index, actor, spoken in [
+            (1, "9000000007", "我也想出C逛街了"), (2, "9000000006", "陪你逛街"),
+            (3, "9000000006", "小林陪你"), (4, last["user_id"], last["text"]),
+            (5, last["user_id"], "[图片]"),
+        ]:
+            cache.append({**last, "seq": index, "message_id": index, "user_id": actor, "text": spoken})
+        with patch.object(b, 'call_openclaw', AsyncMock()) as arbiter, \
+             patch.object(b, 'ask_openclaw', AsyncMock(return_value='那得看看还能不能一起去。')) as answer, \
+             patch.object(b, 'send_group_msg', AsyncMock(return_value=True)):
+            self.assertTrue(await b._evaluate_group_turn(None, self.gid))
+        arbiter.assert_not_awaited()
+        answer.assert_awaited_once()
+        self.assertEqual(answer.await_args.args[1], "小林要爽上班")
+
+    async def test_public_schedule_debounces_quickly_and_ignores_a_following_reaction(self):
+        self.rows("小林要爽上班")
+        cache = b.group_message_cache[self.gid]
+        last = cache.pop()
+        cache.extend([
+            {**last, "seq": 2, "user_id": "9000000007", "text": "我也想出C逛街了"},
+            {**last, "seq": 3, "user_id": "9000000006", "text": "陪你逛街"},
+            {**last, "seq": 4, "user_id": "9000000006", "text": "小林陪你"},
+            {**last, "seq": 5},
+        ])
+
+        async def draft(*args, **kwargs):
+            cache.append({**last, "seq": 6, "text": "[图片]"})
+            return "那得看看还能不能一起去。"
+
+        with patch.object(b, "GROUP_AUTO_REPLY_DEBOUNCE", 2), \
+             patch.object(b, 'ask_openclaw', side_effect=draft), \
+             patch.object(b, 'call_openclaw', AsyncMock()) as arbiter, \
+             patch.object(b, 'send_group_msg', AsyncMock(return_value=True)):
+            self.assertEqual(0.35, b._auto_group_debounce(self.gid))
+            last["ts"] = time.time() - 1
+            for row in list(cache)[1:]:
+                row["ts"] = last["ts"]
+            b._auto_reply_state[self.gid] = {"debounce": 0.35}
+            self.assertTrue(await b._evaluate_group_turn(None, self.gid))
+        arbiter.assert_not_awaited()
+
     def weather_event(self, segments, *, message_id=15):
         return {"self_id": "9", "user_id": "9000000003", "group_id": self.gid,
                 "message_id": message_id, "sender": {"nickname": "阿甲"}, "message": segments}

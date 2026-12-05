@@ -2,8 +2,11 @@
 Dashboard extension - Unified UI with personality editor, model config, emoji picker
 """
 import os
+import gzip
+import hashlib
 import json
 import re
+import threading
 import time
 import hmac
 import secrets
@@ -21,11 +24,13 @@ def install(app, namespace):
     from ceylan_dashboard_style import install as install_style
     from ceylan_dashboard_tools import install as install_tools
     from ceylan_dashboard_stickers import install as install_stickers
+    from ceylan_dashboard_group_thread import install as install_group_thread
 
     install_models(app)
     install_style(app)
     install_tools(app)
     install_stickers(app)
+    install_group_thread(app)
 
     @app.route("/admin/dashboard")
     def dashboard():
@@ -1051,13 +1056,49 @@ def install(app, namespace):
         except Exception as e:
             return jsonify({"error": str(e)[:150]}), 500
 
+    _TEXT_ASSET_MIMES = frozenset({
+        "text/css", "application/javascript", "text/javascript", "image/svg+xml"
+    })
+    _ASSET_CACHE_LOCK = threading.Lock()
+    _ASSET_CACHE = {}
+
     @app.route("/admin/assets/<name>", methods=["GET"])
     def admin_asset(name):
         mime = ASSET_TYPES.get(name)
         path = STATIC_DIR / name
         if not mime or not path.is_file():
             return "not found", 404
-        return send_file(path, mimetype=mime, max_age=86400, conditional=True)
+        if mime not in _TEXT_ASSET_MIMES:
+            return send_file(path, mimetype=mime, max_age=86400, conditional=True)
+        st = path.stat()
+        key = (name, st.st_mtime_ns, st.st_size)
+        with _ASSET_CACHE_LOCK:
+            cached = _ASSET_CACHE.get(key)
+        if cached is None:
+            raw = path.read_bytes()
+            gz = gzip.compress(raw, compresslevel=6)
+            etag = '"' + hashlib.sha256(raw).hexdigest()[:16] + '"'
+            cached = (raw, gz, etag)
+            with _ASSET_CACHE_LOCK:
+                for old_k in [k for k in _ASSET_CACHE if k[0] == name]:
+                    _ASSET_CACHE.pop(old_k, None)
+                _ASSET_CACHE[key] = cached
+        raw, gz, etag = cached
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "public, max-age=86400",
+            "Vary": "Accept-Encoding",
+        }
+        inm = request.headers.get("If-None-Match", "")
+        if etag in inm or etag.strip('"') in inm:
+            return Response(status=304, headers=headers)
+        accepts_gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        if accepts_gz and len(gz) < len(raw):
+            headers["Content-Encoding"] = "gzip"
+            headers["Content-Length"] = str(len(gz))
+            return Response(gz, status=200, mimetype=mime, headers=headers)
+        headers["Content-Length"] = str(len(raw))
+        return Response(raw, status=200, mimetype=mime, headers=headers)
 
     @app.after_request
     def _security_headers(resp):
@@ -1461,7 +1502,7 @@ self.addEventListener('fetch', (e) => {
             limit = int(request.args.get("limit") or 80)
         except Exception:
             limit = 80
-        snap = dc.snapshot(limit=limit, after_id=after_id)
+        snap = dc.snapshot(limit=limit, after_id=after_id, delta=request.args.get("delta") == "1")
         bot_st = _read_bot_status_file()
         snap["onebot_online"] = bool(bot_st.get("online"))
         snap["backend_name"] = (bot_st.get("transport") or {}).get("backend") or "OneBot v11"
@@ -1551,12 +1592,15 @@ self.addEventListener('fetch', (e) => {
                         image_marks.append(str(m))
         if not text and not image_marks and not audio_mark:
             return jsonify({"error": "empty"}), 400
-        rec = dc.enqueue_user_message(
-            text=text,
-            images=image_marks,
-            audio=audio_mark,
-            audio_duration=audio_duration,
-        )
+        try:
+            rec = dc.enqueue_user_message(
+                text=text,
+                images=image_marks,
+                audio=audio_mark,
+                audio_duration=audio_duration,
+            )
+        except OSError:
+            return jsonify({"error": "暂时无法保存消息，请稍后重试。"}), 503
         if not rec:
             return jsonify({"error": "empty"}), 400
         return jsonify({"ok": True, "message": rec["message"], "request_id": rec["request_id"]})

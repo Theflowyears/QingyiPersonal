@@ -58,9 +58,12 @@ def install(app, base):
         return
     app.extensions['keys_v5'] = True
     dbpath = Path(os.getenv('CEYLAN_KEYS_DB', './data/keys_v5.db'))
+    ready_dbs = set()
 
     @contextmanager
     def db():
+        db_key = os.path.abspath(str(dbpath))
+        need_init = (db_key not in ready_dbs) or (not os.path.isfile(db_key)) or (os.path.getsize(db_key) == 0)
         # Create privately before SQLite opens it, including the first request.
         _flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
         try:
@@ -74,10 +77,21 @@ def install(app, base):
             pass
         conn = sqlite3.connect(dbpath, timeout=10)
         conn.row_factory = sqlite3.Row
+        for pragma in ('PRAGMA busy_timeout=8000', 'PRAGMA synchronous=NORMAL'):
+            try:
+                conn.execute(pragma)
+            except sqlite3.Error:
+                pass
         try:
-            conn.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, received REAL, body TEXT)')
-            conn.execute('CREATE TABLE IF NOT EXISTS ops (id TEXT PRIMARY KEY, created REAL, expires REAL, target TEXT, action TEXT, body TEXT, status TEXT, message TEXT)')
-            conn.commit()
+            if need_init:
+                try:
+                    conn.execute('PRAGMA journal_mode=WAL')
+                except sqlite3.Error:
+                    pass
+                conn.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, received REAL, body TEXT)')
+                conn.execute('CREATE TABLE IF NOT EXISTS ops (id TEXT PRIMARY KEY, created REAL, expires REAL, target TEXT, action TEXT, body TEXT, status TEXT, message TEXT)')
+                conn.commit()
+                ready_dbs.add(db_key)
             yield conn
             conn.commit()
         except BaseException:

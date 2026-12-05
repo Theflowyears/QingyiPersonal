@@ -189,7 +189,7 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(al.prune(), 0)
 
     def test_rollup_worker_calls_prune(self):
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"),
+        with io.open(os.path.join(BOT, "qq_bridge/memory_workers.py"),
                      encoding="utf-8") as f:
             src = f.read()
         blk = src[src.index("async def periodic_memory_usage_rollup"):]

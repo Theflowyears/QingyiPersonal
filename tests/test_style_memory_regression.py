@@ -12,10 +12,11 @@ import persona_growth as growth
 
 class MemoryPromptBoundaryTests(unittest.TestCase):
     def test_private_and_group_prompts_require_evidence(self):
-        source = Path(bridge.__file__).read_text(encoding='utf-8')
-        tree = ast.parse(source)
-        for name in ('compact_private_memory', '_compact_group_memory_locked'):
-            function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == name)
+        from inspect import getsource
+        from qq_bridge import history, memory_workers
+        for func in (history.compact_private_memory, memory_workers._compact_group_memory_locked):
+            name = func.__name__
+            function = ast.parse(getsource(func)).body[-1]
             assignment = next(node for node in function.body if isinstance(node, ast.Assign)
                               and any(isinstance(target, ast.Name) and target.id == 'prompt' for target in node.targets))
             prompt = ''.join(node.value for node in ast.walk(assignment.value)
@@ -30,7 +31,8 @@ class MemoryPromptBoundaryTests(unittest.TestCase):
                     self.assertIn(boundary, prompt)
 
     def test_periodic_group_compaction_uses_incremental_force_false(self):
-        source = Path(bridge.__file__).read_text(encoding='utf-8')
+        from inspect import getsource
+        source = getsource(bridge.periodic_group_memory_compaction)
         tree = ast.parse(source)
         fn = next(node for node in tree.body
                   if isinstance(node, ast.AsyncFunctionDef) and node.name == 'periodic_group_memory_compaction')

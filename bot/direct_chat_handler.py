@@ -5,18 +5,21 @@ import os
 import time
 
 import reply_delivery
+import reply_latency
+import reply_policy
+import reply_recovery
 
 
-async def process_requests(deps: dict) -> None:
+async def process_requests(deps: dict) -> bool:
     """Process queued Web/PWA Direct-Chat messages via unified reply & delivery pipeline."""
     import ceylan_control_runtime
     import direct_chat
     import media_upload
     import sticker_store
 
-    reqs = direct_chat.take_pending(limit=3)
+    reqs = direct_chat.take_pending(limit=1)
     if not reqs:
-        return
+        return False
 
     master_ids = sorted(deps.get("master_qq_ids") or ())
     admin_ids = sorted(deps.get("admin_qq_ids") or ())
@@ -31,11 +34,16 @@ async def process_requests(deps: dict) -> None:
     for req in reqs:
         req_id = str(req.get("id") or "")
         msg_id = str(req.get("msg_id") or "")
+        claim = req.get("claim")
+        recovering = bool(req.get("recovering"))
         text = str(req.get("text") or "").strip()
         marks = list(req.get("images") or [])
         audio_mark = str(req.get("audio") or "").strip()
         transcript = ""
-        t0 = time.monotonic()
+        timing = None
+        # Persisted enqueue time includes polling, batch wait and worker restarts.
+        queue_time = max(0.0, time.time() - float(req.get("ts") or time.time()))
+        t0 = time.monotonic() - queue_time
         try:
             if audio_mark:
                 audio_path = media_upload.resolve_audio(audio_mark)
@@ -67,7 +75,7 @@ async def process_requests(deps: dict) -> None:
                     req_id,
                     ["（刚刚那条语音没听清，或者语音识别还没配置好，再说一遍或打字告诉我吧？）"],
                     elapsed_ms=elapsed_ms,
-                    msg_id=msg_id,
+                    msg_id=msg_id, claim=claim,
                 )
                 continue
 
@@ -88,7 +96,7 @@ async def process_requests(deps: dict) -> None:
                     "message": ([{"type": "text", "data": {"text": text}}] if text else []),
                 }
                 input_eid = deps["record_private_observation"](syn_event)
-                if text:
+                if text and not recovering:
                     try:
                         import affection as _af_dc
                         _af_dc.set_nick(master_uid, master_name)
@@ -126,21 +134,46 @@ async def process_requests(deps: dict) -> None:
             context_note = "这条消息包含对方的语音转写。" if transcript else ""
             prompt_text = text or "看看这张图"
             try:
-                raw_ans = await deps["ask_openclaw"](
-                    user_key,
-                    prompt_text,
-                    group_id=None,
-                    image_urls=img_refs or None,
-                    context_note=context_note,
-                    speaker_id=master_uid or None,
-                    speaker_nick=master_name,
-                )
+                with reply_latency.track("direct_chat", t0, trace_id=msg_id or req_id,
+                                         inbox_queue=queue_time) as timing:
+                    timing.recovering = recovering
+                    if not recovering:
+                        timing.on_short_chat = lambda: direct_chat.mark_recoverable(req_id, claim)
+                    raw_ans = await deps["ask_openclaw"](
+                        user_key,
+                        prompt_text,
+                        group_id=None,
+                        image_urls=img_refs or None,
+                        context_note=context_note,
+                        speaker_id=master_uid or None,
+                        speaker_nick=master_name,
+                    )
             finally:
                 turn_ctx.reset(turn_tok)
 
+            raw_ans = reply_policy.personalize_fallback(raw_ans, scope="direct_chat")
             sticker_wish = deps["sticker_wish"]
             flirt_burst = deps["flirt_burst"]
             pending_deliveries = deps["pending_deliveries"]
+            if reply_recovery.declined(prompt_text):
+                sticker_wish.pop(user_key, None)
+                flirt_burst.pop(user_key, None)
+                pending_deliveries.pop(user_key, None)
+                direct_chat.finish_recovery(req_id, claim, "silence")
+                reply_latency.full_receipt("direct_chat", t0, "silence", timing=timing)
+                continue
+            if timing.recover is not None or (recovering and (timing.degraded or not reply_recovery.usable(raw_ans))):
+                sticker_wish.pop(user_key, None)
+                flirt_burst.pop(user_key, None)
+                pending_deliveries.pop(user_key, None)
+                if recovering:
+                    saved = direct_chat.finish_recovery(req_id, claim)
+                    status = "recovery_unavailable"
+                else:
+                    saved = direct_chat.defer_recovery(req_id, claim)
+                    status = "recovery_pending"
+                reply_latency.full_receipt("direct_chat", t0, status if saved else "write_failed", timing=timing)
+                continue
             wish = sticker_wish.pop(user_key, False)
             burst = flirt_burst.pop(user_key, None)
             profile = str((pending_deliveries.get(user_key) or {}).get("reply_profile") or "chat")
@@ -176,9 +209,20 @@ async def process_requests(deps: dict) -> None:
             )
 
             elapsed_ms = int((time.monotonic() - t0) * 1000)
-            direct_chat.complete_reply(req_id, bubbles, stickers=sids, elapsed_ms=elapsed_ms, msg_id=msg_id)
+            degraded = timing.degraded or not clean_text or reply_policy.is_degraded_reply(clean_text)
+            saved = direct_chat.complete_reply(req_id, bubbles, stickers=sids, elapsed_ms=elapsed_ms,
+                                               msg_id=msg_id, degraded=degraded, claim=claim)
+            full_reply = "\n".join(row["text"] for row in saved)
+            if not saved:
+                receipt = "write_failed"
+            elif degraded:
+                receipt = "degraded"
+            elif "".join(full_reply.split()) != "".join("".join(bubbles).split()):
+                receipt = "incomplete"
+            else:
+                receipt = "committed"
+            reply_latency.full_receipt("direct_chat", t0, receipt, timing=timing)
             try:
-                full_reply = "\n".join(bubbles)
                 if full_reply:
                     deps["record_delivered"](user_key, full_reply)
             except Exception as rec_e:
@@ -188,7 +232,8 @@ async def process_requests(deps: dict) -> None:
                 deps["save_histories"]()
             except Exception:
                 pass
-            print("[直连通道] 已回复 %d 条气泡 (%d ms)" % (len(bubbles), elapsed_ms), flush=True)
+            if saved:
+                print("[直连通道] 已回复 %d 条气泡 (%d ms)" % (len(saved), elapsed_ms), flush=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -196,4 +241,7 @@ async def process_requests(deps: dict) -> None:
             deps["sticker_wish"].pop(user_key, None)
             deps["flirt_burst"].pop(user_key, None)
             print("[直连通道] 处理失败 " + type(exc).__name__ + ": " + str(exc)[:100], flush=True)
-            direct_chat.fail_reply(req_id, type(exc).__name__, msg_id=msg_id)
+            saved = (direct_chat.finish_recovery(req_id, claim) if recovering else
+                     direct_chat.fail_reply(req_id, type(exc).__name__, msg_id=msg_id, claim=claim))
+            reply_latency.full_receipt("direct_chat", t0, "error" if saved else "write_failed", timing=timing)
+    return True

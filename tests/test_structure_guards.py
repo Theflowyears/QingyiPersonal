@@ -30,7 +30,7 @@ TESTS = os.path.join(ROOT, "tests")
 NEW_MODULES = ("curiosity.py", "memory_usage.py", "vision_notes.py",
                "activity_log.py", "history_log.py", "config_store.py",
                "ops_channel.py", "ops_autopilot.py", "ops_dispatch.py",
-               "self_correct.py")
+               "self_correct.py", "group_thread_store.py")
 
 
 def _read(path):
@@ -43,9 +43,11 @@ class DecoratorPlacementTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tree = ast.parse(_read(os.path.join(BOT, "qq_openclaw_bridge.py")))
+        paths = sorted(os.listdir(os.path.join(BOT, "qq_bridge")))
+        trees = [ast.parse(_read(os.path.join(BOT, "qq_bridge", p)))
+                 for p in paths if p.endswith(".py")]
         cls.decs = {}
-        for n in ast.walk(cls.tree):
+        for n in (node for tree in trees for node in ast.walk(tree)):
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 names = []
                 for d in n.decorator_list:
@@ -143,7 +145,7 @@ class ConstantInjectionTests(unittest.TestCase):
     """P1 一般原则：人格那层恒定注入，不许多条件依赖「先判深度」。"""
 
     def test_identity_block_is_unconditional_in_system_prompt(self):
-        src = _read(os.path.join(BOT, "qq_openclaw_bridge.py"))
+        src = _read(os.path.join(BOT, "qq_bridge/prompting.py"))
         start = src.index("def get_system_prompt")
         nxt = src.find("\n@", start + 1)
         seg = src[start:nxt if nxt > start else len(src)]

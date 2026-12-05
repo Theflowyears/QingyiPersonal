@@ -817,3 +817,17 @@ button.chip.on { border-color: var(--cyan); color: var(--cyan); background: var(
 .gm-fact details { margin-top: 6px; color: var(--dim); font-size: 12px; }
 .gm-fact summary { cursor: pointer; }
 #gm-search-form,#gm-pages { margin-top: 8px; }
+.gt-panel { display: none; }
+.gt-panel.on { display: block; }
+.gt-pre {
+  margin-top: 12px; padding: 12px; border-radius: 10px; border: 1px solid var(--border);
+  background: rgba(10, 22, 40, 0.35); color: var(--text); font-size: 12px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-word; max-height: 280px; overflow: auto;
+}
+.gt-card {
+  border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-top: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.gt-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.gt-badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gt-lines { font-size: 12px; color: var(--text-dim); margin: 6px 0; line-height: 1.6; }

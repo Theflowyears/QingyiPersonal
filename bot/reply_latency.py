@@ -9,11 +9,12 @@
 """
 import json
 import os
+import secrets
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _LOCK = threading.Lock()
 _KEEP_DAYS = int(os.getenv("LATENCY_KEEP_DAYS", "14"))
@@ -34,20 +35,40 @@ class TurnTiming:
     model: float = 0.0
     post: float = 0.0
     accepted: bool = False
+    expected: str = ""
+    acknowledged_text: dict = field(default_factory=dict)
+    degraded: bool = False
+    trace_id: str = field(default_factory=lambda: secrets.token_hex(8))
+    inbox_queue: float | None = None
+    preparation_started: float | None = None
+    ready_at: float | None = None
+    model_wait: float = 0.0
+    outcome_logged: bool = False
+    route: str = ""
+    recover: object = None
+    recovering: bool = False
+    on_short_chat: object = None
 
 
 _turn = ContextVar("reply_turn_timing", default=None)
+model_timing = ContextVar("reply_model_timing", default=None)
 
 
 @contextmanager
-def track(scope, arrival=None):
+def track(scope, arrival=None, *, trace_id=None, inbox_queue=None):
     now = time.monotonic()
     if not isinstance(arrival, (int, float)) or not 0 < arrival <= now:
         arrival = now
-    token = _turn.set(TurnTiming(scope, arrival))
+    turn = TurnTiming(scope, arrival)
+    turn.inbox_queue = inbox_queue
+    if trace_id:
+        turn.trace_id = trace_id
+    token = _turn.set(turn)
     try:
-        yield
+        yield turn
     finally:
+        if turn.ready_at is not None and not turn.outcome_logged and scope.startswith(("group:", "private:")):
+            full_receipt(scope.partition(":")[0], turn.arrival, "no_receipt", timing=turn)
         _turn.reset(token)
 
 
@@ -206,3 +227,34 @@ def line():
             % (s.get("total_n", 0), s.get("overall_p50", 0), s.get("overall_p95", 0),
                s.get("overall_max", 0), s.get("budget_ms", 2500) / 1000.0,
                s.get("total_over", 0)))
+
+
+FULL_REPLY_LIMIT_S = 3.0
+
+
+def full_receipt(scene, ingress, status, *, now=None, timing=None):
+    """Elapsed time to full transport acknowledgement. No message content is logged."""
+    end = time.monotonic() if now is None else now
+    ms = (end - ingress) * 1000
+    turn = timing if timing is not None else current()
+    met = (ms <= FULL_REPLY_LIMIT_S * 1000 and status in ("accepted", "committed")
+           and not (turn is not None and turn.recovering))
+    print(f"[整轮交付] scene={scene} status={status} elapsed_ms={ms:.1f} within_3s={int(met)}", flush=True)
+    if turn is not None and not turn.outcome_logged:
+        turn.outcome_logged = True
+        started = turn.preparation_started
+        ready = turn.ready_at
+        def millis(seconds):
+            return round(max(0, seconds) * 1000, 2)
+
+        event = {"trace_id": turn.trace_id, "scene": scene, "route": turn.route or scene, "status": status,
+                 "total_ms": millis(end - ingress), "within_3s": met, "recovery": turn.recovering}
+        if turn.inbox_queue is not None:
+            event["inbox_queue_ms"] = millis(turn.inbox_queue)
+        if started is not None and ready is not None and ready <= end:
+            event.update(before_prepare_ms=millis(started - ingress), prepare_ms=millis(turn.pre),
+                         model_queue_ms=millis(min(turn.model, turn.model_wait)),
+                         generate_ms=millis(turn.model - turn.model_wait), revision_ms=millis(turn.post),
+                         delivery_ms=millis(end - ready))
+        print("[回复耗时] " + json.dumps(event, separators=(",", ":")), flush=True)
+    return met

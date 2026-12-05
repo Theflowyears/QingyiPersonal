@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -51,32 +52,74 @@ def _db_path():
     return os.path.join(root, "cognition.db")
 
 
-def _db():
+# ── 只读连接：单次召回内复用，结束即关 ──────────────────────────
+# 实测（本机 cognition.db，20 次读）：逐次「开+读+关」832ms，单连接复用 43.7ms，
+# 相差 19 倍。代价几乎全在 close()——连接一旦真正读过库，关闭时就要处理
+# WAL 收尾（connect+close 6.4ms，connect+读+close 41.6ms）。
+# 记忆召回每轮要开 3 个只读连接（retrieval_beliefs / tool_receipts /
+# retrieval_events），光开关就 ~125ms。
+#
+# 但**不能**长持连接：test_ripple_paths 的
+# test_the_full_readonly_pipeline_rewrites_no_asset 断言只读流水线结束后
+# 目录里只有 cognition.db，不得留下 -wal/-shm（X15：读路径不许产出资产）。
+# 长持连接会让旁路文件一直存在。所以改成「作用域内复用」：
+# memory_runtime.recall() 用 ro_session() 包住整轮，3 次查询共用一个连接，
+# 退出时照常关闭，旁路文件随之收尾。
+#
+# 安全性：WAL 下连接处于自动提交、且我们从不跨语句持有读事务，
+# 所以复用期间每条 SELECT 仍能看到最新提交。
+_ro_local = threading.local()
+
+
+class _RoConn:
+    """只读连接的薄包装：会话内 close() 变成空操作，真实连接由 ro_session 关闭。
+
+    调用方（14 处）仍按原来的习惯写 `finally: c.close()`，无需逐个改动。
+    """
+
+    __slots__ = ("_conn",)
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def close(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __enter__(self):
+        return self._conn.__enter__()
+
+    def __exit__(self, *exc):
+        return self._conn.__exit__(*exc)
+
+
+@contextmanager
+def ro_session():
+    """在一次召回内复用同一个只读连接；退出时关闭，旁路文件随之收尾。
+
+    可嵌套（内层直接复用外层连接）；账本不存在时不建立任何连接。
+    RO_SESSION=0 熔断：退回逐次开关，行为与改动前完全一致。
+    """
+    if getattr(_ro_local, "conn", None) is not None:
+        yield
+        return
+    if os.getenv("RO_SESSION", "1").strip().lower() in ("0", "off", "false"):
+        yield
+        return
     path = _db_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, timeout=8)
+    conn = _ro_db_fresh(path) if os.path.isfile(path) else None
+    _ro_local.conn = conn
     try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=8000")
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.OperationalError:
-            # 冷账本转 WAL 需要独占；撞上别的连接持写锁时保持现有日志模式
-            # 继续写，不能把这条观察立刻丢掉（V01-D4）。
-            pass
-        conn.executescript(_SCHEMA)
-        # 读取加速：pragma + 复合索引（见 db_tune 模块头注释的实测数据）。
-        # 失败一律忽略——加速不能成为写账本的前置条件。
-        try:
-            import db_tune
-            db_tune.apply_pragmas(conn)
-            db_tune.ensure_indexes(conn, key=path)
-        except Exception:
-            pass
-        return conn
-    except BaseException:
-        conn.close()
-        raise
+        yield
+    finally:
+        _ro_local.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _ro_db():
@@ -84,19 +127,78 @@ def _ro_db():
 
     用 query_only 而不是 mode=ro：WAL 库的只读 URI 连接关闭时无法做 checkpoint，
     会留下 -wal/-shm 旁路文件；query_only 同样禁止一切写，且保持原有收尾行为。
+
+    在 ro_session() 作用域内返回会话连接（close 为空操作）；否则照旧新开一条。
     """
-    path = _db_path()
+    shared = getattr(_ro_local, "conn", None)
+    if shared is not None:
+        return _RoConn(shared)
+    return _ro_db_fresh(_db_path())
+
+
+def _ro_db_fresh(path):
     if not os.path.isfile(path):
         return None
     conn = sqlite3.connect(path, timeout=8)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only=ON")
     try:
-        import db_tune
-        db_tune.apply_pragmas(conn, readonly=True)
-    except Exception:
-        pass
-    return conn
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        # 与写路径同一把锁：只读连接也要挂上 WAL，同样会碰 -shm。
+        with _SETUP_LOCK:
+            try:
+                import db_tune
+                db_tune.apply_pragmas(conn, readonly=True)
+            except Exception:
+                pass
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+# 建连初始化必须串行。
+# 实测（Python 3.14.0 / SQLite 3.50.4，本机 cognition.db，8 线程 × 25 轮 = 200 次事务）：
+#   现状每条连接各自跑 journal_mode=WAL + executescript(_SCHEMA)  → 25/200 失败
+#   只在首次设 WAL（cached_wal）                                  → 23/200 失败
+#   建连初始化加锁串行（setup_lock）                               →  0/200 失败，且更快
+# 失败形态是 `sqlite3.OperationalError: attempt to write a readonly database`，
+# 出现在 BEGIN IMMEDIATE。根因不是 pragma 本身（cached_wal 证明跳过它无效），
+# 而是 WAL 模式下多条连接并发初始化时争抢 -shm 旁路文件，个别连接会退化成只读视图。
+# 这条并发写入路径正是 test_core_contract_regression 的 ConcurrencyIdempotencyTests
+# 在守的契约；它一旦失败会级联到 test_stage0_contracts 与 test_qingyi_preflight。
+#
+# 只锁「建连初始化」这一小段，事务本身仍然并发；实测总耗时反而从 2636ms 降到 2228ms
+# ——并发 DDL 互相抢锁的开销比排队本身更贵。
+_SETUP_LOCK = threading.RLock()
+
+
+def _db():
+    path = _db_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=8)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=8000")
+        with _SETUP_LOCK:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                # 冷账本转 WAL 需要独占；撞上别的连接持写锁时保持现有日志模式
+                # 继续写，不能把这条观察立刻丢掉（V01-D4）。
+                pass
+            conn.executescript(_SCHEMA)
+            # 读取加速：pragma + 复合索引（见 db_tune 模块头注释的实测数据）。
+            # 失败一律忽略——加速不能成为写账本的前置条件。
+            try:
+                import db_tune
+                db_tune.apply_pragmas(conn)
+                db_tune.ensure_indexes(conn, key=path)
+            except Exception:
+                pass
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 def _sha(*parts):
@@ -121,12 +223,18 @@ def _uj(s, default):
 
 
 # ── 人物 ──────────────────────────────────────────
+def person_ref(qq):
+    """Return the ledger ID without writing a person row."""
+    q = str(qq or "").strip()
+    return "per_" + _sha(q) if q.isdigit() else ""
+
+
 def person_id(qq, alias=""):
     """QQ 号 → 稳定人物 ID。同一个人换了群名片，ID 不变。"""
     q = str(qq or "").strip()
-    if not q.isdigit():
+    pid = person_ref(q)
+    if not pid:
         return ""
-    pid = "per_" + _sha(q)
     now = _now()
     try:
         c = _db()
@@ -430,6 +538,14 @@ def _person_qq_map(refs):
         return {}
 
 
+def _retrieval_terms(query, limit):
+    import text_tokens
+
+    # Keep the most specific terms stable across processes and Python hash seeds.
+    return sorted((word for word in text_tokens.tokens(query) if len(word) >= 2),
+                  key=lambda word: (-len(word), word))[:limit]
+
+
 def retrieval_beliefs(limit=200, *, query="", strict=False):
     """只读取出当前有效信念及其逐命题原句，供统一检索适配器（R01）。
 
@@ -447,8 +563,7 @@ def retrieval_beliefs(limit=200, *, query="", strict=False):
         params = []
         terms = []
         if query:
-            import text_tokens
-            terms = [x for x in text_tokens.tokens(query) if len(x) >= 2][:12]
+            terms = _retrieval_terms(query, 12)
         if terms:
             sql += (" AND (" + " OR ".join(
                 ["b.proposition LIKE ? ESCAPE '\\'"] * len(terms)) + ")")
@@ -457,41 +572,51 @@ def retrieval_beliefs(limit=200, *, query="", strict=False):
         sql += " ORDER BY b.last_ts DESC LIMIT ?"
         params.append(max(0, int(limit)))
         beliefs = [dict(r) for r in c.execute(sql, params).fetchall()]
-        out = []
-        for row in beliefs:
-            spans = [dict(s) for s in c.execute(
-                "SELECT * FROM claim_span WHERE belief_id=? ORDER BY event_id,span_start",
-                (row['id'],)).fetchall()]
-            refs = [str(r['event_id']) for r in c.execute(
-                "SELECT event_id FROM belief_evidence WHERE belief_id=? AND relation='support'",
-                (row['id'],)).fetchall()]
-            live = []
-            for eid in refs:
-                usable = c.execute(
-                    "SELECT e.payload FROM event e WHERE e.id=? AND NOT EXISTS "
-                    "(SELECT 1 FROM evidence_retraction r WHERE r.event_id=e.id)",
-                    (eid,)).fetchone()
-                if usable:
-                    payload = _uj(usable['payload'], {})
-                    if not payload.get('synthetic') and payload.get('evidence_origin') != 'verification':
-                        live.append(eid)
-            row['evidence_event_ids'] = live
-            row['evidence_spans'] = [s for s in spans if s['event_id'] in live]
-            row['invalidated'] = not live and bool(refs)
-            # 范围只能由真实来源事件决定，且取最窄的那个（§6.1 派生范围只能相同或更窄）。
-            sessions, visibilities = [], []
-            for eid in live:
-                event = c.execute("SELECT session,visibility FROM event WHERE id=?",
-                                  (eid,)).fetchone()
-                if event:
-                    sessions.append(str(event['session'] or ''))
-                    visibilities.append(str(event['visibility'] or 'private'))
-            row['source_sessions'] = sorted(set(s for s in sessions if s))
-            row['visibility'] = ('private' if 'private' in visibilities
-                                 else 'group' if 'group' in visibilities
-                                 else 'private' if not visibilities else 'public')
-            out.append(row)
-        return out
+        # Batch bounded ID sets and resolve source visibility alongside retraction.
+        # All supported spans and their live source event are read in one statement per batch.
+        for offset in range(0, len(beliefs), 200):
+            batch = {row['id']: row for row in beliefs[offset:offset + 200]}
+            live = {bid: {} for bid in batch}
+            spans = {bid: [] for bid in batch}
+            has_refs = set()
+            placeholders = ','.join('?' for _ in batch)
+            evidence = c.execute(
+                "SELECT b.belief_id,b.event_id,e.payload,e.session,e.visibility,e.actor_qq,"
+                "s.belief_id AS span_belief,s.quote,s.span_start,s.span_end,s.source_revision,"
+                "s.match_kind,s.subject_ref,s.subject_basis,s.ts "
+                "FROM belief_evidence b "
+                "LEFT JOIN event e ON e.id=b.event_id AND NOT EXISTS "
+                "(SELECT 1 FROM evidence_retraction r WHERE r.event_id=b.event_id) "
+                "LEFT JOIN claim_span s ON s.belief_id=b.belief_id AND s.event_id=b.event_id "
+                "WHERE b.relation='support' AND b.belief_id IN (" + placeholders + ") "
+                "ORDER BY b.belief_id,b.event_id,s.span_start", tuple(batch))
+            for ref in evidence:
+                bid, eid = ref['belief_id'], ref['event_id']
+                has_refs.add(bid)
+                if eid not in live[bid]:
+                    payload = _uj(ref['payload'], {})
+                    if (ref['payload'] is None or payload.get('synthetic')
+                            or payload.get('evidence_origin') == 'verification'):
+                        continue
+                    live[bid][eid] = (ref['session'], ref['visibility'] or 'private', ref['actor_qq'])
+                if ref['span_belief'] is not None:
+                    span = {name: ref[name] for name in
+                            ('belief_id', 'event_id', 'quote', 'span_start', 'span_end',
+                             'source_revision', 'match_kind', 'subject_ref', 'subject_basis', 'ts')}
+                    spans[bid].append(span)
+            for bid, row in batch.items():
+                sources = live[bid]
+                scopes = sources.values()
+                visibilities = {visibility for _, visibility, _ in scopes}
+                actors = {actor for _, _, actor in scopes}
+                row['evidence_event_ids'] = list(sources)
+                row['evidence_spans'] = spans[bid]
+                row['invalidated'] = not sources and bid in has_refs
+                row['source_sessions'] = sorted({session for session, _, _ in scopes if session})
+                row['source_actor'] = next(iter(actors)) if len(actors) == 1 else ''
+                row['visibility'] = ('private' if not visibilities or 'private' in visibilities
+                                     else 'group' if 'group' in visibilities else 'public')
+        return beliefs
     except Exception:
         if strict:
             raise
@@ -502,8 +627,7 @@ def retrieval_beliefs(limit=200, *, query="", strict=False):
 
 
 def retrieval_events(query, scopes, *, limit=80, as_of_time=None):
-    import text_tokens
-    terms=sorted(x for x in text_tokens.tokens(query) if len(x)>=2)[:16]
+    terms = _retrieval_terms(query, 16)
     if not terms or not scopes:
         return []
     c=_ro_db()

@@ -73,28 +73,25 @@ class ImageInContextTests(unittest.TestCase):
         私聊第一张表情因此永远只能带原图去回）。锁跟着改到两处：
         入库点必须调用这个共用入口，而这个入口必须真的把看图任务排出去。
         """
-        src = _read("qq_openclaw_bridge.py")
-        i = src.index("def record_group_message(")
-        self.assertIn("_note_at_ingest", src[i:i + 2600], "群入库没走共用看图入口")
-        j = src.index("def _note_at_ingest(")
-        helper = src[j:j + 1200]
+        from qq_bridge import group_context, vision
+        from inspect import getsource
+        self.assertIn("_note_at_ingest", getsource(group_context.record_group_message), "群入库没走共用看图入口")
+        src = getsource(vision._note_at_ingest)
+        helper = src
         self.assertIn("_note_images_async", helper, "共用入口没安排看图")
         self.assertIn("_spawn(", helper, "共用入口没把任务发出去")
 
     def test_describe_uses_the_repairing_parser(self):
-        src = _read("qq_openclaw_bridge.py")
-        i = src.index("async def _describe_image")
-        block = src[i:src.index("\nasync def ", i + 10)]
+        from inspect import getsource
+        from qq_bridge.vision import _describe_image
+        block = getsource(_describe_image)
         self.assertIn("parse_note", block, "还用老的正则解析，截断就全丢")
         self.assertNotIn("json.loads(txt[a:b + 1])", block)
 
     def test_vision_gets_enough_tokens_to_finish_json(self):
-        src = _read("qq_openclaw_bridge.py")
-        i = src.index("async def _describe_image")
-        # 函数体这几年长了一截（校准命中、复用旧笔记都在前面），
-        # 再按固定 2000 字取窗口就会把真正那行视觉调用切掉。取到下一个函数头为止。
-        j = src.find("\nasync def ", i + 10)
-        block = src[i:(j if j > i else i + 4000)]
+        from inspect import getsource
+        from qq_bridge.vision import _describe_image
+        block = getsource(_describe_image)
         import re
         budgets = [int(x) for x in re.findall(r"max_tokens=(\d+), timeout=", block)]
         self.assertTrue(budgets and max(budgets) >= 700, "结构化读图需要足够的输出预算")
@@ -102,15 +99,16 @@ class ImageInContextTests(unittest.TestCase):
 
 class SelfContinuityTests(unittest.TestCase):
     def test_context_tells_her_to_continue_her_own_thread(self):
-        src = _read("qq_openclaw_bridge.py") + "\n" + _read("prompt_context_builder.py")
+        src = _read("prompt_context_builder.py")
         self.assertIn("别人接了你刚说的内容，就继续聊那件事", src)
-        self.assertIn("标注为你自己的发言可以接着说", src)
+        self.assertIn("「你」是你的旧发言", src)
+        self.assertIn("理解话题和人物关系优先看群友原话", src)
 
 
 class InterjectionTests(unittest.TestCase):
     def test_runtime_offers_a_palette(self):
         # 调色板是平台机制（防口癖复读），住在 bridge；人格包可另给覆盖。
-        src = _read("qq_openclaw_bridge.py")
+        src = _read("qq_bridge/prompting.py")
         for word in ("欸？", "唉~", "哎", "诶嘿~", "哼", "哼哼~"):
             self.assertIn(word, src, "runtime 调色板缺「%s」" % word)
 

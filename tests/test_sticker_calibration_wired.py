@@ -218,7 +218,7 @@ class PromptInjectionTests(Fixture, unittest.TestCase):
     """清单必须真的拼进她那一轮，不然校准还是只改了个文件。"""
 
     def test_sticker_hint_uses_the_catalog(self):
-        with open(os.path.join(ROOT, "bot", "qq_openclaw_bridge.py"),
+        with open(os.path.join(ROOT, "bot", "qq_bridge/generation.py"),
                   encoding="utf-8") as f:
             b_src = f.read()
         with open(os.path.join(ROOT, "bot", "prompt_context_builder.py"),
@@ -261,7 +261,7 @@ class TeachingSourceTests(unittest.TestCase):
     """群友教她含义时，记的必须是 chat，不能冒充主人的校准。"""
 
     def test_learn_path_uses_chat_source(self):
-        src = (Path(ROOT) / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (Path(ROOT) / "bot" / "qq_bridge/vision.py").read_text(encoding="utf-8")
         i = src.index("async def _learn_sticker_meaning")
         block = src[i:i + 4000]
         self.assertIn('source="chat"', block)

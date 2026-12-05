@@ -215,9 +215,10 @@ class ReArmingSleepTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(total, 0.0)
 
     def test_patrol_and_compact_loops_use_the_chunked_sleep(self):
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
-        self.assertIn("await _config_aware_sleep(lambda: PERIODIC_REVIEW_INTERVAL_SECONDS)", src)
-        self.assertIn("await _config_aware_sleep(lambda: GROUP_MEMORY_COMPACT_INTERVAL_SECONDS)", src)
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
+        self.assertIn("await qq_prompting._config_aware_sleep(lambda: qq_settings.PERIODIC_REVIEW_INTERVAL_SECONDS)", src)
+        src = (ROOT / "bot" / "qq_bridge/memory_workers.py").read_text(encoding="utf-8")
+        self.assertIn("await qq_prompting._config_aware_sleep(lambda: qq_settings.GROUP_MEMORY_COMPACT_INTERVAL_SECONDS)", src)
 
 
 class PanelHonestyTests(unittest.TestCase):
@@ -240,7 +241,7 @@ class PanelHonestyTests(unittest.TestCase):
         self.assertNotIn("高级设置已保存并生效", self.js)
 
     def test_ingest_note_is_shared_by_group_and_private(self):
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/private_ingress.py").read_text(encoding="utf-8")
         head = src.index("async def _handle_private_message")
         block = src[head:head + 9000]
         self.assertIn("_note_at_ingest", block, "私聊入库还是不看图，第一张表情只能靠原图硬猜")

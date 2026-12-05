@@ -69,11 +69,22 @@ def install(app,base):
     if app.extensions.get('ceylan_monitor'):return
     app.extensions['ceylan_monitor']=True
     dbpath=os.getenv('CEYLAN_TELEMETRY_DB','./data/bot_telemetry.db')
+    ready_dbs=set()
     @contextmanager
     def connect():
-        c=sqlite3.connect(dbpath,timeout=5)
-        c.execute('CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK(id=1), received REAL NOT NULL, payload TEXT NOT NULL)')
-        c.execute('CREATE TABLE IF NOT EXISTS samples (time REAL PRIMARY KEY, memory REAL, disk REAL)')
+        db_key=os.path.abspath(str(dbpath))
+        need_init=(db_key not in ready_dbs) or (not os.path.isfile(db_key)) or (os.path.getsize(db_key)==0)
+        c=sqlite3.connect(dbpath,timeout=8)
+        for pragma in ('PRAGMA busy_timeout=8000','PRAGMA synchronous=NORMAL'):
+            try:c.execute(pragma)
+            except sqlite3.Error:pass
+        if need_init:
+            try:c.execute('PRAGMA journal_mode=WAL')
+            except sqlite3.Error:pass
+            c.execute('CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK(id=1), received REAL NOT NULL, payload TEXT NOT NULL)')
+            c.execute('CREATE TABLE IF NOT EXISTS samples (time REAL PRIMARY KEY, memory REAL, disk REAL)')
+            c.commit()
+            ready_dbs.add(db_key)
         try:
             yield c
             c.commit()

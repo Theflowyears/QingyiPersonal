@@ -134,6 +134,67 @@ class MemoryRuntimeTests(unittest.TestCase):
         self.assertTrue(any(eid in x.get('root_source_ids',[]) for x in out['selected']))
         self.assertIn('玛恩纳',out['text'])
 
+    def test_production_projection_carries_a_grounded_association_into_the_prompt(self):
+        # Separate evidence plus a recorded subject link survives the prompt budget.
+        def sourced_fact(text, source, ts):
+            eid = sm.record_event('private_message', session='private:9', actor_qq='9',
+                                  visibility='private', payload={'text': source}, ts=ts)
+            bid = sm.add_belief(text, subject_qq='9', ts=ts,
+                                spans=[{'event_id': eid, 'quote': source, 'span_start': 0,
+                                        'span_end': len(source), 'subject_ref': 'qq:9',
+                                        'subject_basis': 'first_person'}])
+            return eid, bid
+
+        _, seed = sourced_fact('我喜欢冰可乐', '我说的是冰镇那瓶', 1000)
+        other_root, neighbor = sourced_fact('冰可乐我一般挑无糖的', '我平常都选无糖的', 900)
+        out = mr.recall(self.ctx('冰可乐', retrieval_budget=2))
+        self.assertEqual({seed, neighbor}, {item['id'] for item in out['selected']})
+        self.assertTrue(all(item['same_speaker'] for item in out['selected']))
+        path, = out['paths']
+        self.assertEqual((seed, neighbor, 1), (path['seed_id'], path['object_id'], path['hops']))
+        self.assertEqual([other_root], path['root_source_ids'])
+
+    def test_group_window_events_are_not_repeated_as_historical_memory(self):
+        old = sm.record_event('group_message', ts=900, session='group:7', actor_qq='4',
+                              visibility='group', payload={'text': '冰可乐以前放在柜子'})
+        live = sm.record_event('group_message', ts=1000, session='group:7', actor_qq='9',
+                               visibility='group', payload={'text': '冰可乐今天放桌上'})
+        future = sm.record_event('group_message', ts=1001, session='group:7', actor_qq='9',
+                                 visibility='group', payload={'text': '冰可乐明天带走'})
+        state = {'turn': {'occurred_at': 1000}, 'turns': [{'event_id': live}]}
+        out = mr.recall_for_turn('group:7', '冰可乐', speaker_id='9', state=state, now=1020)
+        roots = {rid for item in out['selected'] for rid in item['root_source_ids']}
+        self.assertIn(old, roots)
+        self.assertTrue(roots.isdisjoint({live, future}))
+        self.assertIn('同群其他人过去说过', out['text'])
+        self.assertEqual(1, out['provenance']['filtered']['already_in_live_window'])
+
+    def test_an_explicit_recall_question_is_not_evidence_of_its_own_answer(self):
+        text = '你还记得我提过冰可乐吗？'
+        current = sm.record_event('private_message', session='private:9', actor_qq='9',
+                                  visibility='private', payload={'text': text})
+        out = mr.recall_for_turn('private:9', text, speaker_id='9', explicit=True,
+                                 ingress_event_ids=[current])
+        self.assertFalse(out['selected'])
+        self.assertEqual(1, out['provenance']['filtered']['already_in_live_window'])
+
+    def test_raw_history_can_link_two_scoped_turns_without_new_beliefs(self):
+        def event(scope, speaker, text, ts):
+            return sm.record_event('group_message', session=scope, actor_qq=speaker,
+                                   visibility='group', payload={'text': text}, ts=ts)
+
+        own = {event('group:7', '9', '冰可乐放冰箱第二层', 1000),
+               event('group:7', '9', '冰可乐留一瓶给周末', 1010)}
+        other = event('group:7', '8', '冰可乐是我带来的', 900)
+        elsewhere = event('group:8', '9', '冰可乐我拿走了', 910)
+        out = mr.recall_for_turn('group:7', '冰可乐', speaker_id='9', budget=4)
+        path, = out['paths']
+        self.assertEqual('same_speaker_topic', path['basis']['edge_type'])
+        self.assertEqual(own, {oid.removeprefix('event:') for oid in (path['seed_id'], path['object_id'])})
+        self.assertNotIn(other, path['basis']['event_ids'])
+        self.assertNotIn(elsewhere, path['basis']['event_ids'])
+        self.assertTrue({path['seed_id'], path['object_id']} <= {item['id'] for item in out['selected']})
+
     def test_sender_is_not_permission_to_read_another_private_archive(self):
         ctx=mr.context_for('private:9','以前的事',speaker_id='9')
         self.assertEqual(['private:9'],ctx['allowed_source_scopes'])

@@ -51,7 +51,8 @@ async def enqueue(inboxes, uid, ws, event, handle):
                         combined["message"].append({"type": "text", "data": {"text": "\n"}})
                     combined["message"].extend(parts)
                 try:
-                    with reply_latency.track("private:" + uid, ingress):
+                    queue_time = time.monotonic() - box["first_arrival"]
+                    with reply_latency.track("private:" + uid, ingress, inbox_queue=queue_time):
                         unanswered = await handle(box["ws"], combined)
                     if unanswered and box["events"]:
                         box["unanswered"] = unanswered

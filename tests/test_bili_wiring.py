@@ -295,7 +295,7 @@ class InjectionPathTests(unittest.TestCase):
     def test_inbound_hook_is_on_the_converging_path(self):
         # 三条入站路径（巡群 / 被@ / 主动接话）最后都走 ask_openclaw，
         # 挂在别处就会有一条路看不见视频链接
-        with open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with open(os.path.join(BOT, "qq_bridge/generation.py"), encoding="utf-8") as f:
             src = f.read()
         lane = src[src.index("async def ask_openclaw"):]
         lane = lane[:lane.index("_t0 = time.time()")]
@@ -304,7 +304,7 @@ class InjectionPathTests(unittest.TestCase):
     def test_notes_reach_her_through_the_knowledge_base(self):
         # 笔记本身不进提示词；进提示词的是知识库那条 —— 那条路已经验证过会被注入。
         # 这条锁住别以后改成「只存 note 不入库」，那等于她看了但从没记住。
-        with open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with open(os.path.join(BOT, "qq_bridge/video.py"), encoding="utf-8") as f:
             src = f.read()
         lane = src[src.index("async def _bili_drain"):]
         lane = lane[:lane.index("async def bili_worker")]

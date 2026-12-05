@@ -61,7 +61,7 @@ def _code_string_literals(tree):
 
 class InterceptionOrderTests(unittest.TestCase):
     def test_ops_intercepts_before_persona_private_handler(self):
-        tree = _tree("qq_openclaw_bridge.py")
+        tree = _tree("qq_bridge/transport.py")
         handler = next(n for n in ast.walk(tree)
                        if isinstance(n, ast.AsyncFunctionDef) and n.name == "handle_event")
         private_branch = None
@@ -91,7 +91,7 @@ class InterceptionOrderTests(unittest.TestCase):
 
     def test_interception_is_not_swallowed_into_persona(self):
         """拦截返回 True 必须直接 return，不许继续往下走人格处理。"""
-        src = _read(os.path.join(BOT, "qq_openclaw_bridge.py"))
+        src = _read(os.path.join(BOT, "qq_bridge/transport.py"))
         start = src.index("async def handle_event")
         seg = src[start:start + 2000]
         i = seg.index("ops_channel.intercept")
@@ -145,7 +145,7 @@ class WorkerRegistrationTests(unittest.TestCase):
                       "outbox worker 没注册 —— 报文会永远躺在账上没人发")
 
     def test_bridge_exposes_outbox_worker(self):
-        tree = _tree("qq_openclaw_bridge.py")
+        tree = _tree("qq_bridge/workers.py")
         names = {n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
         self.assertIn("ops_outbox_worker", names)
 

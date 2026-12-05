@@ -45,3 +45,7 @@ memory/
 
 # CLI 本地状态目录永不入库
 .local/
+
+# 测试运行临时目录与临时 env 文件不入库
+/tests/data/
+*.env.tmp*

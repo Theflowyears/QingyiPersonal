@@ -106,19 +106,45 @@ _WEEKDAY_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "�
                   "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6}
 
 # 开头的称呼与结尾的语气词，判定前先剥掉，否则「宝宝你今天…呀」会漏
-_LEAD_ADDRESS = re.compile(
-    r"^(?:宝宝|宝贝|宝|亲爱的|清漪|小清|小深|铃兰|喂|诶|哎|唔|嗯)[\s，,、]*")
+_BASE_LEAD_TERMS = ("宝宝", "宝贝", "宝", "亲爱的", "喂", "诶", "哎", "唔", "嗯")
+_LEAD_CACHE = {"names": None, "regex": None}
+_CQ_RE = re.compile(r"\[CQ:[^\]]*\]")
+_AT_PREFIX_RE = re.compile(r"@\S+\s*")
+_WHITESPACE_RE = re.compile(r"\s+")
 _TAIL_PARTICLES = re.compile(r"[呀啊呢嘛啦哈哟噢喔诶欸~～\s]*$")
+
+
+def _lead_address_re():
+    names = []
+    try:
+        import project_config
+        names.extend(project_config.bot_names())
+    except Exception:
+        pass
+    terms = []
+    seen = set()
+    for term in (*_BASE_LEAD_TERMS, *names):
+        s = str(term or "").strip()
+        if s and s != "我" and s not in seen:
+            seen.add(s)
+            terms.append(s)
+    key = tuple(terms)
+    if _LEAD_CACHE["names"] != key or _LEAD_CACHE["regex"] is None:
+        alts = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+        _LEAD_CACHE["names"] = key
+        _LEAD_CACHE["regex"] = re.compile(rf"^(?:{alts})[\s，,、]*")
+    return _LEAD_CACHE["regex"]
 
 
 def normalize(text):
     """去掉 @、CQ 码、称呼、语气词，留下判定用的骨架。"""
     t = unicodedata.normalize("NFKC", str(text or ""))
-    t = re.sub(r"\[CQ:[^\]]*\]", "", t)
-    t = re.sub(r"@\S+\s*", "", t)
-    t = re.sub(r"\s+", "", t)
+    t = _CQ_RE.sub("", t)
+    t = _AT_PREFIX_RE.sub("", t)
+    t = _WHITESPACE_RE.sub("", t)
+    lead_re = _lead_address_re()
     for _ in range(3):
-        stripped = _LEAD_ADDRESS.sub("", t)
+        stripped = lead_re.sub("", t)
         if stripped == t:
             break
         t = stripped
@@ -291,14 +317,19 @@ def _recent_section(days, session_id):
     return lines, any_hit
 
 
-def _recall_section(text, session_id, speaker_id):
+def _recall_section(text, session_id, speaker_id, recalled):
     """RippleMEM 检索到的东西 + 有记录的日期索引。"""
     lines = []
     try:
-        import memory_runtime
-        got = memory_runtime.recall_for_turn(
-            session_id or "", text, speaker_id=str(speaker_id or ""), explicit=True)
-        body = str((got or {}).get("text") or "").strip()
+        if recalled is None:
+            import memory_runtime
+            got = memory_runtime.recall_for_turn(
+                session_id or "", text, speaker_id=str(speaker_id or ""), explicit=True)
+            body = str((got or {}).get("text") or "").strip()
+        else:
+            body = ("可用证据已列在本轮主动召回材料里。"
+                    if any(item.get("source") == "memory_runtime" for item in recalled.get("selected") or [])
+                    else "")
         if body:
             lines.append(body[:900])
     except Exception:
@@ -315,9 +346,25 @@ def _recall_section(text, session_id, speaker_id):
 
 
 _HEAD = "【关于你自己 · 直接讲，不要联网】"
+_MENTION_RECALL = re.compile(r"^(?:你)?(?:还)?记得我(?:提过|说起过|聊过)([^，。！？?!]{2,16}?)(?:吗|么)[？?。]*$")
+_DENIES_RECALL = re.compile(r"没印象|不记得|没提过|没聊过|记错")
 
 
-def answer_block(text, *, now=None, session_id="", speaker_id="", max_chars=900):
+def repair_mentioned_recall(text, answer, selected):
+    """Answer a narrowly phrased recall only when the speaker's own evidence exists."""
+    match = _MENTION_RECALL.fullmatch(str(text or '').strip())
+    if not match:
+        return answer
+    topic = match[1].strip(' 「」“”"')
+    if len(topic) < 2 or (topic.casefold() in answer.casefold() and not _DENIES_RECALL.search(answer)):
+        return answer
+    verified = any(item.get('source') == 'memory_runtime' and item.get('kind') == 'reported'
+                   and item.get('same_speaker') and item.get('root_source_ids')
+                   and topic.casefold() in item['text'].casefold() for item in selected)
+    return f"记得呀，你提过{topic}。" if verified else answer
+
+
+def answer_block(text, *, now=None, session_id="", speaker_id="", max_chars=900, recalled=None):
     """把「她自己的记录」拼成可以直接讲的提示块。没有可讲的就返回空串。
 
     这个块只在她被问到自己时才注入；普通聊天一个字都不会多。
@@ -336,7 +383,7 @@ def answer_block(text, *, now=None, session_id="", speaker_id="", max_chars=900)
 
     body, has = [], False
     if kind == KIND_RECALL:
-        body = _recall_section(text, session_id, speaker_id)
+        body = _recall_section(text, session_id, speaker_id, recalled)
         has = bool(body)
     elif kind == KIND_RECENT:
         body, has = _recent_section(q.get("days") or 7, session_id)
@@ -356,7 +403,10 @@ def answer_block(text, *, now=None, session_id="", speaker_id="", max_chars=900)
     lines.append("怎么用：")
     lines.append("· 先回答这件事本身；对方管你叫什么不重要，别拿开场纠正称呼。")
     lines.append("· 用你自己的口气讲成一两件事，别逐条念，也别说「记录显示」。")
-    lines.append("· 至少说出一件具体做过的事（就从上面挑），不能只说「没干什么」「发呆」。")
+    if kind == KIND_RECALL:
+        lines.append("· 讲一条对得上的内容。谁说的就归谁，只有自己的经历才用第一人称。")
+    else:
+        lines.append("· 至少说出一件具体做过的事（就从上面挑），不能只说「没干什么」「发呆」。")
     lines.append("· 这些就在你脑子里，不要联网、不要说「我查一下」「等一下」。")
     if has:
         lines.append("· 只讲上面列出来的；没列到的细节不要补。")

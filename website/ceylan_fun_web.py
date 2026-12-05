@@ -121,9 +121,12 @@ def install(app, base):
     if app.extensions.get('fun_v6'): return
     app.extensions['fun_v6'] = True
     dbpath = Path(os.getenv('CEYLAN_FUN_DB', './data/bot_fun.db'))
+    ready_dbs = set()
 
     @contextmanager
     def db():
+        db_key = os.path.abspath(str(dbpath))
+        need_init = (db_key not in ready_dbs) or (not os.path.isfile(db_key)) or (os.path.getsize(db_key) == 0)
         try:
             _flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
             fd = os.open(dbpath, _flags, 0o600)
@@ -135,10 +138,22 @@ def install(app, base):
         except (AttributeError, OSError):
             pass
         conn = sqlite3.connect(dbpath, timeout=8); conn.row_factory = sqlite3.Row
+        for pragma in ('PRAGMA busy_timeout=8000', 'PRAGMA synchronous=NORMAL'):
+            try:
+                conn.execute(pragma)
+            except sqlite3.Error:
+                pass
         try:
-            conn.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), received REAL, body TEXT)')
-            conn.execute('CREATE TABLE IF NOT EXISTS ops (id TEXT PRIMARY KEY, created REAL, expires REAL, body TEXT, status TEXT, message TEXT)')
-            conn.commit(); yield conn; conn.commit()
+            if need_init:
+                try:
+                    conn.execute('PRAGMA journal_mode=WAL')
+                except sqlite3.Error:
+                    pass
+                conn.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), received REAL, body TEXT)')
+                conn.execute('CREATE TABLE IF NOT EXISTS ops (id TEXT PRIMARY KEY, created REAL, expires REAL, body TEXT, status TEXT, message TEXT)')
+                conn.commit()
+                ready_dbs.add(db_key)
+            yield conn; conn.commit()
         except BaseException: conn.rollback(); raise
         finally: conn.close()
 

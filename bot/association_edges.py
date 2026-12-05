@@ -5,8 +5,7 @@ R01 把各库投影成统一只读检索对象（item 带 object_id/object_kind/
 root_source_ids/evidence_spans 等），并在 retrieve_evidence() 里把 paths 留空，
 注明「边投影是 R02/R04」。本模块就在这些 item 之上派生**类型化、稀疏**的联想边：
 每条边带 type、两端 object_id（及各自 kind）、basis（为什么有这条边，可追溯到
-真实来源）。边只从 item 自己的 root_source_ids / evidence_spans / subject_ref
-派生，绝不凭空造边。
+真实来源）。除来源和已登记主体，也可从同会话原话的发言人与共同查询词项派生边。
 
 四条硬边界（与 R01/M02 同一范式）：
 - 真只读、纯投影。本模块**不 import retrieval_objects，也不打开任何库**：R01 的
@@ -31,7 +30,8 @@ R01 认知投影未携带 subject_ref 时就不造 person 边（实体归一是 
 import hashlib
 
 # 关系种类。两端 kind 另行携带，便于表达 belief↔source_event / person↔belief 等。
-EDGE_TYPES = ('source_event', 'source_url', 'subject_ref', 'shared_source', 'shared_entity')
+EDGE_TYPES = ('source_event', 'source_url', 'subject_ref', 'shared_source', 'shared_entity',
+              'same_speaker_topic')
 # 不含 conflicting：矛盾判定是 R05，这里不冒充。
 STATUSES = ('sufficient', 'partial', 'not_found', 'degraded')
 # 稀疏上限：单个对象（含来源事件/人物这类 hub）最多挂这么多条边；全局边数封顶。
@@ -60,8 +60,7 @@ def _root_sources(item):
 def _subject_refs(item):
     """item/spans 里真实存在的主体引用（M02 口径）。
 
-    R01 认知投影没有把 subject_ref 带进 item，这里就读不到，于是也不造 person 边；
-    persona/group 的 spans 若带了 subject_ref 才派生。绝不替 M03 编一个实体 ID。
+    认知、人格与群档案的 spans 只在带有可追溯 subject_ref 时派生人物边。
     返回 {subject_ref: basis}，basis 指向真实 span 的 event_id / subject_basis。
     """
     refs = {}
@@ -180,7 +179,30 @@ def _shared_edges(groups, window):
     return out
 
 
-def project_edges(items, degradation=None, *, max_degree=MAX_DEGREE, max_edges=MAX_EDGES):
+def _dialogue_edges(items, topic_matches, window):
+    groups = {}
+    for item in items:
+        actor = item.get('speaker_person_id')
+        scope = item.get('source_session')
+        if (item.get('object_kind') == 'dialogue_event' and item.get('validity') == 'valid'
+                and actor and scope and topic_matches.get(item['object_id'])):
+            groups.setdefault((scope, actor), []).append(item)
+    for group in groups.values():
+        # Keep the comparisons local and bounded. The caller gives relevance order.
+        group = group[:window]
+        for index, left in enumerate(group):
+            for right in group[index + 1:]:
+                a, b = sorted((left['object_id'], right['object_id']))
+                shared = topic_matches[a] & topic_matches[b]
+                if (len(shared) >= 2 or any(len(word) >= 3 for word in shared)) and a != b:
+                    yield _edge('same_speaker_topic', a, 'dialogue_event', b, 'dialogue_event',
+                                {'reason': 'same_speaker_topic',
+                                 'event_ids': sorted(set(_root_sources(left) + _root_sources(right))),
+                                 'terms': sorted(shared)})
+
+
+def project_edges(items, degradation=None, *, max_degree=MAX_DEGREE, max_edges=MAX_EDGES,
+                  topic_matches=None):
     """在 R01 的只读 item 之上派生类型化稀疏联想边。纯函数，不读库、不写任何资产。
 
     items: R01 retrieve_evidence()/fetch_retrieval_items() 产出的 item 列表
@@ -234,6 +256,9 @@ def project_edges(items, degradation=None, *, max_degree=MAX_DEGREE, max_edges=M
             try_add(edge)
     for edge in _shared_edges(_shared_groups(ordered), max_degree + 1):
         try_add(edge)
+    if topic_matches:
+        for edge in _dialogue_edges(usable, topic_matches, max_degree + 1):
+            try_add(edge)
 
     for edge in edges:
         edge.pop('_basis_key', None)
@@ -260,7 +285,7 @@ def project_edges(items, degradation=None, *, max_degree=MAX_DEGREE, max_edges=M
             'limitations': (
                 'R02 只做类型化稀疏边投影：不做受限一跳遍历(R04，故只产 edges 不产 paths)、'
                 '不做多线索融合打分(R03，边不带 score)、不判矛盾(R05，status 无 conflicting)；'
-                '边只从 R01 item 的 root_source_ids/evidence_spans/subject_ref 派生，不凭空造边；'
+                '边依据 R01 的来源、主体或同人同会话原话派生；'
                 'basis 可追溯到真实来源，但 lexical 命中不冒充语义核验。',),
         },
     }

@@ -1,4 +1,5 @@
 """Tests for independent Direct-Chat persistence, worker, and Web/PWA routes."""
+import asyncio
 import inspect
 import json
 import os
@@ -71,6 +72,122 @@ class DirectChatCoreAndWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(dc.clear_history())
         self.assertEqual(dc.snapshot()["messages"], [])
+
+    async def test_committed_arrival_wakes_worker_before_poll_and_poll_recovers_without_notice(self):
+        import direct_chat as dc
+        from unittest.mock import patch
+
+        ready = asyncio.Event()
+        arrivals = asyncio.Queue()
+
+        async def process():
+            ready.set()
+            for request in dc.take_pending():
+                await arrivals.put(request["text"])
+
+        address = str(Path(self.dir) / "worker-address.json")
+        with patch.object(dc, "_wake_file", return_value=address):
+            worker = asyncio.create_task(dc.run_worker(process, poll_interval=3.0))
+            try:
+                await asyncio.wait_for(ready.wait(), 1.0)
+                await asyncio.to_thread(dc.enqueue_user_message, "第一条")
+                self.assertEqual("第一条", await asyncio.wait_for(arrivals.get(), 1.0))
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+            ready.clear()
+            with patch.object(dc, "_notify_worker"):
+                worker = asyncio.create_task(dc.run_worker(process, poll_interval=0.05))
+                try:
+                    await asyncio.wait_for(ready.wait(), 1.0)
+                    await asyncio.to_thread(dc.enqueue_user_message, "第二条")
+                    self.assertEqual("第二条", await asyncio.wait_for(arrivals.get(), 1.0))
+                finally:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+    def test_a_failed_claim_leaves_the_request_pending(self):
+        import direct_chat as dc
+        from unittest.mock import patch
+
+        dc.enqueue_user_message("等一下再拿")
+        with patch.object(dc, "_save_unlocked", return_value=False):
+            self.assertEqual([], dc.take_pending())
+        self.assertEqual(1, dc.snapshot()["pending"])
+        self.assertEqual("等一下再拿", dc.take_pending()[0]["text"])
+
+    def test_dead_worker_reclaim_and_expired_or_superseded_write_are_fenced(self):
+        import direct_chat as dc
+        import time
+        from unittest.mock import patch
+
+        enqueued = dc.enqueue_user_message("光线像是转暗了。")
+        msg_id = enqueued["message"]["id"]
+        with patch.object(dc, "_process_identity", return_value="old"):
+            primary = dc.take_pending()[0]
+        self.assertTrue(dc.mark_recoverable(primary["id"], primary["claim"]))
+        with patch.object(dc, "_process_identity", return_value="fresh"), \
+                patch.object(dc.time, "time", return_value=time.time() + 4):
+            retry = dc.take_pending()[0]
+            self.assertTrue(retry["recovering"])
+            self.assertNotEqual(primary["claim"], retry["claim"])
+            self.assertEqual([], dc.complete_reply(primary["id"], ["旧进程的结果"], msg_id=msg_id,
+                                                   claim=primary["claim"]))
+            self.assertFalse(dc.defer_recovery(retry["id"], retry["claim"]))
+            dc.enqueue_user_message("新话题。")
+            self.assertEqual([], dc.complete_reply(retry["id"], ["迟到的正文"], msg_id=msg_id,
+                                                   claim=retry["claim"]))
+        self.assertEqual("superseded", dc.snapshot()["messages"][0]["status"])
+
+    def test_delta_keeps_status_updates_and_resets_after_clear(self):
+        import direct_chat as dc
+
+        item = dc.enqueue_user_message("需要状态更新。")
+        cursor = item["message"]["id"]
+        first = dc.snapshot(delta=True)
+        self.assertTrue(first["reset"])
+        self.assertEqual(cursor, first["cursor"])
+        req = dc.take_pending()[0]
+        dc.complete_reply(req["id"], ["回来啦。", "已经处理好了。"], msg_id=cursor, claim=req["claim"])
+        delta = dc.snapshot(after_id=cursor, delta=True)
+        self.assertFalse(delta["reset"])
+        self.assertEqual(2, len(delta["messages"]))
+        self.assertEqual({"id": cursor, "status": "done", "elapsed_ms": 0}, delta["updates"][0])
+        dc.clear_history()
+        self.assertTrue(dc.snapshot(after_id=cursor, delta=True)["reset"])
+
+    def test_reply_expires_visibly_when_worker_does_not_return(self):
+        import direct_chat as dc
+        import time
+        from unittest.mock import patch
+
+        item = dc.enqueue_user_message("已经超过补答窗口。")
+        req = dc.take_pending()[0]
+        self.assertTrue(dc.mark_recoverable(req["id"], req["claim"]))
+        msg_id = item["message"]["id"]
+        with patch.object(dc.time, "time", return_value=time.time() + 61):
+            snap = dc.snapshot(after_id=msg_id, delta=True)
+            self.assertEqual("expired", snap["updates"][0]["status"])
+            self.assertFalse(snap["processing"])
+            self.assertEqual([], dc.complete_reply(req["id"], ["过期的正文。"], msg_id=msg_id, claim=req["claim"]))
+
+    def test_failed_reply_write_has_no_commit_and_long_text_is_preserved(self):
+        import direct_chat as dc
+        from unittest.mock import patch
+
+        dc.enqueue_user_message("完整正文")
+        request = dc.take_pending()[0]
+        long_text = "甲" * 1500 + "结尾。"
+        with patch.object(dc, "_save_unlocked", return_value=False):
+            result = dc.complete_reply(request["id"], [long_text], msg_id=request["msg_id"])
+        self.assertEqual([], result)
+        self.assertEqual(1, dc.snapshot()["in_flight"])
+        saved = dc.complete_reply(request["id"], [long_text], msg_id=request["msg_id"])
+        self.assertEqual([1500, 3], [len(row["text"]) for row in saved])
+        self.assertEqual(long_text, "".join(row["text"] for row in saved))
+        self.assertEqual([(1, 2), (2, 2)], [(row["reply_part"], row["reply_parts"]) for row in saved])
+        self.assertTrue(all(row["delivery_status"] == "committed" for row in saved))
 
     async def test_worker_runs_independently_of_onebot_and_strips_markers(self):
         import direct_chat as dc
@@ -346,6 +463,19 @@ class DirectChatWebRoutesTests(unittest.TestCase):
         clr_r = self.client.post("/admin/api/direct-chat/clear", json={})
         self.assertEqual(clr_r.status_code, 200)
         self.assertEqual(self.client.get("/admin/api/direct-chat/history").get_json()["messages"], [])
+
+    def test_post_reports_queue_write_failure(self):
+        import direct_chat as dc
+        from unittest.mock import patch
+
+        with self.client.session_transaction() as session:
+            session["ceylan_admin"] = True
+            session["ceylan_role"] = "admin"
+        with patch.object(dc, "_save_unlocked", return_value=False), patch.object(dc, "_notify_worker") as wake:
+            response = self.client.post("/admin/api/direct-chat/send", json={"text": "试一条"})
+        self.assertEqual(503, response.status_code)
+        self.assertEqual(0, dc.snapshot()["pending"])
+        wake.assert_not_called()
 
     def test_observer_cannot_send_or_clear_direct_chat(self):
         with self.client.session_transaction() as s:

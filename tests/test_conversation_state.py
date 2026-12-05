@@ -37,6 +37,85 @@ class ProjectionTests(unittest.TestCase):
         state = cs.for_group_reply("7", rows[:2], "好啊", speaker_id="a", speaker_nick="A")
         self.assertEqual(state["turn"]["event_id"], "evt1")
 
+    def test_current_window_starts_at_thirty_and_stops_at_the_selected_sequence(self):
+        rows = [row(i, "甲", f"消息 {i}") for i in range(1, 36)]
+        rows[29]["at_targets"] = ["乙"]
+        rows[30] = dict(row(31, "乙", "发在同一秒", reply=30), ts=rows[29]["ts"])
+        state = cs.for_group_reply("7", rows, "发在同一秒", speaker_id="乙", speaker_nick="乙", seq=31)
+        self.assertEqual([t["seq"] for t in state["turns"]], list(range(2, 32)))
+        stream = cs.render_group_window(state)
+        self.assertIn("#30 甲 → 乙：消息 30", stream)
+        self.assertIn("#31 【当前】乙 → 甲（回 #30）：发在同一秒", stream)
+        self.assertLess(stream.index("#30"), stream.index("#31"))
+        self.assertNotIn("消息 32", stream)
+        self.assertNotIn("消息 1\n", stream)
+        missing = cs.for_group_reply("7", [rows[0], row(40, "乙", "发在同一秒")],
+                                     "发在同一秒", speaker_id="乙", speaker_nick="乙", seq=31)
+        self.assertEqual([t["seq"] for t in missing["turns"]], [1, 31])
+
+    def test_group_schedule_links_to_the_named_companion_and_not_a_photo_or_own_work(self):
+        rows = [
+            dict(row(1, "甲", "来陪我出c逛街明天", target="乙"), ts=10),
+            dict(row(2, "丙", "我也想出C逛街了"), ts=60),
+            dict(row(3, "丁", "出", target="乙"), ts=1000),
+            row(4, "丁", "陪你逛街"),
+            row(5, "甲", "那我呢"),
+            row(6, "BOT", "你排第二，姐姐第一", bot=True),
+            row(7, "丁", "你也出"),
+            row(8, "丁", "小林陪你"),
+            row(9, "丙", "[图片]"),
+            row(10, "甲", "小林要爽上班"),
+            row(11, "甲", "[图片]"),
+            row(12, "丁", "下班逛"),
+        ]
+
+        def state_at(sequence):
+            target = rows[sequence - 1]
+            return cs.for_group_reply("7", rows, target["text"], speaker_id=target["user_id"],
+                                      speaker_nick=target["nickname"], seq=sequence)
+
+        plan = state_at(10)
+        stream = cs.render_group_window(plan)
+        self.assertIn("「出 C」是出 cos", stream)
+        self.assertIn("由「小林」陪", cs.render_support(plan))
+        self.assertFalse(plan["focus"]["self_insert_risk"])
+        self.assertNotIn("下班逛", stream)
+        self.assertTrue(cs.group_plan_conflict(plan, "想得倒美，爽上班这种事本鱼只存在于梦里。"))
+        self.assertFalse(cs.group_plan_conflict(plan, "小林还得上班，那得看看还赶不赶得上一起逛了。"))
+        self.assertFalse(cs.group_plan_conflict(plan, cs.group_plan_fallback(plan)))
+        self.assertTrue(cs.group_plan_conflict(plan, "爽上班？这词儿用得。"))
+        self.assertTrue(cs.group_plan_conflict(plan, "那小林不是更得去，陪你们逛街要紧。"))
+        inclusion = state_at(5)
+        self.assertTrue(cs.group_plan_conflict(inclusion, "你排第二，姐姐第一。"))
+        self.assertTrue(cs.group_plan_conflict(inclusion, "行行行，带你一个，但逛街拎包归你。"))
+        self.assertFalse(cs.group_plan_conflict(inclusion, "你也想出嘛，问问能不能一起呗。"))
+        self.assertNotIn("姐姐第一", cs.render_group_window(plan))
+        next_plan = state_at(12)
+        self.assertEqual("reschedule", next_plan["group_plan"]["kind"])
+        self.assertIn("当前发言人提议下班再去", cs.render_support(next_plan))
+        self.assertEqual(10, next_plan["group_plan"]["schedule_turn"]["seq"])
+        self.assertFalse(cs.group_plan_conflict(next_plan, cs.group_plan_fallback(next_plan)))
+        self.assertTrue(cs.group_plan_conflict(next_plan, "下班终于解放了，本鱼懂。"))
+        unrelated = rows[:9] + [row(10, "甲", "你今天上班吗", target="BOT")]
+        other = cs.for_group_reply("7", unrelated, "你今天上班吗", speaker_id="甲", speaker_nick="甲", seq=10)
+        self.assertFalse(cs.group_plan_conflict(other, "我不用上班呀。"))
+
+    def test_live_plan_uses_recent_human_evidence_before_stored_group_facts(self):
+        import prompt_context_builder as builder
+
+        rows = [row(1, "乙", "陪你逛街"), row(2, "甲", "那我呢")]
+        state = cs.for_group_reply("7", rows, "那我呢", speaker_id="甲", speaker_nick="甲", seq=2)
+        memory = mock.Mock(return_value="以前说过要给你留名额。")
+        messages = []
+        builder.append_group_context_messages(
+            messages, text="那我呢", group_id="7", recall_q="那我呢", deep=False,
+            explicit_long=False, context_note="", dialogue_state=state, image_urls=[],
+            deps={"build_group_memory_context": memory, "dyn_facts_budget": lambda _: 500,
+                  "image_reference_intent": lambda _: False},
+        )
+        memory.assert_not_called()
+        self.assertIn("乙：陪你逛街", messages[0]["content"])
+
     def test_projection_keeps_speaker_addressee_and_source_separate(self):
         turn = row(2, "9", "你刚才说热", reply=1, target="BOT")
         old = row(1, "BOT", "今天热得离谱", bot=True, target="9")
@@ -215,6 +294,28 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SemanticBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_plan_repairs_off_topic_drafts_without_retrying_the_model(self):
+        import reply_policy
+        import reply_postprocess
+        from tingxian.hosted_reply import choose_reply
+
+        rows = [row(1, "乙", "陪你逛街"), row(2, "乙", "小林陪你"), row(3, "甲", "小林要爽上班")]
+        state = cs.for_group_reply("7", rows, rows[-1]["text"], speaker_id="甲", speaker_nick="甲", seq=3)
+        bad = "爽上班？我看是被工作掏空了。"
+        good = "那等小林下班再问问还能不能一起逛。"
+        self.assertEqual(good, choose_reply(
+            '{"a":"' + bad + '","b":"' + good + '"}', rows[-1]["text"], [], [], [], dialogue_state=state,
+        ))
+        model = mock.AsyncMock()
+        context = {"text": rows[-1]["text"], "group_id": "7", "directed": True,
+                   "call_model": model, "dialogue_state": state, "max_llm_rewrites": 0}
+        out, trace = await reply_postprocess.run(bad, context)
+        self.assertEqual(out, cs.group_plan_fallback(state))
+        self.assertIn("group_plan_conflict", trace["guards"])
+        out, _ = await reply_postprocess.run(reply_policy.NETWORK_ERROR, context)
+        self.assertEqual(out, reply_policy.NETWORK_ERROR)
+        model.assert_not_awaited()
+
     async def test_semantic_repair_is_rechecked_before_return(self):
         import qq_openclaw_bridge as b
         import dialogue_semantics as ds

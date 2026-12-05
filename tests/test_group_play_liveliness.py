@@ -73,7 +73,7 @@ class StickerTurnTests(unittest.TestCase):
 
 class ArbiterWordingTests(unittest.TestCase):
     def setUp(self):
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
         # 锚点用「她是群友」那句：以前锚在「你只判断是否有必要开口」上，
         # 而那句话本身在 11-08 被换掉了（问「有没有必要」，模型永远答没必要）。
         i = src.index('"她是这个群的群友')
@@ -97,14 +97,14 @@ class ArbiterWordingTests(unittest.TestCase):
 
 class CallerWiringTests(unittest.TestCase):
     def test_evaluation_passes_the_image_play_flag(self):
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
         i = src.index("candidate = cp.group_candidate(")
         block = src[i - 1200:i + 700]
         self.assertIn("allow_image_play", block, "调用方没把「憋久了可以接表情」传进去")
 
     def test_play_gate_is_visible_in_the_log(self):
         # 沉默的闸门必须能看见：跳过了要说为什么，接了要说走的是哪条
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
         self.assertIn("skip=%s", src)
 
 

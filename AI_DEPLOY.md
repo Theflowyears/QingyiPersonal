@@ -2,6 +2,8 @@
 
 把本文件连同仓库交给具备终端权限的 AI。目标是增量部署，不重装 NapCat/OpenClaw，不破坏已有 Flask、数据库或反向代理。
 
+> 说明：下文的 `qq-openclaw-bridge` 与 `/etc/qq-openclaw-bot.env` 面向从早期独立桥接升级的旧实例；新部署请优先使用 `launcher.py`、`config.env` 与 `qqbot.service`（见 [从零启动与备援配置](docs/DEPLOYMENT.md) 和 [日常运维](docs/OPERATIONS.md)）。
+
 ## 强制规则
 
 1. 修改前只读检查服务、环境文件、目标代码和磁盘空间。

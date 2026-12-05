@@ -123,7 +123,7 @@ class ArbiterFramingTests(unittest.TestCase):
     ANCHOR = '"她是这个群的群友，不是审核员。'
 
     def setUp(self):
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
         i = src.index(self.ANCHOR)
         self.prompt = src[i:i + 1100]
 
@@ -141,7 +141,7 @@ class ArbiterFramingTests(unittest.TestCase):
 
     def test_invalid_target_seq_does_not_eat_the_yes(self):
         # 模型说 true、seq 却指到窗口外：以前整票作废，她一句也不说
-        src = (ROOT / "bot" / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+        src = (ROOT / "bot" / "qq_bridge/group_activity.py").read_text(encoding="utf-8")
         self.assertIn("改接最新一条", src)
 
 

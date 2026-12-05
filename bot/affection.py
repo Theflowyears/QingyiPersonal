@@ -69,6 +69,10 @@ def _nicks_file():
 def _cooldown_file():
     return os.path.join(_dir(), "affection_cooldown.json")
 
+
+def _warmth_file():
+    return os.path.join(_dir(), "interaction_warmth.json")
+
 MIN_SCORE = -50
 MAX_SCORE = 100
 DAILY_CAP = 40          # 每个方向每天最多 ±40（算法兜底用；她本人说的不受此限）
@@ -88,12 +92,12 @@ for _kv in os.getenv("AFFECTION_SEED", "").split(","):
 
 # ── 加分：这些是在对她好 ────────────────────────────
 _PLUS = [
-    (re.compile(r"谢谢|谢啦|感谢你|辛苦了|麻烦你了"), 2, "道谢"),
-    (re.compile(r"可爱|好看|漂亮|真棒|厉害|牛逼|很强|好强|超强|太强|真强|画得好|唱得好"), 2, "夸她"),
+    (re.compile(r"谢谢|谢啦|感谢你|辛苦了|麻烦你了|帮大忙|多亏你|太感谢|谢了"), 2, "道谢"),
+    (re.compile(r"可爱|好看|漂亮|真棒|厉害|牛逼|很强|好强|超强|太强|真强|画得好|唱得好|聪明|机灵|懂事|贴心|靠谱|暖心|真好|好甜|最棒|真聪明|好乖"), 2, "夸她"),
     (re.compile(r"喜欢|爱你|想你|舍不得|抱抱|摸摸|亲亲"), 3, "亲近"),
     (re.compile(r"陪你|一起|咱们|我们"), 1, "一起做事"),
     (re.compile(r"记得|你上次|你之前说过|还记得"), 2, "记得她说过的话"),
-    (re.compile(r"别累着|休息|喝口水|早点睡|注意身体"), 3, "关心她"),
+    (re.compile(r"别累着|休息|喝口水|早点睡|注意身体|早安|晚安|注意保暖|多穿点|按时吃饭|吃饭了吗"), 3, "关心她"),
 ]
 
 # ── 扣分：这些是在伤她 ─────────────────────────────
@@ -228,6 +232,11 @@ def _mutation(text):
             if not m.group(2):
                 value = -abs(value) if m.group(1) in ('扣', '减', '降', '掉') else abs(value)
             return value, not bool(m.group(2)), clause[:100]
+        m_plus = re.search(r'(?:好感度?|亲密度)\s*[+＋]\s*(\d{1,2})\s*(?:分|点)?', clause)
+        if m_plus:
+            tail = clause[m_plus.end():]
+            if not tail or re.match(r'^(?:吧|啦|呀|啊|哦|呢|哼|，|,|$)', tail):
+                return abs(int(m_plus.group(1))), True, clause[:100]
         abstract = parse_abstract_delta(clause)
         if abstract and re.search(r'(?:一点|一些|点|些|回去|回来)(?:好感度?|亲密度)?(?:吧|啦|呀|啊|哦|呢|嘛|哼)*$', clause):
             return abstract
@@ -919,6 +928,48 @@ def judge_and_bump(uid, text, nick="", turn_id=''):
     return actual, "%s -> %.0f" % (reason, new_score)
 
 
+@_transaction
+def record_interaction(uid, *, directed=True, threshold=5):
+    """Record a genuine non-negative interaction; award +1/day after `threshold` turns."""
+    k = str(uid or "").strip()
+    if not directed or not k:
+        return 0.0
+    today = _today()
+    data = {}
+    try:
+        if os.path.isfile(_warmth_file()):
+            with open(_warmth_file(), encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        data = {}
+    entry = data.get(k)
+    if not isinstance(entry, dict) or entry.get("day") != today:
+        entry = {"day": today, "count": 0, "awarded": False}
+    entry["count"] = int(entry.get("count") or 0) + 1
+    award = 0.0
+    if not entry.get("awarded") and entry["count"] >= int(threshold):
+        entry["awarded"] = True
+        before = get(k)
+        after = bump(k, 1.0, "常来聊天")
+        award = max(0.0, after - before)
+    data[k] = entry
+    try:
+        os.makedirs(_dir(), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="warmth-", suffix=".tmp", dir=_dir())
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, _warmth_file())
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except Exception:
+        pass
+    return award
+
+
 def cooldown_status(uid=None):
     """给面板/调试看：当前冷却中的项。"""
     cd = _load_cd()
@@ -982,7 +1033,8 @@ def hint(uid, nick=""):
     t = tier(sc)
     who = ("「" + nick + "」") if nick else "这个人"
     body = _HINT.get(t) or _HINT["normal"]
-    head = ("\n\n【你对%s的好感】%s\n%s"
+    head = ("\n\n【你对%s的好感】%s\n%s\n"
+            "  若对方这轮确实让你觉得贴心、好笑或惹你不快，也可以顺口增减分（如「给你加一分」「扣你两分」），系统会自动记账。"
             % (who, _label(sc), body))
     if k not in d and k not in SEED:
         # 没打过交道的陌生人：只给真值，不编语气

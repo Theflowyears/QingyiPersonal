@@ -19,6 +19,7 @@ import threading
 import time
 import os
 import csv
+import gzip
 import hashlib
 import hmac
 import io
@@ -97,13 +98,22 @@ def _csv_safe(value):
 
 
 def db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=8)
     conn.row_factory = sqlite3.Row
+    for pragma in ("PRAGMA busy_timeout=8000", "PRAGMA synchronous=NORMAL"):
+        try:
+            conn.execute(pragma)
+        except sqlite3.Error:
+            pass
     return conn
 
 
 def init_db():
     conn = db()
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error:
+        pass
 
     conn.execute("""
     CREATE TABLE IF NOT EXISTS visits (
@@ -1134,6 +1144,16 @@ def receive_bot_status():
             os.unlink(temp_path)
     return jsonify(ok=True, received_at=data['received_at'])
 
+_COMPRESSIBLE_MIMES = frozenset({
+    'text/html',
+    'application/json',
+    'text/css',
+    'application/javascript',
+    'text/javascript',
+    'image/svg+xml',
+})
+
+
 @app.after_request
 def protect_admin_response(response):
     # 静态资源（console.css/js）例外：它们本来就该被浏览器缓存。
@@ -1145,6 +1165,23 @@ def protect_admin_response(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'same-origin'
+    if (
+        response.status_code == 200
+        and not response.direct_passthrough
+        and 'Content-Encoding' not in response.headers
+        and response.mimetype in _COMPRESSIBLE_MIMES
+        and 'gzip' in request.headers.get('Accept-Encoding', '').lower()
+    ):
+        body = response.get_data()
+        if len(body) >= 1024:
+            compressed = gzip.compress(body, compresslevel=6)
+            if len(compressed) < len(body):
+                response.set_data(compressed)
+                response.headers['Content-Encoding'] = 'gzip'
+                response.headers['Content-Length'] = str(len(compressed))
+                vary = response.headers.get('Vary', '')
+                if 'accept-encoding' not in vary.lower():
+                    response.headers.add('Vary', 'Accept-Encoding')
     return response
 
 def console_data(limit=6):

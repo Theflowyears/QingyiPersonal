@@ -93,12 +93,23 @@ def install(app,base):
     if app.extensions.get('bot_control_v4'):return
     app.extensions['bot_control_v4']=True
     dbpath=os.getenv('CEYLAN_CONTROL_DB','./data/bot_control.db')
+    ready_dbs=set()
     @contextmanager
     def db():
-        c=sqlite3.connect(dbpath,timeout=5);c.row_factory=sqlite3.Row
+        db_key=os.path.abspath(str(dbpath))
+        need_init=(db_key not in ready_dbs) or (not os.path.isfile(db_key)) or (os.path.getsize(db_key)==0)
+        c=sqlite3.connect(dbpath,timeout=8);c.row_factory=sqlite3.Row
+        for pragma in ('PRAGMA busy_timeout=8000','PRAGMA synchronous=NORMAL'):
+            try:c.execute(pragma)
+            except sqlite3.Error:pass
         try:
-            c.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, received REAL, payload TEXT)')
-            c.execute('CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, created REAL, expires REAL, payload TEXT, status TEXT, result TEXT)')
+            if need_init:
+                try:c.execute('PRAGMA journal_mode=WAL')
+                except sqlite3.Error:pass
+                c.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, received REAL, payload TEXT)')
+                c.execute('CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, created REAL, expires REAL, payload TEXT, status TEXT, result TEXT)')
+                c.commit()
+                ready_dbs.add(db_key)
             yield c
             c.commit()
             # The SQLite file does not exist until the first connection commits.

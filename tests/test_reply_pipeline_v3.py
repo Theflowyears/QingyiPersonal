@@ -176,6 +176,84 @@ class ReplyDeliveryAndIsolationTests(unittest.IsolatedAsyncioTestCase):
             ans = await b.ask_openclaw(key, "今晚干嘛呀？", speaker_id="880011", speaker_nick="测试")
         self.assertIn("港岛", ans)
 
+    async def test_latency_breakdown_reports_model_slot_wait_separately(self):
+        import asyncio
+        import contextlib
+        import io
+        import json
+        import time
+        import ceylan_runtime
+        import reply_latency
+
+        slot = asyncio.Semaphore(0)
+
+        @ceylan_runtime.limit_model
+        async def model():
+            return "正文"
+
+        with patch.object(ceylan_runtime, "MODEL_LIMIT", slot), \
+                reply_latency.track("group:123") as timing, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            timing.preparation_started = timing.arrival
+            token = reply_latency.model_timing.set(timing)
+            start = time.monotonic()
+            try:
+                asyncio.get_running_loop().call_later(0.01, slot.release)
+                self.assertEqual(await model(), "正文")
+            finally:
+                reply_latency.model_timing.reset(token)
+            timing.ready_at = time.monotonic()
+            timing.model = timing.ready_at - start
+            reply_latency.full_receipt("group", timing.arrival, "accepted")
+        event = json.loads(output.getvalue().splitlines()[-1].split(" ", 1)[1])
+        self.assertGreater(event["model_queue_ms"], 0)
+        self.assertLessEqual(event["generate_ms"], event["total_ms"])
+        self.assertEqual(event["trace_id"], timing.trace_id)
+        self.assertNotIn("123", event.values())
+
+    async def test_named_recall_searches_the_question_once_without_previous_topic_terms(self):
+        key = "private-user-880013"
+        self.addCleanup(b.histories.pop, key, None)
+        self.addCleanup(b._PENDING_DELIVERIES.pop, key, None)
+        text = "你还记得我提过冰可乐吗？"
+        with (
+            patch.object(b, "build_recall_query", return_value=text + " 上一轮在聊书架"),
+            patch.object(b, "call_openclaw", return_value="记得啊，你提过冰可乐。"),
+            patch.object(b, "save_histories"),
+            patch("memory_runtime.recall_for_turn", return_value={"status": "not_found"}) as recall,
+        ):
+            await b.ask_openclaw(key, text, speaker_id="880013", speaker_nick="测试")
+        recall.assert_called_once()
+        self.assertEqual((key, text), recall.call_args.args)
+        self.assertTrue(recall.call_args.kwargs["explicit"])
+
+    async def test_grounded_named_recall_uses_local_evidence_if_model_fails(self):
+        key = "private-user-880014"
+        self.addCleanup(b.histories.pop, key, None)
+        self.addCleanup(b._PENDING_DELIVERIES.pop, key, None)
+        selected = [{"id": "test", "kind": "reported", "source": "memory_runtime", "same_speaker": True,
+                     "root_source_ids": ["old-event"], "text": "我以前提过冰可乐。"}]
+        with (
+            patch.object(b, "call_openclaw", return_value=reply_policy.NETWORK_ERROR) as model,
+            patch.object(b, "save_histories"),
+            patch("memory_runtime.recall_for_turn", return_value={"status": "sufficient", "selected": selected}),
+        ):
+            result = await b.ask_openclaw(key, "你还记得我提过冰可乐吗？", speaker_id="880014", speaker_nick="测试")
+        self.assertEqual("记得呀，你提过冰可乐。", result)
+        model.assert_awaited_once()
+
+    async def test_expired_chat_uses_ingress_budget_before_calling_model(self):
+        import time
+        import reply_latency
+
+        key = "private-user-880012"
+        self.addCleanup(b.histories.pop, key, None)
+        with patch.object(b, "call_openclaw", return_value="这次不应调用") as model, \
+                reply_latency.track("chat", time.monotonic() - 4):
+            answer = await b.ask_openclaw(key, "今天在收拾书架。", speaker_id="880012", speaker_nick="测试")
+        self.assertTrue(reply_policy.is_degraded_reply(answer))
+        model.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,19 @@
 import re
 import time
 
+from group_thread import (
+    ACTIVITY as _ACTIVITY,
+    COSPLAY as _COSPLAY,
+    GROUP_SCHEDULE_CUE,
+    conflicts as _thread_conflicts,
+    fallback as _thread_fallback,
+    open_schedule as open_group_schedule,
+    render_support as _thread_support,
+    resolve_group_thread,
+)
+
+GROUP_WINDOW_SIZE = 30
+
 _CORRECTION = re.compile(
     r"我没(?:说|讲|要|有|让|叫)|我什么时候(?:说|讲|要)|别乱说|谁说的"
     r"|你(?:冤枉|错怪|误会)我|我不是那个意思|我明明(?:只是|就是|在|是)"
@@ -35,11 +48,12 @@ def project_turn(row, session_id="", self_id=""):
         targets.append(target)
     event_id = str(row.get("event_id") or row.get("message_id") or row.get("seq") or "")
     raw_text = str(row.get("text") or "")
+    scope = normalize_session(session_id)
     img_sum = str(row.get("image_summary") or row.get("image_desc") or "").strip()
     has_img = bool(row.get("image_urls") or "[图片]" in raw_text or "[CQ:image" in raw_text)
     return {
         "event_id": event_id, "message_id": str(row.get("message_id") or ""),
-        "session_id": normalize_session(session_id),
+        "session_id": scope,
         "speaker_id": str(self_id or "BOT") if bot else str(row.get("user_id") or ""),
         "speaker_role": "assistant" if bot else "human",
         "speaker_name": str(row.get("nickname") or row.get("nick") or row.get("speaker_name") or ""),
@@ -49,7 +63,7 @@ def project_turn(row, session_id="", self_id=""):
         "subject_ids": [], "text": raw_text,
         "image_summary": img_sum,
         "has_images": has_img,
-        "visibility": "group" if normalize_session(session_id).startswith("group:") else "private",
+        "visibility": "group" if scope.startswith("group:") else "private",
         "source_kind": "experienced" if bot else "reported",
         "delivery_status": row.get("delivery_status") or ("accepted" if bot else None),
         "seq": row.get("seq"),
@@ -105,24 +119,33 @@ def _topics(turns, session_id):
     return topics, assignments
 
 
-def for_group_reply(group_id, rows, text, *, speaker_id, speaker_nick, seq=None):
-    """Resolve the reply from its selected group row before matching text."""
+def for_group_reply(group_id, rows, text, *, speaker_id, speaker_nick, seq=None, aliases=None):
+    """Freeze the last 30 group events at the selected message."""
     rows = list(rows)
-    recent = [
-        row for row in reversed(rows)
-        if not row.get("is_bot") and str(row.get("user_id") or "") == str(speaker_id or "")
-    ]
-    target = next((row for row in recent if row.get("seq") is not None and
-                   str(row["seq"]) == str(seq)), None) if seq is not None else None
-    if target is None:
-        target = next((row for row in recent if str(row.get("text") or "") == str(text)), None)
-    if target is None:
+    target_index = next((
+        index for index in range(len(rows) - 1, -1, -1)
+        if not rows[index].get("is_bot")
+        and str(rows[index].get("user_id") or "") == str(speaker_id or "")
+        and (str(rows[index].get("seq")) == str(seq) if seq is not None
+             else str(rows[index].get("text") or "") == str(text))
+    ), None)
+    if target_index is not None:
+        target = rows[target_index]
+        rows = rows[max(0, target_index + 1 - GROUP_WINDOW_SIZE):target_index + 1]
+    else:
+        if seq is not None:
+            try:
+                limit = int(seq)
+                rows = [row for row in rows if str(row.get("seq")).isdigit() and int(row["seq"]) < limit]
+            except (TypeError, ValueError):
+                rows = []
+        rows = rows[-(GROUP_WINDOW_SIZE - 1):]
         target = {"user_id": speaker_id, "nickname": speaker_nick, "text": text,
                   "ts": time.time(), "event_id": "current:" + str(seq or len(rows)),
                   "seq": seq, "is_bot": False, "at_targets": []}
     self_id = str(target.get("self_id") or
                   next((row.get("self_id") for row in reversed(rows) if row.get("self_id")), "BOT"))
-    return analyze("group:" + str(group_id), rows, target, self_id=self_id)
+    return analyze("group:" + str(group_id), rows, target, self_id=self_id, aliases=aliases)
 
 
 def for_private_reply(session, history, text, *, speaker_id, speaker_nick, bot_name, version=None):
@@ -200,11 +223,14 @@ def resolve_focus(turns, current, self_id=""):
     recent_human_texts = " ".join(
         str(t.get("text") or "") for t in window[-5:] if t.get("speaker_role") != "assistant"
     )
-    has_ref_cue = bool(_THIRD_PARTY_REF_RE.search(cur_text) or _THIRD_PARTY_REF_RE.search(recent_human_texts))
+    cur_is_media = current.get("has_images") and not re.sub(
+        r"\[(?:图片|表情|动画表情)\]|\[CQ:image[^\]]*\]|\s+", "", cur_text)
+    short_reaction = len(cur_text.strip(" ！？!?。~～")) <= 4
+    has_ref_cue = bool(_THIRD_PARTY_REF_RE.search(cur_text) or
+                       (short_reaction and _THIRD_PARTY_REF_RE.search(recent_human_texts)))
     # Active group burst following an image from humans (before any bot turn replied)
-    unreplied_media = bool(recent_media) and not any(
-        t.get("speaker_role") == "assistant" and str(t.get("event_id") or "") > str(recent_media.get("event_id") or "")
-        for t in window[-4:]
+    unreplied_media = bool(recent_media and cur_is_media) and not any(
+        t.get("speaker_role") == "assistant" for t in window[idx + 1:]
     )
     self_insert_risk = (not addressed_to_bot) and bool(has_ref_cue or unreplied_media)
 
@@ -226,7 +252,16 @@ def resolve_focus(turns, current, self_id=""):
     }
 
 
-def analyze(session_id, rows, target, *, self_id="", now=None):
+def group_plan_conflict(state, answer):
+    plan = state.get("group_plan") or {}
+    return _thread_conflicts(plan, answer) if plan else False
+
+
+def group_plan_fallback(state):
+    return _thread_fallback(state["group_plan"])
+
+
+def analyze(session_id, rows, target, *, self_id="", now=None, aliases=None):
     session_id = normalize_session(session_id)
     rows = list(rows or [])
     raw_pairs = []
@@ -247,7 +282,7 @@ def analyze(session_id, rows, target, *, self_id="", now=None):
             if not turn['addressee_ids']:
                 turn['addressee_ids'] = [source['speaker_id']]
     by_event = {r['event_id']: r for r in turns if r['event_id']}
-    current = project_turn(target, session_id, self_id)
+    current = target_projected if target_projected is not None else project_turn(target, session_id, self_id)
     if not current["event_id"] and target_projected is not None:
         current = target_projected
     elif not current["event_id"]:
@@ -310,18 +345,28 @@ def analyze(session_id, rows, target, *, self_id="", now=None):
             correction.update(status="ambiguous", predicate=predicate)
     topics, assignments = _topics(turns, session_id)
     chosen=next(t for t in topics if t['topic_id']==assignments[current['event_id']])
-    participants=chosen['participant_ids']
-    entities=sorted(chosen['terms'])[:16]
+    group_plan = (resolve_group_thread(turns, current, self_id=str(self_id or "BOT"), aliases=aliases)
+                  if session_id.startswith("group:") and turns[-1] is current else {})
+    participants = group_plan.get('participant_ids') or chosen['participant_ids']
+    topic_event_ids = group_plan.get('event_ids') or chosen['event_ids']
+    # A mistaken older assistant reply can stay visible as context, but its
+    # wording must not become new evidence or retrieval terms.
+    import text_tokens
+    topic_ids = set(topic_event_ids)
+    entities = sorted({word for row in turns
+                       if row['event_id'] in topic_ids and row['speaker_role'] == 'human'
+                       for word in text_tokens.tokens(row['text']) if len(word) >= 2})[:16]
     topic_id=chosen['topic_id']
     focus = resolve_focus(turns, current, self_id=self_id)
-    return {"session_id": session_id, "turn": current, "turns": turns,
+    return {"session_id": session_id, "turn": current, "turns": turns, "group_plan": group_plan,
+            "self_id": str(self_id or "BOT"),
             "referenced_events": referenced, "last_assistant_turn": last_bot,
             "claims": claims, "correction": correction, "focus": focus,
             'active_topics':[{'topic_id':t['topic_id'],'event_ids':t['event_ids'],
                               'participant_ids':t['participant_ids'],'last_active_at':t['last_active_at']}
                              for t in topics[-4:]],
             "topic": {"topic_id": topic_id, "participant_ids": participants,
-                      'event_ids':chosen['event_ids'],
+                      'event_ids':topic_event_ids,
                       "entities": entities, "last_active_at": now or time.time(),
                       "open_question": current["text"] if current["text"].endswith(("?", "？")) else ""}}
 
@@ -363,7 +408,7 @@ def pack_context(state, *, max_turns=16):
                 break
             selected[eid] = row
 
-    return sorted(selected.values(), key=lambda r: (float(r.get("occurred_at") or 0), str(r["event_id"])))
+    return [row for row in turns if row["event_id"] in selected]
 
 
 def _format_turn_text(turn):
@@ -403,6 +448,46 @@ def render_dialogue_stream(state, *, max_turns=16):
     return "\n".join(lines)
 
 
+def render_group_window(state, *, full_turns=GROUP_WINDOW_SIZE):
+    """Render the same live window for candidate selection and generation."""
+    turns = state["turns"][-GROUP_WINDOW_SIZE:]
+    current_id = state["turn"]["event_id"]
+    names = {turn["speaker_id"]: (turn["speaker_name"] or "群友") for turn in turns
+             if turn["speaker_role"] != "assistant"}
+    names[state["self_id"]] = "你"
+    plan = state.get("group_plan") or {}
+    for uid, display in ((plan.get("companion_id"), plan.get("subject")),
+                         (plan.get("beneficiary_id"), plan.get("beneficiary"))):
+        if uid and display:
+            names[uid] = display
+    by_id = {turn["event_id"]: turn for turn in turns}
+    lines = []
+    for position, turn in enumerate(turns):
+        speaker = names[turn["speaker_id"]]
+        prefix = f"#{turn['seq']} " if turn["seq"] is not None else ""
+        if turn["event_id"] == current_id:
+            prefix += "【当前】"
+        if turn["occurred_at"]:
+            elapsed = int(float(state["turn"]["occurred_at"] or 0) - float(turn["occurred_at"]))
+            if elapsed >= 60:
+                prefix += f"（{elapsed // 60}分钟前）"
+        addressees = "、".join(dict.fromkeys(names.get(uid, "另一位群友") for uid in turn["addressee_ids"]))
+        quoted = by_id.get(turn["reply_to_event_id"])
+        if quoted and quoted["seq"] is not None:
+            addressees = f"{addressees}（回 #{quoted['seq']}）"
+        body = ("（先前已发过的回复）" if state.get("group_plan") and turn["speaker_role"] == "assistant"
+                else " ".join(_format_turn_text(turn).split()))
+        cap = 140 if position >= len(turns) - full_turns else 72
+        if len(body) > cap and turn["event_id"] != current_id:
+            body = body[:cap - 36] + "…" + body[-35:]
+        lines.append(f"{prefix}{speaker}{' → ' + addressees if addressees else ''}：{body}")
+    if plan.get("cosplay") or (not plan and any(
+            _COSPLAY.search(turn["text"]) and _ACTIVITY.search(turn["text"])
+            for turn in turns if turn["speaker_role"] == "human")):
+        lines.append("活动用语提示：这段对话里的「出 C」是出 cos。")
+    return "\n".join(lines)
+
+
 def render_support(state):
     correction = state.get("correction") or {}
     if correction.get("status") == "supported_correction":
@@ -416,6 +501,9 @@ def render_support(state):
     if correction.get("status") == "ambiguous":
         return ("【本轮事实与纠错 · 高于语气】\n纠正所指尚不明确。不要认定对方理亏；"
                 "必要时只简短确认，不能补造旧发言。")
+    plan = state.get("group_plan") or {}
+    if plan:
+        return "【本轮话题与人物】\n" + _thread_support(plan)
     claims = state.get("claims") or []
     hot = [c for c in claims if c["predicate"] == "complain_hot" and c["polarity"] != "negative"]
     sun = [c for c in claims if c["predicate"] == "sunny"]

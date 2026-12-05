@@ -247,7 +247,7 @@ class ReceiptWiringTests(unittest.TestCase):
         self.b._handle_api_reply({"echo": "act-nope", "retcode": 0})
 
     def test_send_paths_call_record_action(self):
-        with open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with open(os.path.join(BOT, "qq_bridge/delivery.py"), encoding="utf-8") as f:
             src = f.read()
         # 发出去的每条消息都要在账上留下一笔，并且带上触发它的那几件事。
         # 记账本身收进了 _record_outbound：以前各条发话路径各自写一遍
@@ -255,7 +255,7 @@ class ReceiptWiringTests(unittest.TestCase):
         self.assertIn("_sm.record_action(kind, state=\"generated\"", src)
         for sig in ("async def send_group_msg", "async def send_private_msg"):
             seg = src[src.index(sig):]
-            seg = seg[:seg.index("async with send_lock")]
+            seg = seg[:seg.index("\nasync def ")]
             self.assertIn("_record_outbound(", seg, sig)
             self.assertIn("evidence=_ev", seg, sig)
             self.assertIn('"act-" + _aid', seg, sig)
@@ -287,12 +287,13 @@ class InboundEventWiringTests(unittest.TestCase):
         self.b.group_message_cache.clear()
 
     def test_group_and_private_messages_are_recorded(self):
-        with open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with open(os.path.join(BOT, "qq_bridge/group_context.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"group_message"', src)
-        self.assertIn('"private_message"', src)
-        # 去重键：群优先 message_id（重放不会变），私聊同理
         self.assertIn('g:%s:mid:%s', src)
+        with open(os.path.join(BOT, "qq_bridge/private_ingress.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"private_message"', src)
         self.assertIn('dedupe="p:%s:%s"', src)
 
     def test_inbound_replays_do_not_duplicate(self):

@@ -1,7 +1,7 @@
 """Bounded concurrency and block-list safeguards for the existing bridge."""
 import asyncio
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import wraps
 import inspect
 import json
@@ -14,6 +14,7 @@ from project_config import BLOCKED_GROUP_IDS
 BLOCKED = set(BLOCKED_GROUP_IDS)
 NAMESPACE = {}
 MODEL_LIMIT = asyncio.Semaphore(max(1,min(8,int(os.getenv('CEYLAN_MODEL_CONCURRENCY','2')))))
+RECOVERY_MODEL_LIMIT = asyncio.Semaphore(1)
 MAX_PENDING = max(8,min(512,int(os.getenv('CEYLAN_MAX_PENDING','128'))))
 EXTRA_TASKS = set()
 LOCKS = {}
@@ -75,8 +76,21 @@ def state_io(fn):
 def limit_model(fn):
     @wraps(fn)
     async def wrapper(*args,**kwargs):
-        async with MODEL_LIMIT:
-            return await fn(*args,**kwargs)
+        from reply_latency import current, model_timing
+
+        timing = model_timing.get()
+        started = time.monotonic() if timing is not None else None
+        turn = current()
+        async with (RECOVERY_MODEL_LIMIT if turn is not None and turn.recovering else nullcontext()):
+            try:
+                await MODEL_LIMIT.acquire()
+            finally:
+                if timing is not None:
+                    timing.model_wait += time.monotonic() - started
+            try:
+                return await fn(*args,**kwargs)
+            finally:
+                MODEL_LIMIT.release()
     return wrapper
 
 
@@ -300,7 +314,7 @@ async def periodic_snapshot():
             pass
         try:
             _ns = globals().get('NAMESPACE') or _mod.__dict__.get('NAMESPACE') or {}
-            _pmr = _ns.get('process_memory_requests') if isinstance(_ns, dict) else None
+            _pmr = _ns.get('process_memory_requests')
             if _pmr:
                 await _pmr()
         except Exception as e:
@@ -315,6 +329,19 @@ async def periodic_snapshot():
 def mark_patrol():
     global LAST_PATROL
     LAST_PATROL=time.strftime('%Y-%m-%dT%H:%M:%S%z')
+
+
+async def warm_reply_runtime():
+    try:
+        import text_tokens
+        text_tokens.tokens("中文分词")
+    except Exception as exc:
+        print('[启动] 分词预热失败 ' + type(exc).__name__, flush=True)
+    try:
+        import llm_router
+        await llm_router._client()
+    except Exception as exc:
+        print('[启动] 模型连接池初始化失败 ' + type(exc).__name__, flush=True)
 
 
 async def run_bridge(ns):
@@ -334,6 +361,7 @@ async def run_bridge(ns):
     # Deployment backs up both state files before this filtered persistence.
     ns['save_periodic_state']()
     ns['save_group_memory_state']()
+    await warm_reply_runtime()
 
     # 状态快照、生活线与独立常驻直连通道在 OneBot 连接之外启动，即使 QQ 断开也不停摆。
     asyncio.create_task(periodic_snapshot())

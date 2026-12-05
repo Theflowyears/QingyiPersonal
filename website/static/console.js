@@ -159,7 +159,7 @@
     overview: loadOverview, qingyi: loadQingyi, persona: loadPersona, memory: loadMemory,
     advanced: function(){ bindAdvanced(); loadAdvanced(); },
     models: function(){ loadModels(); loadAsr(); }, style: function(){ loadStyle(); loadHuman(); loadTools(); loadDraws(); loadCost(); }, monitor: loadMonitor,
-    emojis: loadEmojis, visits: loadVisits
+    emojis: loadEmojis, visits: loadVisits, training: loadTraining
   };
 
   var navigation = document.querySelector('.side');
@@ -2431,6 +2431,7 @@
   function startWhisperPoll(){
     if(WHISPER_TIMER) return;
     WHISPER_TIMER = setInterval(function(){
+      if(document.hidden) return;
       if(STATE.view === 'persona') loadWishes();
     }, 5000);
   }
@@ -3056,6 +3057,7 @@
       stopAutoRefresh();
       // 二维码约 2 分钟过期，每 45 秒换一张，避免扫到已失效的
       _qrTimer = setInterval(function(){
+        if(document.hidden) return;
         checkQrStatus();
         var st = $('qr-state');
         if(st && /未登录/.test(st.textContent)) loadQr();
@@ -3122,7 +3124,10 @@
 
       // 顶栏状态灯：每 30 秒刷一次（不在弹层里也更新）
       checkQrStatus();
-      setInterval(checkQrStatus, 30000);
+      setInterval(function(){
+        if(document.hidden) return;
+        checkQrStatus();
+      }, 30000);
     });
 
     window._qrCheck = checkQrStatus;
@@ -4540,6 +4545,317 @@
     }).join('');
   }
 
+  /* ---------- group-thread human annotation & training ---------- */
+  var _gtBound = false;
+  var _gtTracesCache = [];
+  var _gtAnnsCache = [];
+
+  function gtSwitchTab(tab){
+    document.querySelectorAll('#view-training [data-gt-tab]').forEach(function(b){
+      b.classList.toggle('on', b.dataset.gtTab === tab);
+    });
+    document.querySelectorAll('#view-training .gt-panel').forEach(function(p){
+      p.classList.toggle('on', p.id === 'gt-panel-' + tab);
+    });
+  }
+
+  function _gtMsg(text, isErr){
+    var el = $('gt-status-msg');
+    if(el){ el.textContent = String(text || ''); el.style.color = isErr ? 'var(--error, #f87171)' : ''; }
+  }
+
+  async function _gtPost(subpath, payload, method){
+    var csrf = await csrfToken();
+    return raw('/admin/api/bot/group-thread/' + subpath, {
+      method: method || 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: payload !== undefined ? JSON.stringify(payload) : undefined
+    });
+  }
+
+  async function _gtLoadOverview(){
+    var d = await api('group-thread/overview');
+    if(!d || !d.ok) return;
+    if($('gt-stat-traces')) $('gt-stat-traces').textContent = num(d.traces_total, 0);
+    if($('gt-stat-flagged')) $('gt-stat-flagged').textContent = num(d.traces_flagged, 0);
+    if($('gt-stat-anns')) $('gt-stat-anns').textContent = num(d.annotations_total, 0);
+    var ev = d.evaluation || {};
+    if($('gt-stat-acc')) $('gt-stat-acc').textContent = ev.total ? Math.round(num(ev.accuracy, 0) * 100) + '%' : '--';
+    if($('gt-stat-acc-f')) $('gt-stat-acc-f').textContent = ev.total ? ('通过 ' + ev.passed + ' / ' + ev.total) : '尚无标注样本';
+  }
+
+  function _gtFormatPlanBadge(p){
+    if(!p || !p.kind) return '<span class="tag">无绑定</span>';
+    var parts = [p.kind];
+    if(p.subject) parts.push('同行:' + p.subject);
+    if(p.beneficiary) parts.push('被陪:' + p.beneficiary);
+    if(p.activity_name) parts.push((p.cosplay ? '出C ' : '') + p.activity_name);
+    if(p.schedule) parts.push('状态:' + p.schedule);
+    return '<span class="tag ok">' + esc(parts.join(' · ')) + '</span>';
+  }
+
+  function _gtLoadTraceIntoEditor(trace){
+    if(!trace) return;
+    var lines = (trace.turns || []).map(function(t){
+      var prefix = '[' + (t.seq != null ? t.seq : '?') + '] ' + (t.nickname || t.user_id || '?');
+      if(t.reply_to) prefix += '(回#' + t.reply_to + ')';
+      return prefix + ': ' + (t.text || '');
+    }).join('\n');
+    if($('gt-raw-text')) $('gt-raw-text').value = lines;
+    if($('gt-ann-id')) $('gt-ann-id').value = '';
+    if($('gt-ann-trace-id')) $('gt-ann-trace-id').value = trace.id || '';
+    var last = (trace.turns || []).slice(-1)[0] || {};
+    if($('gt-ann-title')) $('gt-ann-title').value = (last.text || '').slice(0, 40) || (trace.id || '');
+    var p = trace.plan || {};
+    if($('gt-ann-kind')) $('gt-ann-kind').value = p.kind || '';
+    if($('gt-ann-subject')) $('gt-ann-subject').value = p.subject || '';
+    if($('gt-ann-beneficiary')) $('gt-ann-beneficiary').value = p.beneficiary || '';
+    if($('gt-ann-activity')) $('gt-ann-activity').value = p.activity_name || '';
+    if($('gt-ann-schedule')) $('gt-ann-schedule').value = p.schedule || '';
+    if($('gt-ann-cosplay')) $('gt-ann-cosplay').checked = !!p.cosplay;
+    if($('gt-test-draft')) $('gt-test-draft').value = trace.final_reply || '';
+    gtSwitchTab('editor');
+    _gtMsg('已载入轨迹 ' + (trace.id || '') + '，请核对或修正标注');
+  }
+
+  async function _gtLoadTraces(){
+    var flagged = $('gt-traces-flagged') && $('gt-traces-flagged').checked ? '1' : '0';
+    var d = await api('group-thread/traces', 'GET', null, { limit: 50, flagged: flagged });
+    var box = $('gt-traces-list');
+    if(!box) return;
+    if(!d || !d.ok){ box.innerHTML = '<div class="empty">轨迹读取失败</div>'; return; }
+    _gtTracesCache = d.traces || [];
+    if(!_gtTracesCache.length){
+      box.innerHTML = '<div class="empty">暂无符合条件的群聊识别轨迹（群聊触发人物/活动识别后会自动出现在这里）</div>';
+      return;
+    }
+    box.innerHTML = _gtTracesCache.map(function(tr, idx){
+      var lines = (tr.turns || []).slice(-6).map(function(t){
+        return '<div>#' + esc(t.seq) + ' <b>' + esc(t.nickname || t.user_id) + '</b>：' + esc(t.text) + '</div>';
+      }).join('');
+      var flagTag = tr.flagged ? '<span class="tag warn">触发纠错</span>' : '';
+      var statusTag = tr.review_status && tr.review_status !== 'unreviewed' ? '<span class="tag">' + esc(tr.review_status) + '</span>' : '';
+      return '<div class="gt-card">' +
+        '<div class="gt-card-head"><div class="gt-badges">' + _gtFormatPlanBadge(tr.plan) + flagTag + statusTag +
+        '<small class="hint">群 ' + esc(tr.group_id || '-') + ' · ' + esc(num(tr.elapsed_ms, 0)) + 'ms</small></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button class="btn mini primary" type="button" data-gt-use="' + idx + '">载入标注器</button>' +
+        '<button class="btn mini" type="button" data-gt-ok="' + esc(tr.id) + '">标为正确</button>' +
+        '</div></div>' +
+        '<div class="gt-lines">' + lines + '</div>' +
+        (tr.final_reply ? '<div class="hint">实发回复：' + esc(tr.final_reply) + '</div>' : '') +
+        '</div>';
+    }).join('');
+    box.querySelectorAll('[data-gt-use]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var tr = _gtTracesCache[Number(btn.dataset.gtUse)];
+        _gtLoadTraceIntoEditor(tr);
+      });
+    });
+    box.querySelectorAll('[data-gt-ok]').forEach(function(btn){
+      btn.addEventListener('click', async function(){
+        var r = await _gtPost('traces/' + encodeURIComponent(btn.dataset.gtOk) + '/status', { status: 'verified' });
+        if(r && r.ok){ toast('已标记为正确'); _gtLoadTraces(); _gtLoadOverview(); }
+      });
+    });
+  }
+
+  async function _gtLoadAnns(){
+    var d = await api('group-thread/annotations');
+    var box = $('gt-ann-list');
+    if(!box) return;
+    if(!d || !d.ok){ box.innerHTML = '<div class="empty">读取标注失败</div>'; return; }
+    _gtAnnsCache = d.annotations || [];
+    if(!_gtAnnsCache.length){ box.innerHTML = '<div class="empty">尚无人工标注样本</div>'; return; }
+    box.innerHTML = _gtAnnsCache.map(function(ann, idx){
+      var exp = ann.expected || {};
+      var label = exp.kind ? (exp.kind + ' · ' + (exp.subject || '-') + '→' + (exp.beneficiary || '-') + ' · ' + (exp.activity_name || '-')) : '无绑定(空)';
+      return '<div class="gt-card"><div class="gt-card-head">' +
+        '<div><b>' + esc(ann.title || ann.id) + '</b> <span class="tag ok">' + esc(label) + '</span></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button class="btn mini" type="button" data-gt-edit="' + idx + '">编辑</button>' +
+        '<button class="btn mini danger" type="button" data-gt-del="' + esc(ann.id) + '">删除</button>' +
+        '</div></div>' +
+        (ann.note ? '<div class="hint">备注：' + esc(ann.note) + '</div>' : '') +
+        '</div>';
+    }).join('');
+    box.querySelectorAll('[data-gt-edit]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var ann = _gtAnnsCache[Number(btn.dataset.gtEdit)];
+        if(!ann) return;
+        var lines = (ann.turns || []).map(function(t){
+          var prefix = '[' + (t.seq != null ? t.seq : '?') + '] ' + (t.nickname || t.user_id || '?');
+          if(t.reply_to) prefix += '(回#' + t.reply_to + ')';
+          return prefix + ': ' + (t.text || '');
+        }).join('\n');
+        if($('gt-raw-text')) $('gt-raw-text').value = lines;
+        if($('gt-ann-id')) $('gt-ann-id').value = ann.id || '';
+        if($('gt-ann-trace-id')) $('gt-ann-trace-id').value = ann.trace_id || '';
+        if($('gt-ann-title')) $('gt-ann-title').value = ann.title || '';
+        var exp = ann.expected || {};
+        if($('gt-ann-kind')) $('gt-ann-kind').value = exp.kind || '';
+        if($('gt-ann-subject')) $('gt-ann-subject').value = exp.subject || '';
+        if($('gt-ann-beneficiary')) $('gt-ann-beneficiary').value = exp.beneficiary || '';
+        if($('gt-ann-activity')) $('gt-ann-activity').value = exp.activity_name || '';
+        if($('gt-ann-schedule')) $('gt-ann-schedule').value = exp.schedule || '';
+        if($('gt-ann-cosplay')) $('gt-ann-cosplay').checked = !!exp.cosplay;
+        var okDraft = (ann.draft_checks || []).find(function(x){ return !x.should_conflict; });
+        var badDraft = (ann.draft_checks || []).find(function(x){ return x.should_conflict; });
+        if($('gt-ann-draft-ok')) $('gt-ann-draft-ok').value = (okDraft && okDraft.draft) || ann.ideal_reply || '';
+        if($('gt-ann-draft-bad')) $('gt-ann-draft-bad').value = (badDraft && badDraft.draft) || '';
+        if($('gt-ann-note')) $('gt-ann-note').value = ann.note || '';
+        gtSwitchTab('editor');
+      });
+    });
+    box.querySelectorAll('[data-gt-del]').forEach(function(btn){
+      btn.addEventListener('click', async function(){
+        var r = await _gtPost('annotations/' + encodeURIComponent(btn.dataset.gtDel), undefined, 'DELETE');
+        if(r && r.ok){ toast('已删除样本'); _gtLoadAnns(); _gtLoadOverview(); }
+      });
+    });
+  }
+
+  async function _gtLoadRules(){
+    var d = await api('group-thread/rules');
+    if(!d || !d.ok || !d.rules) return;
+    var r = d.rules;
+    if($('gt-rule-acts')) $('gt-rule-acts').value = (r.extra_activities || []).join('\n');
+    if($('gt-rule-cues')) $('gt-rule-cues').value = (r.extra_schedule_cues || []).join('\n');
+    if($('gt-rule-notnames')) $('gt-rule-notnames').value = (r.extra_not_names || []).join('\n');
+    var pairs = Object.keys(r.activity_aliases || {}).map(function(k){ return k + '=' + r.activity_aliases[k]; });
+    if($('gt-rule-aliases')) $('gt-rule-aliases').value = pairs.join('\n');
+  }
+
+  async function _gtRunEval(){
+    var d = await api('group-thread/evaluate');
+    if(!d || !d.ok) return;
+    if($('gt-eval-summary')){
+      $('gt-eval-summary').textContent = '共 ' + d.total + ' 条｜通过 ' + d.passed + ' 条｜失败 ' + d.failed +
+        ' 条｜准确率 ' + Math.round(num(d.accuracy, 0) * 100) + '%';
+    }
+    var det = $('gt-eval-details');
+    if(det){
+      var fails = (d.items || []).filter(function(x){ return !x.ok; });
+      if(!fails.length){
+        det.innerHTML = d.total ? '<div class="msg success">全部标注样本 100% 通过！</div>' : '';
+      }else{
+        det.innerHTML = fails.map(function(it){
+          return '<div class="gt-card"><div class="gt-card-head"><b>' + esc(it.title || it.id) +
+            '</b><span class="tag warn">' + esc(it.reason) + '</span></div>' +
+            '<div class="hint">期望：' + esc(JSON.stringify(it.expected)) + '</div>' +
+            '<div class="hint">实际：' + esc(JSON.stringify(it.actual)) + '</div></div>';
+        }).join('');
+      }
+    }
+    _gtLoadOverview();
+  }
+
+  function _gtBind(){
+    if(_gtBound) return;
+    _gtBound = true;
+    document.querySelectorAll('#view-training [data-gt-tab]').forEach(function(btn){
+      btn.addEventListener('click', function(){ gtSwitchTab(btn.dataset.gtTab); });
+    });
+    if($('gt-traces-refresh')) $('gt-traces-refresh').addEventListener('click', _gtLoadTraces);
+    if($('gt-traces-flagged')) $('gt-traces-flagged').addEventListener('change', _gtLoadTraces);
+    if($('gt-anns-refresh')) $('gt-anns-refresh').addEventListener('click', _gtLoadAnns);
+    if($('gt-run-eval')) $('gt-run-eval').addEventListener('click', _gtRunEval);
+    if($('gt-fill-example')) $('gt-fill-example').addEventListener('click', function(){
+      if($('gt-raw-text')) $('gt-raw-text').value =
+        '[1] 群友 @五月: 让阿衍晚上陪五月去吃火锅\n[2] 阿衍(回#1): 我今晚得加班\n[3] 群友: 那就下班再吃火锅呗';
+      if($('gt-test-draft')) $('gt-test-draft').value = '好耶，阿衍忙完加班再去陪五月吃火锅！';
+    });
+    if($('gt-run-preview')) $('gt-run-preview').addEventListener('click', async function(){
+      var rawText = $('gt-raw-text') ? $('gt-raw-text').value : '';
+      var draft = $('gt-test-draft') ? $('gt-test-draft').value : '';
+      var r = await _gtPost('preview', { raw_text: rawText, draft: draft });
+      var out = $('gt-preview-out');
+      if(!out) return;
+      if(!r || !r.ok){ out.textContent = '试跑失败：' + ((r && r.error) || '请检查输入格式'); return; }
+      var lines = [
+        '耗时：' + r.elapsed_ms + ' ms | 自动起哄触发：' + (r.open_schedule ? '是' : '否'),
+        '识别结果：' + JSON.stringify(r.plan || {}, null, 2),
+      ];
+      if(r.support) lines.push('注入提示词摘要：\n' + r.support);
+      if(r.fallback) lines.push('兜底回复示例：' + r.fallback);
+      if(r.draft_conflict !== null && r.draft_conflict !== undefined){
+        lines.push('草稿校验结果：' + (r.draft_conflict ? '❌ 判定冲突/将被拦截改写' : '✅ 放行（符合人物与话题绑定）'));
+      }
+      out.textContent = lines.join('\n\n');
+    });
+    if($('gt-reset-ann')) $('gt-reset-ann').addEventListener('click', function(){
+      ['gt-ann-id','gt-ann-trace-id','gt-ann-title','gt-ann-subject','gt-ann-beneficiary',
+       'gt-ann-activity','gt-ann-schedule','gt-ann-draft-ok','gt-ann-draft-bad','gt-ann-note'].forEach(function(id){
+        if($(id)) $(id).value = '';
+      });
+      if($('gt-ann-kind')) $('gt-ann-kind').value = '';
+      if($('gt-ann-cosplay')) $('gt-ann-cosplay').checked = false;
+    });
+    if($('gt-save-ann')) $('gt-save-ann').addEventListener('click', async function(){
+      var draftChecks = [];
+      var dOk = $('gt-ann-draft-ok') ? $('gt-ann-draft-ok').value.trim() : '';
+      var dBad = $('gt-ann-draft-bad') ? $('gt-ann-draft-bad').value.trim() : '';
+      if(dOk) draftChecks.push({ draft: dOk, should_conflict: false });
+      if(dBad) draftChecks.push({ draft: dBad, should_conflict: true });
+      var payload = {
+        id: $('gt-ann-id') ? $('gt-ann-id').value.trim() : '',
+        trace_id: $('gt-ann-trace-id') ? $('gt-ann-trace-id').value.trim() : '',
+        title: $('gt-ann-title') ? $('gt-ann-title').value.trim() : '',
+        raw_text: $('gt-raw-text') ? $('gt-raw-text').value : '',
+        expected: {
+          kind: $('gt-ann-kind') ? $('gt-ann-kind').value : '',
+          subject: $('gt-ann-subject') ? $('gt-ann-subject').value.trim() : '',
+          beneficiary: $('gt-ann-beneficiary') ? $('gt-ann-beneficiary').value.trim() : '',
+          activity_name: $('gt-ann-activity') ? $('gt-ann-activity').value.trim() : '',
+          schedule: $('gt-ann-schedule') ? $('gt-ann-schedule').value.trim() : '',
+          cosplay: !!($('gt-ann-cosplay') && $('gt-ann-cosplay').checked),
+        },
+        draft_checks: draftChecks,
+        ideal_reply: dOk,
+        note: $('gt-ann-note') ? $('gt-ann-note').value.trim() : '',
+      };
+      var r = await _gtPost('annotations', payload);
+      if(r && r.ok){
+        toast('标注样本已保存');
+        _gtMsg('已保存：' + (r.annotation.title || r.annotation.id));
+        _gtLoadAnns();
+        _gtLoadOverview();
+      }else{
+        _gtMsg('保存失败：' + ((r && r.error) || '未知错误'), true);
+      }
+    });
+    if($('gt-save-rules')) $('gt-save-rules').addEventListener('click', async function(){
+      var splitLines = function(id){
+        var v = $(id) ? $(id).value : '';
+        return v.split(/\r?\n/).map(function(x){ return x.trim(); }).filter(Boolean);
+      };
+      var aliasMap = {};
+      splitLines('gt-rule-aliases').forEach(function(line){
+        var idx = line.indexOf('=');
+        if(idx > 0){
+          var k = line.slice(0, idx).trim(), val = line.slice(idx + 1).trim();
+          if(k && val) aliasMap[k] = val;
+        }
+      });
+      var r = await _gtPost('rules', {
+        extra_activities: splitLines('gt-rule-acts'),
+        extra_schedule_cues: splitLines('gt-rule-cues'),
+        extra_not_names: splitLines('gt-rule-notnames'),
+        activity_aliases: aliasMap,
+      });
+      if(r && r.ok){
+        toast('词典规则已热更新');
+        _gtMsg('词典规则已保存并热生效');
+        _gtLoadOverview();
+      }
+    });
+  }
+
+  async function loadTraining(){
+    _gtBind();
+    await Promise.all([_gtLoadOverview(), _gtLoadTraces(), _gtLoadAnns(), _gtLoadRules()]);
+  }
+
   /* ---------- observer read-only ---------- */
   // 服务端门禁才是权威；这里只是让观察员点保存时立刻得到人话提示，
   // 而不是等一个 403 回来再猜。角色从 /admin/api/me 读，横幅由后端同一会话决定。
@@ -4704,6 +5020,7 @@
       { title:'文风与工具', sub:'引擎与调优 · 语料/画图/提示词', keys:'style tools prompt 文风 工具 提示词', run:function(){ switchView('style', true); } },
       { title:'高级设置', sub:'引擎与调优 · 热加载节奏与自主额度', keys:'advanced shezhi 设置 自主', run:function(){ switchView('advanced', true); } },
       { title:'访客分析', sub:'观测 · 访问趋势曲线', keys:'visits fangke 访客', run:function(){ switchView('visits', true); } },
+      { title:'标注训练', sub:'群聊识别 · 人工标注/评测/热词典', keys:'training group thread 标注 训练 群聊 人物 话题', run:function(){ switchView('training', true); } },
       { title:'清漪 · 推进总览', sub:'子面板 · 阶段卡片与过滤', keys:'qingyi overview', run:function(){ switchView('qingyi', true); switchQingyiTab('overview'); } },
       { title:'清漪 · 前置检测', sub:'子面板 · 隔离契约与工程验证', keys:'checks readiness qingyi', run:function(){ switchView('qingyi', true); switchQingyiTab('checks'); } },
       { title:'清漪 · 情感与影子', sub:'子面板 · 四维观测与效价样本', keys:'shadow qingyi 影子 情感', run:function(){ switchView('qingyi', true); switchQingyiTab('shadow'); } },

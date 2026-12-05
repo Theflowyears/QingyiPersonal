@@ -11,6 +11,14 @@ import time
 import conversation_state
 
 
+_PAST_MEMORY_ASK = re.compile(r"还记得|记得吗|上次|以前|那次|答应|承诺")
+_CONTEXT_REFERENCE = re.compile(r"^(?:它|这(?:个|些|件)|那(?:个|些|件|时候)|刚才(?:说|聊)的)")
+
+
+def _live_group_plan(text, state):
+    return bool(state.get("group_plan") and not _PAST_MEMORY_ASK.search(text))
+
+
 def append_group_context_messages(
     messages: list,
     *,
@@ -28,9 +36,10 @@ def append_group_context_messages(
     updated_images = list(image_urls or [])
     memory_context = ""
     try:
-        memory_context = deps["build_group_memory_context"](
-            group_id, query=recall_q, budget=deps["dyn_facts_budget"](recall_q)
-        )
+        if not _live_group_plan(text, dialogue_state):
+            memory_context = deps["build_group_memory_context"](
+                group_id, query=recall_q, budget=deps["dyn_facts_budget"](recall_q)
+            )
     except Exception as exc:
         print("[群长期记忆] 读取失败 " + type(exc).__name__, flush=True)
 
@@ -58,8 +67,7 @@ def append_group_context_messages(
             "role": "system",
             "content": (
                 "下面是当前QQ群的长期压缩记忆。"
-                "它不是完整聊天记录，而是较长时间范围内沉淀下来的背景信息。"
-                "你回答时可以参考它，但不要逐字复述。\n\n"
+                "这里只提供历史背景。当前消息的发言人、接话对象、活动与安排以本轮实录为准。\n\n"
                 + memory_context
             ),
         })
@@ -67,7 +75,7 @@ def append_group_context_messages(
     try:
         limit = int(deps.get("active_group_limit") or 16)
         group_context = (
-            conversation_state.render_dialogue_stream(dialogue_state, max_turns=limit)
+            conversation_state.render_group_window(dialogue_state, full_turns=limit)
             if dialogue_state
             else ("" if context_note else deps["build_group_context_text"](group_id, limit=limit))
         )
@@ -78,12 +86,12 @@ def append_group_context_messages(
         messages.append({
             "role": "system",
             "content": (
-                "下面是当前QQ群最近聊天缓存，包含群友消息，也可能包含你自己之前说过的话。"
-                "「（图：…）」是那张图的意思（你已经看懂了）；「图片数=N」是带过图但没读懂。"
-                "标着「（你）」的就是你自己发的话——接着自己刚说过的话往下说，"
-                "别把自己的话当别人说的、也别否认自己刚说过。"
-                "你回答当前用户时要参考这些上下文，避免重复自己刚刚说过的话，"
-                "也不要把缓存逐字复述出来。\n\n"
+                "【本轮群聊实录】只接标为「当前」的那条。箭头与引用说明谁在对谁说；"
+                "先接明确引用和同一话题的原话，略过穿插的其他聊天。"
+                "同一个人相邻的短句可以连读；单独的图片占位只有明确相关时才接。"
+                "原缓存里的「（图：…）」是那张图的意思的一种候选解释。"
+                "「你」是你的旧发言；理解话题和人物关系优先看群友原话，别沿用自己接错的话。"
+                "群友相互邀请、陪同或安排时间时，你可以在旁边接话，具体承诺由本人说。\n\n"
                 + group_context
             ),
         })
@@ -332,9 +340,11 @@ def build_turn_hints(
     self_ask,
     deps: dict,
     lap_fn=None,
+    ingress_event_ids=(),
 ) -> dict:
     """Build per-turn style, memory, roster, self-query, and scene context blocks."""
     fresh_hint = ""
+    plan_in_live_window = _live_group_plan(text, dialogue_state)
     if source_note:
         fresh_hint += (
             "\n\n【此前分享的来源】\n"
@@ -469,7 +479,7 @@ def build_turn_hints(
         import knowledge_base as _kb0
         if callable(lap_fn):
             lap_fn("image")
-        kblk = _kb0.build_block(query=recall_q)
+        kblk = "" if plan_in_live_window else _kb0.build_block(query=recall_q)
         if kblk:
             fresh_hint += kblk
     except Exception as exc:
@@ -501,8 +511,7 @@ def build_turn_hints(
         )
     elif context_note and str(context_note).strip():
         ctx_hint = (
-            "\n\n【当前群里的最近对话】\n"
-            "标注为你自己的发言可以接着说。\n"
+            "\n\n【本轮附带的群聊材料】\n"
             + str(context_note).strip()
             + "\n接眼前这句话。别人接了你刚说的内容，就继续聊那件事。"
         )
@@ -534,44 +543,54 @@ def build_turn_hints(
     except Exception as exc:
         print("[时钟] 生成失败 " + type(exc).__name__, flush=True)
 
-    active_memory = {}
-    try:
-        import memory_runtime as _mr
-        scope = "group:" + str(group_id) if group_id is not None else str(user_key)
-        explicit = bool(re.search(r"还记得|记得吗|上次|以前|那次|答应|承诺", text))
-        active_memory = _mr.recall_for_turn(
-            scope, recall_q, speaker_id=speaker_id, state=dialogue_state, explicit=explicit
-        )
-        if active_memory.get("text"):
-            fresh_hint += active_memory["text"]
-        print(
-            "[主动记忆] status=%s selected=%d candidates=%s"
-            % (
-                active_memory.get("status"),
-                len(active_memory.get("selected") or []),
-                (active_memory.get("provenance") or {}).get("candidate_count"),
-            ),
-            flush=True,
-        )
-    except Exception as exc:
-        print("[主动记忆] 编排失败 " + type(exc).__name__, flush=True)
+    active_memory = {"status": "skipped_live_plan"} if plan_in_live_window else {}
+    recall_scope = "group:" + str(group_id) if group_id is not None else str(user_key)
+    explicit_recall = bool(_PAST_MEMORY_ASK.search(text) or (self_ask or {}).get("kind") == "recall")
+    # Keep the current topic's terms ahead of old conversation. An unresolved
+    # private reference may use the history-aware query as a fallback.
+    active_query = (recall_q if group_id is None and not explicit_recall
+                    and _CONTEXT_REFERENCE.match(text.strip()) else text)
+    if not plan_in_live_window:
+        try:
+            import memory_runtime as _mr
+            active_memory = _mr.recall_for_turn(
+                recall_scope, active_query, speaker_id=speaker_id, state=dialogue_state,
+                explicit=explicit_recall, ingress_event_ids=ingress_event_ids,
+            )
+            if active_memory.get("text"):
+                if group_id is not None:
+                    fresh_hint += "\n\n以下召回只作历史背景。涉及此轮人物与行动，请按本轮群聊原话。"
+                fresh_hint += active_memory["text"]
+            print(
+                "[主动记忆] status=%s selected=%d candidates=%s"
+                % (
+                    active_memory.get("status"),
+                    len(active_memory.get("selected") or []),
+                    (active_memory.get("provenance") or {}).get("candidate_count"),
+                ),
+                flush=True,
+            )
+        except Exception as exc:
+            print("[主动记忆] 编排失败 " + type(exc).__name__, flush=True)
 
     persona_context = ""
     memory_manifest = {}
     try:
         if callable(lap_fn):
             lap_fn("knowledge")
-        persona_context = deps["get_persona_context"](
-            query=recall_q, session_key=user_key, manifest=memory_manifest
-        )
-        persona_context = deps["drop_stale_affection"](persona_context)
+        if not plan_in_live_window:
+            persona_context = deps["get_persona_context"](
+                query=recall_q, session_key=user_key, manifest=memory_manifest
+            )
+            persona_context = deps["drop_stale_affection"](persona_context)
     except Exception as exc:
         print("[人格上下文] 失败 " + type(exc).__name__, flush=True)
 
     life_hint = ""
     try:
         import self_query as _sq
-        self_block = _sq.answer_block(text, session_id=str(user_key), speaker_id=str(speaker_id or ""))
+        self_block = _sq.answer_block(text, session_id=recall_scope, speaker_id=str(speaker_id or ""),
+                                      recalled=active_memory)
         if self_block:
             sq_hit = _sq.classify(text) or {}
             if sq_hit.get("kind") in ("day", "date", "recent", "recall"):

@@ -9,7 +9,7 @@
 
 ## 机器人
 
-旧版只有根目录 `qq_openclaw_bridge.py` 时，把新 `bot/` 目录安装到独立目标并迁移环境变量。根目录兼容启动器仍可使用，但 systemd 推荐直接指向 `bot/qq_openclaw_bridge.py` 所在部署目录。
+旧版只有根目录 `qq_openclaw_bridge.py` 时，把新 `bot/` 目录安装到独立目标并迁移环境变量。当前统一由根目录 `launcher.py` 拉起 `bot/qq_openclaw_bridge.py`（`bot/qq_bridge/` 模块化外观）与 `website/`，systemd 服务名统一为 `qqbot.service`（旧独立桥接升级可沿用 `/etc/qq-openclaw-bot.env` 或迁至实例目录 `config.env`）。
 
 原先写死在代码里的机器人名称、触发词、域名和群黑名单应迁入 `/etc/qq-openclaw-bot.env`。完成后用搜索确认源码不再含真实值。
 

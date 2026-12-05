@@ -182,7 +182,7 @@ def _status(degradation, conflict_records, scenes, missing, budget_drops, status
     return 'sufficient'
 
 
-def render_evidence(resolved, *, items=None, seeds=None, context=None,
+def render_evidence(resolved, *, items=None, seeds=None, context=None, selection_order=(),
                     max_scenes=MAX_SCENES, max_entries=MAX_ENTRIES):
     """在 R05 resolve_ripple()/assess_expansion() 输出之上做证据场景渲染与清单。纯函数。
 
@@ -240,8 +240,9 @@ def render_evidence(resolved, *, items=None, seeds=None, context=None,
                                     'verdict': record.get('verdict'),
                                     'left_id': left, 'right_id': right})
 
-    # 预算：先按条目上限截（按 scene_key, object_id 稳定序），再按场景上限截。
-    ordered_entries = sorted(renderable, key=lambda e: (_scene_key(e), e['object_id']))
+    priority = {oid: index for index, oid in enumerate(selection_order)}
+    ordered_entries = sorted(renderable, key=lambda e: (
+        priority.get(e['object_id'], len(priority)), _scene_key(e), e['object_id']))
     kept = ordered_entries[:max_entries]
     budget_drops = [{'object_id': e['object_id'], 'category': 'budget',
                      'reason_code': BUDGET_REASON, 'detail': 'max_entries'}
@@ -249,7 +250,7 @@ def render_evidence(resolved, *, items=None, seeds=None, context=None,
     groups = {}
     for entry in kept:
         groups.setdefault(_scene_key(entry), []).append(entry)
-    ordered_keys = sorted(groups)
+    ordered_keys = list(groups) if priority else sorted(groups)
     kept_keys = ordered_keys[:max_scenes]
     for key in ordered_keys[max_scenes:]:
         for entry in groups[key]:

@@ -18,6 +18,19 @@ import watchdog as wd            # noqa: E402
 
 
 class OneBotTransportTests(unittest.TestCase):
+    def test_group_address_reuses_segments_and_scans_history_only_for_replies(self):
+        import onebot_message as message
+
+        event = {"message": "[CQ:at,qq=8]你好", "self_id": 8}
+        segments = obt.message_segments(event)
+        with patch.object(message, "message_segments", side_effect=AssertionError("parsed twice")):
+            self.assertEqual((True, "你好", [], []), message.parse_message(event, segments=segments))
+            # A non-reversible history would fail if the no-quote path scanned it.
+            self.assertEqual((None, "", ["8"]), message.group_address(event, segments, iter(())))
+            history = [{"message_id": "42", "is_bot": True}]
+            event["source"] = {"id": "42"}
+            self.assertEqual((42, "8", ["8"]), message.group_address(event, segments, history))
+
     def test_parse_ws_endpoint_and_redact(self):
         ep = obt.parse_ws_endpoint("wss://onebot.example.com:8443/ws?access_token=secret123&room=1")
         self.assertEqual(ep["scheme"], "wss")

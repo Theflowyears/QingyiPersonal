@@ -21,14 +21,28 @@ def install(app, base):
         return
     app.extensions['ceylan_v2'] = True
     path = os.environ.get('CEYLAN_CLIPBOARD_DB', './data/clipboard.db')
+    ready_dbs = set()
 
     @contextmanager
     def database():
+        db_key = os.path.abspath(str(path))
+        need_init = (db_key not in ready_dbs) or (not os.path.isfile(db_key)) or (os.path.getsize(db_key) == 0)
         conn = sqlite3.connect(path, timeout=8)
         conn.row_factory = sqlite3.Row
+        for pragma in ('PRAGMA busy_timeout=8000', 'PRAGMA synchronous=NORMAL'):
+            try:
+                conn.execute(pragma)
+            except sqlite3.Error:
+                pass
         try:
-            conn.execute('CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, expires REAL NOT NULL)')
-            conn.commit()
+            if need_init:
+                try:
+                    conn.execute('PRAGMA journal_mode=WAL')
+                except sqlite3.Error:
+                    pass
+                conn.execute('CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, expires REAL NOT NULL)')
+                conn.commit()
+                ready_dbs.add(db_key)
             yield conn
             conn.commit()
         except BaseException:

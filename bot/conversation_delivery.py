@@ -1,6 +1,9 @@
 """Prepare QQ message payloads and record confirmed outbox transitions."""
 import hashlib
 import json
+import time
+import reply_latency
+import reply_policy
 import uuid
 
 import self_model
@@ -74,6 +77,26 @@ async def submit(send, action, params, scope, evidence, *, action_id="", logical
     except Exception as exc:
         response = {'exception': type(exc).__name__, 'message': str(exc)[:160]}
         print('[对话投递] exception ' + str(response), flush=True)
+    arrived = time.monotonic()
+    turn = reply_latency.current()
+    if turn and turn.expected and turn.scope == scope:
+        segments = params.get("message")
+        body = ("".join(str(s.get("data", {}).get("text") or "") for s in segments
+                        if isinstance(s, dict) and s.get("type") == "text")
+                if isinstance(segments, list) else str(segments or ""))
+        outcome = status
+        observed = turn.acknowledged_text.setdefault(key, {})
+        if status == "accepted":
+            observed[part] = body
+        if status != "accepted" or len(observed) == parts or part == parts - 1:
+            turn.acknowledged_text.pop(key, None)
+            if status == "accepted":
+                full = "".join(observed.get(i, "") for i in range(parts)).strip()
+                if turn.degraded or reply_policy.is_degraded_reply(full):
+                    outcome = "degraded"
+                elif len(observed) != parts or turn.expected != full:
+                    outcome = "unverified_content"
+            reply_latency.full_receipt(scope.partition(":")[0], turn.arrival, outcome, now=arrived)
     try:
         self_model.record_outbox_receipt(key, part, status, str(response))
         if action_id and (status != "accepted" or part == parts - 1):
@@ -87,7 +110,6 @@ async def submit(send, action, params, scope, evidence, *, action_id="", logical
         # not undo a wire acknowledgement or cause a second send.
         print("[对话投递] 回执记账失败 status=%s error=%s" % (status, type(exc).__name__), flush=True)
     if status == "accepted":
-        import reply_latency
         reply_latency.accepted(scope)
     return status == "accepted"
 

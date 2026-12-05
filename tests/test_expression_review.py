@@ -105,7 +105,7 @@ class ReviewTests(unittest.TestCase):
 
 class WiringLockTests(unittest.TestCase):
     def test_group_reply_runs_the_review(self):
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with io.open(os.path.join(BOT, "qq_bridge/generation.py"), encoding="utf-8") as f:
             b_src = f.read()
         with io.open(os.path.join(BOT, "reply_postprocess.py"), encoding="utf-8") as f:
             p_src = f.read()

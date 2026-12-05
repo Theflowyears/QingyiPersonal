@@ -33,6 +33,8 @@ def status():
     import memory_manifest
     manifests=memory_manifest.last(100)
     active=[r for r in manifests if any(x.get("source")=="memory_runtime" and x.get("present") for x in r.get("selected") or [])]
+    linked = [r for r in active if any(path.get('present') for path in
+              (r.get('runtime') or {}).get('paths') or [])]
     digest=binding_digest()
     report=_evaluation()
     passed=bool(report and report.get('failed')==0 and report.get('total',0)>0
@@ -63,7 +65,8 @@ def status():
     import memory_governance
     return {"ok":True,'governance':memory_governance.inventory(),
             'requests':manifests[-12:],"capabilities":rows,"recent_requests":len(manifests),
-            "active_memory_requests":len(active),"evaluation":report,"worldbook":world,
+            "active_memory_requests":len(active),"ripple_linked_requests":len(linked),
+            "evaluation":report,"worldbook":world,
             "definitions":{"implemented":"代码存在","wired":"真实入口调用","exercised":"真实请求使用",
                            "evaluated":"独立回放通过","released":"发布身份绑定确认"}}
 

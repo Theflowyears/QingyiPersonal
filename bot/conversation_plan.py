@@ -139,6 +139,15 @@ ARBITRATION = {
         "纠错有证据时先修正，不能继续指责对方理亏；依据不明才简短确认。"),
 }
 _PRIORITY_TEXT = "冲突时以本节为准，其他地方的说法让位于此。"
+_IMAGE_LEAD_IN = re.compile(r"看.{0,5}(?:这个|那个|这张|那张|图|照片|影像)|这是什么|这是在干嘛")
+
+
+def image_decoration(row, anchor, self_id, aliases=()):
+    from vision_notes import image_only
+    elapsed = float(row.get("ts") or 0) - float(anchor.get("ts") or 0)
+    return (not row.get("is_bot") and row.get("user_id") == anchor.get("user_id")
+            and 0 <= elapsed <= 5 and image_only(row.get("text"))
+            and not row.get("reply_to") and not _turn_direction(row, self_id, aliases))
 
 
 def group_candidate(rows, self_id, aliases=(), now=None, max_age=180,
@@ -175,6 +184,17 @@ def group_candidate(rows, self_id, aliases=(), now=None, max_age=180,
         result["reason"] = "stale"
         return result
     selected.reverse()
+    # Consecutive, unaddressed pictures can decorate the same speaker's text.
+    # Keep them in the group cache but don't let them displace that text as the target.
+    from vision_notes import image_only
+    text_index = next((i for i in range(len(selected) - 1, -1, -1)
+                       if str(selected[i].get("text") or "").strip() and not image_only(selected[i]["text"])), None)
+    if (text_index is not None and text_index < len(selected) - 1
+            and not _IMAGE_LEAD_IN.search(selected[text_index]["text"])
+            and all(image_decoration(row, selected[text_index], self_id, aliases)
+                    for row in selected[text_index + 1:])):
+        selected = selected[:text_index + 1]
+    anchor = selected[-1]
     text = "\n".join(str(row.get("text") or "").strip() for row in selected).strip()
     result.update(rows=selected, speaker_id=uid, text=text, seq=int(last.get("seq") or 0),
                   reply_to=last.get("reply_to", last.get("message_id")))
@@ -183,7 +203,7 @@ def group_candidate(rows, self_id, aliases=(), now=None, max_age=180,
     if direction == "other_recipient":
         result["reason"] = direction
     elif direction != "directed" and not re.sub(
-            r"\[图片\]|\[CQ:image,[^\]]*\]|\s+", "", str(last.get("text") or "")):
+            r"\[(?:图片|表情|表情包|动画表情)\]|\[CQ:image,[^\]]*\]|\s+", "", str(anchor.get("text") or "")):
         # 「只有一张表情」以前一律整条跳过，不交给模型判 —— 于是群里斗图她全程闭嘴。
         # 主人要的是她能接话，不是她在旁边看着：憋了几条没说话时，表情也是可接的场合，
         # 但只这一种场合由调用方给（allow_image_play），平时仍然不逢图必评。

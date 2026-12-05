@@ -6,11 +6,11 @@
 
 ## `KeyError: CEYLAN_BOT_TOKEN`
 
-手工运行 Python 不会自动读取 systemd `EnvironmentFile`。使用：
+手工运行 Python 不会自动读取 systemd `EnvironmentFile`。按实际部署文件（当前实例为应用目录下的 `config.env`，旧版独立桥接升级为 `/etc/qq-openclaw-bot.env`）加载后运行：
 
 ```bash
-set -a; . /etc/qq-openclaw-bot.env; set +a
-python heartbeat.py
+set -a; . ./config.env; set +a
+python bot/heartbeat.py
 ```
 
 不要回显环境变量内容。

@@ -139,21 +139,20 @@ def expand_paths(seeds, edges, *, items=None, degradation=None,
     ordered_edges = sorted(valid_edges, key=lambda e: (
         _text(e.get('type')), _text(e.get('edge_id')),
         _text(e.get('a')), _text(e.get('b'))))
+    incident = {}
+    for edge in ordered_edges:
+        for endpoint in (edge['a'], edge['b']):
+            incident.setdefault(_text(endpoint), []).append(edge)
 
     paths, deduped = [], []
     expanded_ids = {}
     per_seed = {}
-    # 只有「种子×边」两层循环：邻居永远只当终点，结构上走不出第二跳（R08 才许）。
+    # 每个种子只查自己的邻接边。邻居永远只当终点。
     for seed in usable_seeds:
         sid = _text(seed.get('object_id'))
-        for edge in ordered_edges:
+        for edge in incident.get(sid, ()):
             a, b = _text(edge.get('a')), _text(edge.get('b'))
-            if a == sid:
-                nid = b
-            elif b == sid:
-                nid = a
-            else:
-                continue
+            nid = b if a == sid else a
             neighbor = known.get(nid)
             if neighbor is None:
                 # 端点详情未知：无法核对有效性与根源，不扩散也不冒充认识它。

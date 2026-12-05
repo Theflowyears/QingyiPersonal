@@ -92,7 +92,7 @@ class ImageInheritanceTests(unittest.TestCase):
     def test_ask_openclaw_actually_uses_the_inheritance(self):
         # 静态锁：调用点不能只定义函数不用它
         root = os.path.dirname(BOT)
-        with open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with open(os.path.join(BOT, "qq_bridge/generation.py"), encoding="utf-8") as f:
             src = f.read()
         seg = src[src.index("async def ask_openclaw"):]
         seg = seg[:seg.index("_recall_q = text")]

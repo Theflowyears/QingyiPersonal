@@ -594,32 +594,14 @@ def build_style_block(book=None, mode="chat", include_samples=True, delta_only=F
         parts.append("【本次为长文输出】按小说正文排版执行：弯引号成对、段首全角缩进　　、")
         parts.append("段落粒度与字数照上方指纹、章末留钩子、连续章型不重样。")
     else:
-        parts.append("【本次为短消息模式】保持口语自然：不加段首缩进、不写章末钩子、不分章节、")
-        parts.append("不用小说腔旁白。但必须遵守下方口癖红线与对话质感。")
-        parts.append("")
-        parts.append("【口癖红线·简版】忽然/顿了顿/笑眯眯/一字一顿 各≤1次；")
-        parts.append("禁忽然/突然/瞬间/顿式开头；禁死一般寂静、倒吸凉气；")
-        parts.append("比喻≤1且贴眼前实物；情绪靠动作和对话外化，内心吐槽只留一句；")
-        parts.append("对话可以啰嗦、结巴、被打断、说半句——这比利落的对白更像真人。")
+        parts.append("聊天里直接说在意的那一点。对方改口就跟着改口，没听明白才问。"
+                     "可爱可以是偏心一个小细节、听懂玩笑、认真接一句。平常话也可以就此打住。"
+                     "用日常措辞，省掉舞台动作、刻意结巴和点缀气氛的比喻。")
 
-    if include_samples:
-        # 水群(chat)模式不塞小说段落：小说腔会把角色带跑（串台、忽然讲起书里设定和人物）。
-        # 只用"对话素材"做手感参考，且最多一条；长文模式才给完整范例。
-        if mode == "long":
-            n_samples = int(eff.get("samples_per_call", SAMPLES_PER_CALL))
-            prefer = ("dialogue", "own", "chat")
-            head = "【亲笔原文范例 · 模仿手感与节奏，禁止照抄内容或人名】"
-        else:
-            n_samples = 1
-            prefer = ("chat", "dialogue")   # 优先真人聊天，其次对话素材
-            head = "【对话语感参考 · 只学怎么接话，禁止照抄内容、人名、任何设定】"
-        # 水群模式用「按天固定的种子」，同一天内每次抽到同一批样本：
-        # 这样这部分内容在一整天里是稳定的，不会每轮都破坏前缀缓存。
-        _seed = None
-        if mode != "long":
-            import datetime as _dt
-            _seed = int(_dt.date.today().strftime("%Y%m%d"))
-        samples = _pool.sample(n_samples, prefer=prefer, seed=_seed) if n_samples > 0 else []
+    if include_samples and mode == "long":
+        n_samples = int(eff.get("samples_per_call", SAMPLES_PER_CALL))
+        head = "【亲笔原文范例 · 模仿手感与节奏，禁止照抄内容或人名】"
+        samples = _pool.sample(n_samples, prefer=("dialogue", "own", "chat")) if n_samples > 0 else []
         if samples:
             parts.append("")
             parts.append(head)

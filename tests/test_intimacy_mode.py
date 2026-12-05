@@ -160,7 +160,7 @@ class BridgeBoundaryRuntimeTests(unittest.IsolatedAsyncioTestCase):
 class BridgeWiringTests(unittest.TestCase):
     def test_bridge_has_private_intimacy_path(self):
         src = (Path(__file__).resolve().parents[1] / "bot"
-               / "qq_openclaw_bridge.py").read_text(encoding="utf-8")
+               / "qq_bridge/generation.py").read_text(encoding="utf-8")
         self.assertIn("import intimacy_mode", src)
         self.assertIn("_intimate_mode", src)
         self.assertIn('"kind": "intimate"', src)

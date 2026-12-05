@@ -78,7 +78,7 @@ class MismatchTests(unittest.TestCase):
 
 class WiringLockTests(unittest.TestCase):
     def test_group_send_runs_cross_check(self):
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
+        with io.open(os.path.join(BOT, "qq_bridge/delivery.py"), encoding="utf-8") as f:
             b_src = f.read()
         with io.open(os.path.join(BOT, "reply_delivery.py"), encoding="utf-8") as f:
             d_src = f.read()

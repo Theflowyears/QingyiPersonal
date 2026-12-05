@@ -159,21 +159,21 @@ class StealWiringTests(Base):
         import inspect
         import qq_openclaw_bridge as b
         cls.auto = inspect.getsource(b.remember_group_images)
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
-            cls.src = f.read()
+        cls.command = inspect.getsource(b.handle_sticker_command)
+        cls.teaching = inspect.getsource(b._learn_sticker_meaning)
 
     def test_auto_collect_never_bypasses_the_gate(self):
         self.assertNotIn("force=True", self.auto)
         self.assertIn("save_sticker_from_dataurl", self.auto)
 
     def test_explicit_save_command_forces(self):
-        start = self.src.index('if kind == "save":')
-        blk = self.src[start:start + 900]
+        start = self.command.index('if kind == "save":')
+        blk = self.command[start:start + 900]
         self.assertIn("force=True", blk, "人工说「收藏这张」不该被尺寸门槛挡住")
 
     def test_taught_meaning_forces(self):
-        start = self.src.index("含义是别人教的")
-        blk = self.src[start - 200:start + 200]
+        start = self.teaching.index("含义是别人教的")
+        blk = self.teaching[start - 200:start + 200]
         self.assertIn("force=True", blk)
 
 

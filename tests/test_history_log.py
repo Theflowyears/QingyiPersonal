@@ -131,7 +131,7 @@ class BridgeWiringTests(Base):
         self.assertEqual([r["content"] for r in replies], ["刷到什么有意思的了？"])
 
     def test_save_histories_reads_time_from_the_log_first(self):
-        with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"),
+        with io.open(os.path.join(BOT, "qq_bridge/history.py"),
                      encoding="utf-8") as f:
             src = f.read()
         seg = src[src.index("def save_histories"):]

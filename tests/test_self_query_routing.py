@@ -137,6 +137,31 @@ class LengthNotStarved(unittest.TestCase):
 
 
 class AnswerBlock(unittest.TestCase):
+    def test_named_recall_repairs_an_evasive_draft_only_with_current_speaker_evidence(self):
+        from self_query import repair_mentioned_recall
+
+        question = "你还记得我提过冰可乐吗？"
+        evasive = "怎么突然问这个，想喝了？"
+        item = {"text": "我喜欢冰可乐", "source": "memory_runtime", "kind": "reported",
+                "root_source_ids": ["event-1"], "same_speaker": True}
+        self.assertEqual("记得呀，你提过冰可乐。", repair_mentioned_recall(question, evasive, [item]))
+        other = dict(item, same_speaker=False)
+        self.assertEqual(evasive, repair_mentioned_recall(question, evasive, [other]))
+        natural = "冰可乐嘛，当时说喜欢冰一点的。"
+        self.assertEqual(natural, repair_mentioned_recall(question, natural, [item]))
+
+    def test_recall_reads_the_prepared_evidence_instead_of_running_a_second_query(self):
+        from unittest.mock import patch
+        import self_query
+
+        recalled = {"selected": [{"source": "memory_runtime"}], "text": "既往原话只渲染一次"}
+        with patch("memory_runtime.recall_for_turn") as retrieve, \
+             patch("life_line.recorded_days", return_value=[]):
+            block = self_query.answer_block("你还记得我喜欢什么吗", session_id="group:7",
+                                            speaker_id="9", recalled=recalled)
+        retrieve.assert_not_called()
+        self.assertIn("本轮主动召回材料", block)
+        self.assertNotIn(recalled["text"], block)
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="selfq_block_")
         self._saved = {k: os.environ.get(k) for k in ("DATA_DIR", "PERSONA_DATA_DIR")}

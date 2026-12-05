@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2026-12-05 — 模块化桥接、听弦重排、群聊话题训练台与全周期性能优化
+
+### 新增与完善
+
+- **QQ 桥接模块化拆分**：将原单体桥接按职责拆分为 `bot/qq_bridge/` 子模块（入站、生成、投递、记忆、工具、维护等），并保留 `bot/qq_openclaw_bridge.py` 兼容外观入口与 `bot/message_relay.py`、`bot/drawing_workflow.py`、`bot/reply_recovery.py` 等独立模块。
+- **听弦候选重排与便携文风索引**：新增 `bot/tingxian/` 与 `tingxian-assets/dialogue-zh.f32.gz`，实现纯标准库文风打分、截断 JSON 候选安全抽取与多维证据过滤。
+- **群聊人物话题识别与人工标注训练台**：新增 `bot/group_thread.py`、`bot/group_thread_store.py` 与控制台「标注训练」接口（`website/ceylan_dashboard_group_thread.py`），支持轨迹留存、在线试跑、标注评测与热更新词典；`bot/self_query.py` 与群聊解析同步去除硬编码角色称呼。
+- **全周期性能优化**：
+  - `group_thread_store` 轨迹记录改用 O(1) 追加写与周期性截断压缩，`evaluate_annotations()` 复用单次投影状态并加入 mtime 缓存；`group_thread` 补齐文件存在/变更键缓存校验并预编译热路径正则。
+  - `tingxian` 预切片文风矩阵并缓存特征与 prompt 向量；`memory_runtime` 复用时区与正则对象；`qq_bridge/generation.py` 避免热循环重复加载词典。
+  - Web 控制台与 PWA 增加静态文本资产内存 gzip + ETag `304` 协商、动态响应按需 gzip 压缩、SQLite WAL + 初始化缓存，以及隐藏标签页轮询暂停。
+- **文档与仓库一致性**：修复文档失效链接与旧路径引用，同步 `README.md`、`docs/ARCHITECTURE.md`、`docs/CONFIGURATION.md`、`.env.example` 与 `.gitignore`，清理临时文件并隔离本地测试产物。
+
 ## v4.2.0
 
 - 发布独立的 Moonbridge QQ 原生适配器。平台内置同一份源码。补充私密动态工作流、登录态探针、退避恢复和配置离线检查。

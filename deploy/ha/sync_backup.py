@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ha_common  # noqa: E402
 
-CODE_DIRS = ("bot", "website", "tests", "deploy", "desktop/qq_native")
+CODE_DIRS = ("bot", "website", "tests", "deploy", "desktop/qq_native", "tingxian-assets")
 CODE_FILES = ("launcher.py", "requirements.txt", "verify_qq_native.py")
 SKIP_NAMES = {"launcher.lock", ".launcher.guard", "startup.json", ".startup-stop", "deployment.json",
               "bot_out.log", "bot_err.log"}

@@ -27,7 +27,8 @@ INCIDENT = "[图片：对方想表达：流汗，尴尬，不知所措]"
 
 def _bridge_src():
     parts = []
-    for fn in ("qq_openclaw_bridge.py", "prompt_context_builder.py", "reply_delivery.py"):
+    for fn in ("qq_bridge/group_context.py", "qq_bridge/delivery.py",
+               "prompt_context_builder.py", "reply_delivery.py"):
         p = os.path.join(BOT, fn)
         if os.path.isfile(p):
             with io.open(p, encoding="utf-8") as f:
@@ -35,9 +36,10 @@ def _bridge_src():
     return "\n".join(parts)
 
 
-def _bridge_main_src():
-    with io.open(os.path.join(BOT, "qq_openclaw_bridge.py"), encoding="utf-8") as f:
-        return f.read()
+def _bridge_send_sources():
+    from inspect import getsource
+    from qq_bridge import delivery, group_ingress, voice
+    return "\n".join(getsource(module) for module in (delivery, group_ingress, voice))
 
 
 class AuditTests(unittest.TestCase):
@@ -144,7 +146,7 @@ class ContextFormatLockTests(unittest.TestCase):
 
     def test_every_send_path_runs_the_self_correction(self):
         """群聊、私聊、语音三条出口都必须过。少一条就是一条静默的漏。"""
-        main_src = _bridge_main_src()
+        main_src = _bridge_send_sources()
         with io.open(os.path.join(BOT, "reply_delivery.py"), encoding="utf-8") as f:
             deliv_src = f.read()
         self.assertGreaterEqual(main_src.count("reply_delivery.prepare_outbound_text("), 3,

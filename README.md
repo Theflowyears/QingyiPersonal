@@ -118,11 +118,11 @@ flowchart TB
 
 | 阶段 | 算法与行为 | 实现 |
 |---|---|---|
-| 会话焦点 | 结合本轮正文、显式称呼、引用和近期轮次解析谁在说、问的是谁、接的是哪一句 | [conversation_state.py](bot/conversation_state.py) · [dialogue_semantics.py](bot/dialogue_semantics.py) |
-| 本地任务 | 天气先确定地点归属，问「你那边」时先答角色所在地，再按条件补充对方所在地的关照。塔罗抽牌与排阵在本地执行 | [共享回复入口](bot/qq_openclaw_bridge.py) · [local_weather.py](bot/local_weather.py) |
-| 多模态输入 | 用 QQ 消息段和表情包标识区分附件类型。复用已知表情含义，结合当轮文字判断表达意图。读字或辨认细节等任务保留原图 | [QQ 消息解析](bot/qq_openclaw_bridge.py) · [视觉摘要](bot/vision_notes.py) |
+| 会话焦点 | 结合本轮正文、显式称呼、引用和近期轮次解析谁在说、问的是谁、接的是哪一句，并由确定性算法绑定群聊多人活动与改口 | [conversation_state.py](bot/conversation_state.py) · [dialogue_semantics.py](bot/dialogue_semantics.py) · [群聊人物与话题识别](docs/群聊人物与话题识别.md) |
+| 本地任务 | 天气先确定地点归属，问「你那边」时先答角色所在地，再按条件补充对方所在地的关照。塔罗抽牌与排阵在本地执行 | [共享回复入口](bot/qq_bridge/tool_requests.py) · [local_weather.py](bot/local_weather.py) |
+| 多模态输入 | 用 QQ 消息段和表情包标识区分附件类型。复用已知表情含义，结合当轮文字判断表达意图。读字或辨认细节等任务保留原图 | [QQ 消息解析](bot/qq_bridge/group_ingress.py) · [视觉摘要](bot/vision_notes.py) |
 | 模型路由 | 日常文本、视觉、视频、摘要与长文使用各自的模型配置。群聊快回复可给模型与备用请求共享时间预算，显式长文走独立预算 | [llm_router.py](bot/llm_router.py) |
-| 成稿与投递 | 后处理按优先级检查归属、接话和重复，通常共享至多一次模型改稿。QQ 通过发件箱和回执记录提交结果，PWA 事务化完成对应请求 | [reply_postprocess.py](bot/reply_postprocess.py) · [conversation_delivery.py](bot/conversation_delivery.py) |
+| 成稿与投递 | 候选由 [听弦重排](bot/tingxian/__init__.py) 结合便携文风索引与证据过滤，后处理按优先级检查归属、接话和重复，通常共享至多一次模型改稿。QQ 通过发件箱和回执记录提交结果，PWA 事务化完成对应请求 | [reply_postprocess.py](bot/reply_postprocess.py) · [conversation_delivery.py](bot/conversation_delivery.py) |
 
 <details>
 <summary>查看 PWA 请求的重启恢复状态图</summary>
@@ -211,8 +211,8 @@ flowchart TB
 | 路径 | 职责 |
 |---|---|
 | `setup.py`、`launcher.py`、`deploy/` | 首次配置、启动器、安装包及 Linux 部署模板 |
-| `bot/` | 私聊、群聊和网页共用的模型、记忆、情绪及动作编排 |
-| `website/` | 控制台、PWA、配置与部署向导 |
+| `bot/` | 私聊、群聊和网页共用的模型、记忆、情绪、群聊话题（`group_thread.py`）、听弦候选重排（`tingxian/`）与模块化 QQ 桥接（`qq_bridge/`） |
+| `website/` | 控制台、PWA、群聊标注训练台（`ceylan_dashboard_group_thread.py`）、配置与部署向导 |
 | `desktop/qq_native/` | Moonbridge QQ 可访问性适配器 |
 | `deploy/ha/` | 现有三节点心跳、仲裁和备份恢复组件 |
 | `plugins/dsh-qingyi/` | DeepSeek Harness 组合包与本机状态工具 |
