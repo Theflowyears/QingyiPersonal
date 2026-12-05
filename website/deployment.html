@@ -1,18 +1,59 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>部署与备援 · QingyiPersonal</title>
+<script>
+try{
+  if(localStorage.getItem('ceylan_theme')==='abyss') document.documentElement.setAttribute('data-theme','abyss');
+}catch(e){}
+</script>
 <style>
-:root{color-scheme:light;--ink:#162848;--dim:#4a5f7d;--blue:#284fcb;--line:#d4dff6;--wash:#edf3ff}
-*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;background:radial-gradient(ellipse at top right,#c8ddff,transparent 55%),var(--wash);color:var(--ink);min-height:100vh}
-main{width:min(960px,calc(100% - 32px));margin:32px auto}header{margin-bottom:18px}h1{font-size:clamp(26px,5vw,45px);margin:6px 0}p{margin:4px 0 12px}.layout{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(0,1.2fr);gap:16px;align-items:start}
-section{background:#fff;border:1px solid var(--line);border-radius:18px;padding:20px}h2{font-size:20px;margin:0 0 12px}
-label{display:block;font-weight:600;margin-bottom:8px}input,select{font:inherit;width:100%;margin-top:4px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--wash);color:var(--ink)}
-.hint,dt{color:var(--dim);font-size:14px}dd{margin:2px 0 10px;font-weight:600}a{color:var(--blue)}button{font:inherit;font-weight:650;padding:9px 14px;border:0;border-radius:8px;background:var(--blue);color:white;cursor:pointer}button:disabled{opacity:.6} [hidden]{display:none!important}
-@media(max-width:640px){.layout{grid-template-columns:1fr}main{margin:18px auto}}
+:root{
+  --bg:#f4f7fc;--panel:rgba(255,255,255,0.88);--inset:#eef4ff;--line:rgba(0,85,211,0.18);--line2:rgba(0,85,211,0.36);
+  --primary:#0055d3;--accent2:#2575fc;--text:#1e293b;--heading:#0f172a;--dim:#64748b;--grid:rgba(0,85,211,0.06);
+}
+html[data-theme="abyss"]{
+  color-scheme:dark;--bg:#080f1e;--panel:rgba(15,23,42,0.88);--inset:#111c33;--line:rgba(96,165,250,0.22);--line2:rgba(96,165,250,0.44);
+  --primary:#3b82f6;--accent2:#60a5fa;--text:#e2e8f0;--heading:#f8fafc;--dim:#94a3b8;--grid:rgba(96,165,250,0.06);
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei UI",sans-serif;background:var(--bg);color:var(--text)}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(var(--grid) 1px,transparent 1px) 0 0/28px 28px}
+main{width:min(1020px,calc(100% - 32px));margin:32px auto 52px}
+header{margin-bottom:22px;padding:22px 24px;border-radius:6px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--primary)}
+header::before{content:"OPS-00 // DEPLOYMENT · TOPOLOGY";display:block;margin-bottom:8px;font:700 10.5px/1 "JetBrains Mono",Consolas,monospace;letter-spacing:.2em;color:var(--primary)}
+.nav-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.back-link{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--line);border-radius:4px;background:var(--inset);color:var(--primary);font-size:12.5px;font-weight:700;text-decoration:none}
+.back-link:hover{border-color:var(--primary)}
+h1{font-size:clamp(24px,4vw,34px);margin:4px 0 6px;color:var(--heading);letter-spacing:-.02em}
+p{margin:4px 0 10px}
+.layout{display:grid;grid-template-columns:minmax(260px,.88fr) minmax(0,1.12fr);gap:18px;align-items:stretch}
+section{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:22px;box-shadow:0 12px 32px rgba(0,68,182,.07)}
+section::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--primary),var(--accent2),transparent)}
+h2{font-size:16px;margin:0 0 14px;color:var(--heading)}
+label{display:block;font-weight:600;font-size:12.5px;color:var(--dim);margin-bottom:10px}
+input,select{font:inherit;width:100%;margin-top:5px;padding:9px 12px;border:1px solid var(--line2);border-radius:4px;background:var(--inset);color:var(--heading);outline:none}
+input:focus,select:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(0,85,211,.15)}
+.hint,dt{color:var(--dim);font-size:12px}
+dt{font-family:"JetBrains Mono",Consolas,monospace;letter-spacing:.04em}
+dd{margin:2px 0 12px;font-weight:650;color:var(--heading);padding:8px 11px;border:1px solid var(--line);border-radius:4px;background:var(--inset)}
+a{color:var(--primary);text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;font-weight:700;padding:10px 18px;border:0;border-radius:4px;background:linear-gradient(135deg,#0044b6,#1a6dff);color:#fff;cursor:pointer;box-shadow:0 6px 18px rgba(0,68,182,.22)}
+button:hover{filter:brightness(1.06)}button:disabled{opacity:.55;cursor:not-allowed}
+[hidden]{display:none!important}
+@media(max-width:720px){.layout{grid-template-columns:1fr}main{margin:18px auto}}
 </style></head>
 <body><main>
-<header><a href="/admin/dashboard">返回控制台</a><h1>部署与备援</h1><p class="hint">查看当前后台，生成适合现有设备的部署指南和服务文件。</p></header>
+<header>
+  <div class="nav-row">
+    <a class="back-link" href="/admin/dashboard">← 返回圣域控制台</a>
+    <a class="back-link" href="/admin/chat">打开 PWA 直连私聊 →</a>
+  </div>
+  <h1>部署与备援</h1>
+  <p class="hint">查看当前后台，生成适合现有设备的部署指南和服务文件。</p>
+</header>
 <div class="layout">
 <section><h2>当前节点</h2><dl><dt>运行环境</dt><dd id="os">正在读取</dd><dt>启动状态</dt><dd id="boot">正在读取</dd><dt>已保存的部署方式</dt><dd id="plan">正在读取</dd><dt>本机记录的仲裁心跳</dt><dd id="observed">正在读取</dd></dl>
 <p class="hint">跨机记录来自本机收到的最近一次回执。切换前仍须核对备份和旧主隔离。</p><a href="/setup">首次配置向导</a></section>

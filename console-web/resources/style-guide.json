@@ -1,0 +1,53 @@
+{
+  "projectId": "10884317959955042986",
+  "designSystem": "assets/13821190483526004443",
+  "sourceScreen": "projects/10884317959955042986/screens/f4aec753e3dd4b9da3ec9f28439630d5",
+  "colors": {
+    "background": "#f6faff",
+    "surface": "#f6faff",
+    "surface-container-lowest": "#ffffff",
+    "surface-container-low": "#f0f4fa",
+    "surface-container": "#eaeef4",
+    "surface-container-high": "#e4e8ee",
+    "surface-container-highest": "#dfe3e9",
+    "primary": "#0055d3",
+    "primary-container": "#1a6dff",
+    "primary-fixed": "#dae2ff",
+    "primary-fixed-dim": "#b2c5ff",
+    "on-primary": "#ffffff",
+    "on-primary-fixed": "#001848",
+    "secondary": "#00668a",
+    "secondary-container": "#40c2fd",
+    "secondary-fixed": "#c4e7ff",
+    "tertiary": "#545c70",
+    "on-surface": "#171c20",
+    "on-surface-variant": "#424655",
+    "outline": "#727687",
+    "outline-variant": "#c2c6d8",
+    "obsidian": "#0d1526",
+    "crimson": "#e53955",
+    "emerald": "#059669",
+    "amber": "#d97706",
+    "error": "#ba1a1a"
+  },
+  "fontFamily": {
+    "serif": ["Cormorant Garamond", "Playfair Display", "Noto Serif SC", "Georgia", "serif"],
+    "sans": ["Space Grotesk", "Inter", "HarmonyOS Sans SC", "Microsoft YaHei UI", "sans-serif"],
+    "mono": ["JetBrains Mono", "Cascadia Mono", "Consolas", "monospace"]
+  },
+  "borderRadius": {
+    "DEFAULT": "0.125rem",
+    "sm": "0.125rem",
+    "md": "0.25rem",
+    "lg": "0.25rem",
+    "xl": "0.5rem",
+    "full": "9999px"
+  },
+  "spacing": {
+    "space-xs": "0.25rem",
+    "space-sm": "0.5rem",
+    "space-md": "1rem",
+    "space-lg": "1.5rem",
+    "space-xl": "2rem"
+  }
+}

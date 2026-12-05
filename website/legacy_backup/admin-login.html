@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="daylight">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录控制台 · {{ site_name }}</title>
+<link rel="stylesheet" href="{{ url_for('admin_asset', name='console.css', v=asset_version) }}">
+</head>
+<body class="access-page">
+  <section class="prism-visual access-visual" aria-label="{{ site_name }}">
+    <div class="prism-field" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="prism-scene-text"><span>{{ site_name }}</span><h2>{{ bot_name }}</h2></div>
+  </section>
+  <main class="access-form-area">
+    <form class="access-card" method="post">
+      <h1>登录控制台</h1>
+      <p class="sub">使用管理员或观察员账号继续。</p>
+      <label for="username">账号</label>
+      <input id="username" type="text" name="username" autocomplete="username" required>
+      <label for="password">密码</label>
+      <input id="password" type="password" name="password" autocomplete="current-password" required>
+      {% if error %}<p class="access-error" role="alert">{{ error }}</p>{% endif %}
+      <button class="btn primary" type="submit">进入控制台</button>
+    </form>
+  </main>
+</body>
+</html>

@@ -14,7 +14,7 @@ from pathlib import Path
 from flask import jsonify, request, session, send_file, Response
 
 
-from admin_skin import ASSET_TYPES, STATIC_DIR, dashboard_page
+from admin_skin import ASSET_TYPES, SANCTUM_DIR, STATIC_DIR, classic_dashboard_page, dashboard_page
 
 
 def install(app, namespace):
@@ -33,11 +33,18 @@ def install(app, namespace):
     install_group_thread(app)
 
     @app.route("/admin/dashboard")
-    def dashboard():
+    @app.route("/admin/dashboard/<path:subpath>")
+    def dashboard(subpath=""):
         if not session.get("ceylan_admin"):
             return app.redirect("/admin/login")
-        
         return dashboard_page()
+
+    @app.route("/admin/classic")
+    def dashboard_classic():
+        """Preserved classic console backup route."""
+        if not session.get("ceylan_admin"):
+            return app.redirect("/admin/login?next=/admin/classic")
+        return classic_dashboard_page()
 
     @app.route("/")
     def index_redirect():
@@ -1062,6 +1069,58 @@ def install(app, namespace):
     _ASSET_CACHE_LOCK = threading.Lock()
     _ASSET_CACHE = {}
 
+    _SANCTUM_MIMES = {
+        ".js": "application/javascript",
+        ".mjs": "application/javascript",
+        ".css": "text/css",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".woff2": "font/woff2",
+        ".json": "application/json",
+    }
+
+    @app.route("/admin/sanctum/<path:subpath>", methods=["GET"])
+    def admin_sanctum_asset(subpath):
+        root = SANCTUM_DIR.resolve()
+        try:
+            target = (root / subpath).resolve()
+            target.relative_to(root)
+        except Exception:
+            return "not found", 404
+        mime = _SANCTUM_MIMES.get(target.suffix.lower())
+        if not mime or not target.is_file():
+            return "not found", 404
+        if mime not in _TEXT_ASSET_MIMES:
+            return send_file(target, mimetype=mime, max_age=86400, conditional=True)
+        st = target.stat()
+        key = ("sanctum:" + subpath, st.st_mtime_ns, st.st_size)
+        with _ASSET_CACHE_LOCK:
+            cached = _ASSET_CACHE.get(key)
+        if cached is None:
+            raw = target.read_bytes()
+            gz = gzip.compress(raw, compresslevel=6)
+            etag = '"' + hashlib.sha256(raw).hexdigest()[:16] + '"'
+            cached = (raw, gz, etag)
+            with _ASSET_CACHE_LOCK:
+                _ASSET_CACHE[key] = cached
+        raw, gz, etag = cached
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "public, max-age=86400",
+            "Vary": "Accept-Encoding",
+        }
+        inm = request.headers.get("If-None-Match", "")
+        if etag in inm or etag.strip('"') in inm:
+            return Response(status=304, headers=headers)
+        accepts_gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        if accepts_gz:
+            headers["Content-Encoding"] = "gzip"
+            return Response(gz, mimetype=mime, headers=headers)
+        return Response(raw, mimetype=mime, headers=headers)
+
     @app.route("/admin/assets/<name>", methods=["GET"])
     def admin_asset(name):
         mime = ASSET_TYPES.get(name)
@@ -1429,8 +1488,8 @@ def install(app, namespace):
             "start_url": "/admin/chat",
             "scope": "/admin/",
             "display": "standalone",
-            "background_color": "#edf2ff",
-            "theme_color": "#edf2ff",
+            "background_color": "#f4f7fc",
+            "theme_color": "#0055d3",
             "icons": [
                 {
                     "src": "/admin/assets/chat-%s.png?v=%s" % (size, version),

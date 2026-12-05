@@ -1,26 +1,119 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="daylight">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f7fc">
 <title>登录控制台 · {{ site_name }}</title>
-<link rel="stylesheet" href="{{ url_for('admin_asset', name='console.css', v=asset_version) }}">
+<link rel="icon" type="image/svg+xml" href="/admin/assets/chat-icon.svg?v={{ asset_version }}">
+<script>
+try{
+  var _t=localStorage.getItem('ceylan_theme');
+  if(_t==='abyss') document.documentElement.setAttribute('data-theme','abyss');
+}catch(e){}
+</script>
+<style>
+:root{
+  --bg:#f4f7fc;--surface:rgba(255,255,255,0.88);--surface-solid:#ffffff;--border:rgba(0,85,211,0.18);
+  --primary:#0055d3;--primary-bright:#1a6dff;--crimson:#e11d48;--ink:#0f172a;--ink-sub:#475569;--muted:#64748b;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace;--sans:"Inter","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+  --serif:"Cormorant Garamond",Georgia,serif;
+}
+html[data-theme="abyss"]{
+  --bg:#080f1e;--surface:rgba(15,23,42,0.88);--surface-solid:#0f172a;--border:rgba(96,165,250,0.24);
+  --primary:#2563eb;--primary-bright:#60a5fa;--ink:#f1f5f9;--ink-sub:#cbd5e1;--muted:#94a3b8;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;min-height:100vh}
+body{
+  font-family:var(--sans);background:var(--bg);color:var(--ink);
+  display:grid;grid-template-columns:minmax(0,1.25fr) minmax(360px,0.95fr);
+  overflow-x:hidden;
+}
+.poster{
+  position:relative;overflow:hidden;padding:42px 52px;color:#fff;
+  background:linear-gradient(140deg,#003ea8 0%,#0b55db 55%,#2575fc 100%);
+  display:flex;flex-direction:column;justify-content:space-between;min-height:320px;
+}
+.poster-art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.92;pointer-events:none}
+.poster-scrim{position:absolute;inset:0;background:linear-gradient(25deg,rgba(5,35,102,0.92) 0%,rgba(12,61,168,0.44) 55%,rgba(5,35,102,0.22) 100%);pointer-events:none}
+.poster-curves{position:absolute;right:-60px;top:50%;transform:translateY(-50%);width:420px;height:420px;color:rgba(255,255,255,0.28);pointer-events:none}
+.poster-row,.poster-hero,.poster-foot{position:relative;z-index:2}
+.poster-row,.poster-foot{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;letter-spacing:0.2em;opacity:0.9}
+.poster-hero{margin:40px 0}
+.poster-latin{font-family:var(--serif);font-style:italic;font-size:42px;line-height:1;opacity:0.95}
+.poster-hero h1{margin:8px 0 0;font-size:clamp(42px,5vw,66px);font-weight:800;letter-spacing:-0.03em;line-height:1.05}
+.poster-code{margin-top:16px;font-family:var(--mono);font-size:11.5px;letter-spacing:0.16em;opacity:0.9}
+
+.auth-area{
+  position:relative;display:flex;align-items:center;justify-content:center;padding:36px 28px;
+  background:radial-gradient(rgba(0,85,211,0.08) 1px,transparent 1px) 0 0/26px 26px,var(--bg);
+}
+.card{
+  position:relative;width:min(420px,100%);padding:34px 32px;border-radius:6px;
+  background:var(--surface);backdrop-filter:blur(16px);border:1px solid var(--border);
+  box-shadow:0 16px 42px rgba(0,68,182,0.1);
+  clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,0 100%);
+}
+.card::before{content:"";position:absolute;top:0;left:0;width:14px;height:14px;border-top:2px solid var(--primary);border-left:2px solid var(--primary)}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:3px;background:#0f172a;color:#fff;font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:0.14em}
+.tag i{width:3px;height:10px;background:var(--crimson);display:inline-block}
+.card h2{margin:14px 0 6px;font-size:24px;font-weight:800;letter-spacing:-0.02em}
+.sub{margin:0 0 22px;font-size:12.5px;color:var(--ink-sub);line-height:1.5}
+label{display:block;font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:0.1em;color:var(--muted);margin-bottom:6px}
+input{
+  width:100%;margin-bottom:16px;padding:11px 13px;border-radius:4px;
+  border:1px solid var(--border);background:var(--surface-solid);color:var(--ink);
+  font:14px/1.4 var(--sans);outline:none;transition:border-color 0.15s,box-shadow 0.15s;
+}
+input:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(0,85,211,0.16)}
+.access-error{margin:0 0 14px;padding:10px 12px;border-radius:4px;background:rgba(225,29,72,0.09);border:1px solid rgba(225,29,72,0.3);color:var(--crimson);font-size:12.5px;font-weight:600}
+.btn{
+  width:100%;padding:12px 18px;border:0;border-radius:4px;cursor:pointer;
+  background:linear-gradient(135deg,#0044b6,#1a6dff);color:#fff;
+  font:700 14px/1.2 var(--sans);letter-spacing:0.04em;
+  box-shadow:0 8px 22px rgba(0,68,182,0.28);transition:filter 0.15s,transform 0.15s;
+}
+.btn:hover{filter:brightness(1.06);transform:translateY(-1px)}
+.card-foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.card-foot a{color:var(--primary);text-decoration:none;font-weight:600}
+.card-foot a:hover{text-decoration:underline}
+@media(max-width:860px){body{grid-template-columns:1fr}.poster{padding:28px 24px;min-height:240px}.poster-hero{margin:18px 0}}
+</style>
 </head>
 <body class="access-page">
-  <section class="prism-visual access-visual" aria-label="{{ site_name }}">
-    <div class="prism-field" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-    <div class="prism-scene-text"><span>{{ site_name }}</span><h2>{{ bot_name }}</h2></div>
+  <section class="poster" aria-label="{{ site_name }}">
+    <img class="poster-art" src="/admin/sanctum/art/login-cathedral-monolith.png" alt="" onerror="this.style.display='none'">
+    <div class="poster-scrim" aria-hidden="true"></div>
+    <svg class="poster-curves" viewBox="0 0 360 360" fill="none" aria-hidden="true">
+      <circle cx="180" cy="180" r="145" stroke="currentColor" stroke-width="1"/>
+      <ellipse cx="180" cy="180" rx="165" ry="68" transform="rotate(-28 180 180)" stroke="currentColor" stroke-width="1"/>
+      <ellipse cx="180" cy="180" rx="150" ry="54" transform="rotate(24 180 180)" stroke="currentColor" stroke-width="0.9" stroke-dasharray="5 6"/>
+    </svg>
+    <div class="poster-row"><span>SYS // AUTH GATEWAY</span><span>LATERANO VI · SANCTUM</span></div>
+    <div class="poster-hero">
+      <div class="poster-latin">Sanctum</div>
+      <h1>{{ bot_name }}</h1>
+      <div class="poster-code">[ {{ site_name }} · MULTIMODAL CONTINUUM CONSOLE ]</div>
+    </div>
+    <div class="poster-foot"><span>SESSION VERIFICATION</span><span>✦✦✦✦✦✦</span></div>
   </section>
-  <main class="access-form-area">
-    <form class="access-card" method="post">
-      <h1>登录控制台</h1>
-      <p class="sub">使用管理员或观察员账号继续。</p>
-      <label for="username">账号</label>
+
+  <main class="auth-area">
+    <form class="card" method="post">
+      <span class="tag"><i aria-hidden="true"></i>ACCESS // VERIFY</span>
+      <h2>登录控制台</h2>
+      <p class="sub">使用管理员或只读观察员账号进入圣域控制台，或直接跳转独立 PWA 直连私聊通道。</p>
+      <label for="username">ACCOUNT · 账号</label>
       <input id="username" type="text" name="username" autocomplete="username" required>
-      <label for="password">密码</label>
+      <label for="password">PASSPHRASE · 密码</label>
       <input id="password" type="password" name="password" autocomplete="current-password" required>
       {% if error %}<p class="access-error" role="alert">{{ error }}</p>{% endif %}
-      <button class="btn primary" type="submit">进入控制台</button>
+      <button class="btn" type="submit">进入控制台</button>
+      <div class="card-foot">
+        <span>登录后直达</span>
+        <a href="/chat">PWA 直连私聊 →</a>
+      </div>
     </form>
   </main>
 </body>

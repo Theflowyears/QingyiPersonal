@@ -49,3 +49,9 @@ memory/
 # 测试运行临时目录与临时 env 文件不入库
 /tests/data/
 *.env.tmp*
+
+# Sanctum React 前端依赖与本地开发产物（生产产物由 website/static/sanctum/ 托管）
+console-web/node_modules/
+console-web/dist/
+console-web/.stitch/
+

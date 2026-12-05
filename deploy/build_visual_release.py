@@ -32,7 +32,9 @@ def package(ref, destination, version):
     entries = subprocess.check_output(["git", "-C", str(root), "ls-tree", "-r", "-z", "--name-only",
                                        revision, "--", *FILES]).decode("utf-8").split("\0")
     paths = [path for path in entries if path and
-             (not path.startswith("website/static/") or path.split("/")[-1] in STATIC_FILES)]
+             (not path.startswith("website/static/")
+              or path.startswith("website/static/sanctum/")
+              or path.split("/")[-1] in STATIC_FILES)]
     destination.mkdir(parents=True, exist_ok=True)
     name = f"QingyiPersonal-{version}"
     zip_path = destination / (name + "-setup.zip")

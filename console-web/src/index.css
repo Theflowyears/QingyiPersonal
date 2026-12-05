@@ -1,0 +1,188 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  body {
+    font-family: "Space Grotesk", "Inter", "HarmonyOS Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    overflow-x: hidden;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 85, 211, 0.24) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgba(0, 85, 211, 0.24);
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* Sacred Laterano Cathedral Atmospheric Base */
+.sanctum-canvas {
+  background-color: #f3f7fd;
+  background-image:
+    radial-gradient(1080px 540px at 88% -6%, rgba(130, 198, 255, 0.36), transparent 62%),
+    radial-gradient(760px 480px at 8% 18%, rgba(210, 232, 255, 0.56), transparent 60%),
+    radial-gradient(640px 420px at 52% 98%, rgba(164, 214, 255, 0.28), transparent 65%),
+    radial-gradient(rgba(0, 85, 211, 0.14) 1px, transparent 1px);
+  background-size: auto, auto, auto, 44px 44px;
+}
+
+.dark .sanctum-canvas {
+  background-color: #09101f;
+  background-image:
+    radial-gradient(960px 480px at 86% -6%, rgba(26, 109, 255, 0.18), transparent 64%),
+    radial-gradient(rgba(148, 194, 255, 0.12) 1px, transparent 1px);
+  background-size: auto, 44px 44px;
+}
+
+/* Iridescent prism cathedral light flare (PV 00:54 motif) */
+.prism-flare {
+  background:
+    radial-gradient(ellipse 320px 180px at 74% 18%, rgba(147, 217, 255, 0.42), transparent 72%),
+    radial-gradient(ellipse 220px 140px at 66% 12%, rgba(255, 224, 240, 0.28), transparent 70%),
+    radial-gradient(ellipse 200px 130px at 80% 24%, rgba(216, 252, 244, 0.3), transparent 68%);
+}
+
+/* Sacred frosted glass card over cathedral backdrop */
+.sanctum-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(246, 250, 255, 0.78) 100%
+  );
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  box-shadow:
+    0 10px 32px -10px rgba(13, 32, 74, 0.08),
+    0 1px 3px rgba(0, 85, 211, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.dark .sanctum-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(19, 29, 52, 0.84) 0%,
+    rgba(13, 21, 38, 0.78) 100%
+  );
+  box-shadow:
+    0 14px 36px -10px rgba(0, 4, 16, 0.55),
+    inset 0 1px 0 rgba(164, 210, 255, 0.08);
+}
+
+/* Klein Blue Monolith with subtle celestial glow */
+.klein-monolith {
+  background:
+    radial-gradient(circle at 86% 16%, rgba(148, 224, 255, 0.36), transparent 52%),
+    linear-gradient(138deg, #0b46be 0%, #1762eb 54%, #2c88ff 100%);
+}
+
+/* Halftone dot-matrix cathedral graphic pattern */
+.halftone-dots {
+  background-image: radial-gradient(rgba(0, 85, 211, 0.26) 1.25px, transparent 1.25px);
+  background-size: 7px 7px;
+}
+
+/* Diagonal chamfer utility */
+.chamfer-card {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+
+.chamfer-sm {
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+}
+
+/* Subtle architectural animations */
+@keyframes haloSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes haloSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes curveDrift {
+  0%, 100% {
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dashoffset: 28;
+  }
+}
+
+@keyframes waveBar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes pageReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-halo-slow {
+  animation: haloSpinSlow 56s linear infinite;
+}
+
+.animate-halo-rev {
+  animation: haloSpinReverse 38s linear infinite;
+}
+
+.animate-curve-drift {
+  animation: curveDrift 14s ease-in-out infinite;
+}
+
+.animate-wave-bar {
+  transform-origin: bottom;
+  animation: waveBar 1.5s ease-in-out infinite;
+}
+
+.animate-page-reveal {
+  animation: pageReveal 0.26s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-halo-slow,
+  .animate-halo-rev,
+  .animate-curve-drift,
+  .animate-wave-bar,
+  .animate-page-reveal {
+    animation: none !important;
+  }
+}

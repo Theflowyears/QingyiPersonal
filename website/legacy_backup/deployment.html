@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>部署与备援 · QingyiPersonal</title>
+<style>
+:root{color-scheme:light;--ink:#162848;--dim:#4a5f7d;--blue:#284fcb;--line:#d4dff6;--wash:#edf3ff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;background:radial-gradient(ellipse at top right,#c8ddff,transparent 55%),var(--wash);color:var(--ink);min-height:100vh}
+main{width:min(960px,calc(100% - 32px));margin:32px auto}header{margin-bottom:18px}h1{font-size:clamp(26px,5vw,45px);margin:6px 0}p{margin:4px 0 12px}.layout{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(0,1.2fr);gap:16px;align-items:start}
+section{background:#fff;border:1px solid var(--line);border-radius:18px;padding:20px}h2{font-size:20px;margin:0 0 12px}
+label{display:block;font-weight:600;margin-bottom:8px}input,select{font:inherit;width:100%;margin-top:4px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--wash);color:var(--ink)}
+.hint,dt{color:var(--dim);font-size:14px}dd{margin:2px 0 10px;font-weight:600}a{color:var(--blue)}button{font:inherit;font-weight:650;padding:9px 14px;border:0;border-radius:8px;background:var(--blue);color:white;cursor:pointer}button:disabled{opacity:.6} [hidden]{display:none!important}
+@media(max-width:640px){.layout{grid-template-columns:1fr}main{margin:18px auto}}
+</style></head>
+<body><main>
+<header><a href="/admin/dashboard">返回控制台</a><h1>部署与备援</h1><p class="hint">查看当前后台，生成适合现有设备的部署指南和服务文件。</p></header>
+<div class="layout">
+<section><h2>当前节点</h2><dl><dt>运行环境</dt><dd id="os">正在读取</dd><dt>启动状态</dt><dd id="boot">正在读取</dd><dt>已保存的部署方式</dt><dd id="plan">正在读取</dd><dt>本机记录的仲裁心跳</dt><dd id="observed">正在读取</dd></dl>
+<p class="hint">跨机记录来自本机收到的最近一次回执。切换前仍须核对备份和旧主隔离。</p><a href="/setup">首次配置向导</a></section>
+<section><h2>生成部署指南</h2>
+<!-- TOPOLOGY_FORM -->
+<button type="button" id="download">下载指南与服务模板</button>
+<p id="result" class="hint" role="status">导出的文件由管理员在目标节点安装。</p></section>
+</div>
+</main>
+<script>
+(() => {
+  const node = id => document.getElementById(id);
+  const label = {local:'本机',single:'单台云服务器',pair:'双机手动备援',quorum:'三台仲裁演练'};
+  const phase = {starting:'启动中', running:'本机启动器已拉起后台', stopped:'启动器已停止',failed:'启动器记录到失败',external:'由外部进程管理'};
+  fetch('/admin/api/deployment/state',{cache:'no-store'}).then(async r => {
+    if (!r.ok) throw new Error('请重新登录管理后台');
+    const result = await r.json();
+    node('os').textContent = result.system === 'windows' ? 'Windows' : 'Linux';
+    node('boot').textContent = phase[result.launcher_phase] || phase.external;
+    node('plan').textContent = result.recorded ? label[result.plan.mode] + (result.plan.role === 'standby' ? ' · 备节点' : '') : '尚未保存';
+    const observation = result.observation;
+    node('observed').textContent = observation
+      ? (observation.fresh ? '近期记录' : '记录已过期') + ' · ' + observation.age_s + ' 秒前 · '
+        + (observation.preview ? '演练 · ' : '') + (observation.owner === 'primary' ? '主节点' : '备节点') + ' · 代次 ' + observation.epoch
+      : '无本地记录';
+    QingyiDeployment.populate(result.plan);
+  }).catch(error => { node('boot').textContent = error.message; });
+  node('download').addEventListener('click', async () => {
+    node('download').disabled = true;
+    try {
+      await QingyiDeployment.download(await fetch('/admin/api/deployment/export', {method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(QingyiDeployment.value())}));
+      node('result').textContent = '已生成部署指南';
+    } catch (error) { node('result').textContent = error.message; }
+    finally { node('download').disabled = false; }
+  });
+})();
+</script></body></html>
