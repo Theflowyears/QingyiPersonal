@@ -18,10 +18,15 @@ export const CathedralBackdrop: React.FC<SanctumDecorProps> = ({ className = '' 
       aria-hidden="true"
       className={`pointer-events-none select-none fixed inset-0 z-0 overflow-hidden ${className}`}
     >
-      {/* Layer 1: Custom AI-generated Luminous Laterano Cathedral Painting */}
+      {/* Layer 1: Custom AI-generated Luminous Laterano Cathedral Painting (responsive WebP) */}
       <img
-        src={`${import.meta.env.BASE_URL}art/sanctum-cathedral-bg.png`}
+        src={`${import.meta.env.BASE_URL}art/sanctum-cathedral-bg.webp`}
+        srcSet={`${import.meta.env.BASE_URL}art/sanctum-cathedral-bg-m.webp 800w, ${import.meta.env.BASE_URL}art/sanctum-cathedral-bg.webp 1376w`}
+        sizes="100vw"
         alt=""
+        decoding="async"
+        loading="lazy"
+        fetchPriority="low"
         className="w-full h-full object-cover opacity-[0.42] dark:opacity-[0.14] scale-[1.01] transition-opacity duration-500"
       />
 

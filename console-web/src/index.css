@@ -177,6 +177,24 @@
   animation: pageReveal 0.26s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
+@media (max-width: 767px) {
+  .sanctum-glass {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.94) 0%, rgba(246, 250, 255, 0.9) 100%);
+  }
+
+  .dark .sanctum-glass {
+    background: linear-gradient(145deg, rgba(19, 29, 52, 0.94) 0%, rgba(13, 21, 38, 0.9) 100%);
+  }
+
+  .animate-halo-slow,
+  .animate-halo-rev,
+  .animate-curve-drift {
+    animation: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-halo-slow,
   .animate-halo-rev,

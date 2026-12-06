@@ -26,9 +26,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNotify }) => {
       {/* Left Sacred Laterano Cathedral Monolith Poster */}
       <section className="relative z-10 lg:col-span-7 overflow-hidden klein-monolith text-on-primary p-8 sm:p-14 flex flex-col justify-between min-h-[340px]">
         <img
-          src={`${import.meta.env.BASE_URL}art/login-cathedral-monolith.png`}
+          src={`${import.meta.env.BASE_URL}art/login-cathedral-monolith.webp`}
+          srcSet={`${import.meta.env.BASE_URL}art/login-cathedral-monolith-m.webp 720w, ${import.meta.env.BASE_URL}art/login-cathedral-monolith.webp 896w`}
+          sizes="(max-width: 1024px) 100vw, 58vw"
           alt=""
           aria-hidden="true"
+          decoding="async"
+          fetchPriority="high"
           className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center z-0"
         />
         {/* Clean legibility scrim: keeps upper cathedral arches & halo radiant while grounding bottom-left white typography */}

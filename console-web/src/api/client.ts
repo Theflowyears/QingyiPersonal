@@ -12,6 +12,8 @@ export interface SanctumBootConfig {
   readonly logoutUrl: string;
   readonly deploymentUrl: string;
   readonly production: boolean;
+  readonly role?: 'admin' | 'observer';
+  readonly username?: string;
 }
 
 declare global {
@@ -30,6 +32,8 @@ export function getBootConfig(): SanctumBootConfig {
     logoutUrl: b?.logoutUrl || '/admin/logout',
     deploymentUrl: b?.deploymentUrl || '/admin/deployment',
     production: Boolean(b?.production),
+    role: b?.role === 'observer' ? 'observer' : b?.role === 'admin' ? 'admin' : undefined,
+    username: b?.username || '',
   };
 }
 

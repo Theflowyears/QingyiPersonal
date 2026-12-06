@@ -678,15 +678,21 @@ html[data-theme="abyss"] .dc-bg-art { opacity: 0.15; }
   cursor: pointer;
 }
 
-/* Responsive Mobile Layout */
+/* Responsive Mobile Layout & Mobile GPU Acceleration */
 @media (max-width: 900px) {
   .dc-shell { grid-template-columns: 1fr; }
   .dc-context { display: none; }
   .dc-mobile-home { display: inline-flex; }
-  .dc-top { padding: 11px 14px; }
+  .dc-top { padding: 11px 14px; backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(248, 251, 255, 0.96); }
   .dc-heading h1 { font-size: 16.5px; }
   .dc-feed { padding: 14px 12px 12px; }
-  .dc-dock { padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
-  .dc-msg-row { max-width: 92%; }
+  .dc-dock { padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(248, 251, 255, 0.96); }
+  .dc-msg-row { max-width: 92%; content-visibility: auto; contain-intrinsic-size: auto 72px; }
+  .dc-msg-row.assistant .dc-bubble,
+  .dc-empty-card { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(255, 255, 255, 0.95); }
+  html[data-theme="abyss"] .dc-top,
+  html[data-theme="abyss"] .dc-dock { background: rgba(15, 23, 42, 0.96); }
+  html[data-theme="abyss"] .dc-msg-row.assistant .dc-bubble,
+  html[data-theme="abyss"] .dc-empty-card { background: rgba(20, 30, 52, 0.95); }
   .dc-btn-install span, .dc-mobile-home span { display: none; }
 }

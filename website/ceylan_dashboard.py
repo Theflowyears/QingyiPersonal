@@ -1093,8 +1093,16 @@ def install(app, namespace):
         mime = _SANCTUM_MIMES.get(target.suffix.lower())
         if not mime or not target.is_file():
             return "not found", 404
+        is_hashed_asset = subpath.startswith("assets/")
+        cache_ctrl = (
+            "public, max-age=31536000, immutable"
+            if is_hashed_asset
+            else "public, max-age=604800, stale-while-revalidate=86400"
+        )
         if mime not in _TEXT_ASSET_MIMES:
-            return send_file(target, mimetype=mime, max_age=86400, conditional=True)
+            resp = send_file(target, mimetype=mime, max_age=604800, conditional=True)
+            resp.headers["Cache-Control"] = cache_ctrl
+            return resp
         st = target.stat()
         key = ("sanctum:" + subpath, st.st_mtime_ns, st.st_size)
         with _ASSET_CACHE_LOCK:
@@ -1109,7 +1117,7 @@ def install(app, namespace):
         raw, gz, etag = cached
         headers = {
             "ETag": etag,
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": cache_ctrl,
             "Vary": "Accept-Encoding",
         }
         inm = request.headers.get("If-None-Match", "")

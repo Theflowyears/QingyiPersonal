@@ -65,8 +65,12 @@ RETENTION_DAYS = 30
 
 LOGIN_FAILURES = {}
 _STATUS_LOCK = threading.Lock()
-_STATUS_CACHE = {"ts": 0.0, "data": None}
-_STATUS_TTL = 5.0
+_STATUS_CACHE = {"ts": 0.0, "data": None, "refreshing": False}
+_STATUS_TTL = 10.0
+try:
+    psutil.cpu_percent(interval=None)
+except Exception:
+    pass
 _PUBLIC_RATE_LOCK = threading.Lock()
 _PUBLIC_RATE = {}
 
@@ -213,20 +217,9 @@ def cleanup_old_rows(conn):
     )
 
 
-@app.route("/api/status")
-def status():
-    if not session.get("ceylan_admin"):
-        return jsonify({"error": "unauthorized"}), 401
-    now_m = time.monotonic()
-    with _STATUS_LOCK:
-        if _STATUS_CACHE["data"] is not None and (now_m - _STATUS_CACHE["ts"]) < _STATUS_TTL:
-            return jsonify(_STATUS_CACHE["data"])
-
+def _collect_status_payload():
     memory = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
-
-    # 这机器只有 1.7G 内存，光看百分比看不出还剩多少；
-    # 把绝对量、swap、负载、网络、服务存活一起给，面板那一栏就填满了。
     try:
         swap = psutil.swap_memory()
     except Exception:
@@ -239,8 +232,8 @@ def status():
 
     net_sent = net_recv = 0
     try:
-        io = psutil.net_io_counters()
-        net_sent, net_recv = int(io.bytes_sent), int(io.bytes_recv)
+        io_stat = psutil.net_io_counters()
+        net_sent, net_recv = int(io_stat.bytes_sent), int(io_stat.bytes_recv)
     except Exception:
         pass
 
@@ -254,17 +247,16 @@ def status():
     try:
         import subprocess as _sp
         _r = _sp.run(["systemctl", "is-active", "qqbot"],
-                     capture_output=True, text=True, timeout=3)
+                     capture_output=True, text=True, timeout=2)
         svc["qqbot"] = (_r.stdout or "").strip() == "active"
-        # docker inspect 比 systemctl 更准：容器本身在跑才叫活着
         _r = _sp.run(["docker", "inspect", "-f", "{{.State.Running}}", "napcat"],
-                     capture_output=True, text=True, timeout=6)
+                     capture_output=True, text=True, timeout=3)
         svc["napcat"] = (_r.stdout or "").strip().lower() == "true"
     except Exception:
         pass
 
-    payload = {
-        "cpu": round(psutil.cpu_percent(interval=0.15), 1),
+    return {
+        "cpu": round(psutil.cpu_percent(interval=None), 1),
         "cpu_count": cpu_count,
         "memory": round(memory.percent, 1),
         "mem_total_mb": int(memory.total / 1048576),
@@ -284,6 +276,34 @@ def status():
         "services": svc,
         "uptime": int(time.time() - psutil.boot_time()),
     }
+
+
+def _refresh_status_async():
+    try:
+        payload = _collect_status_payload()
+        with _STATUS_LOCK:
+            _STATUS_CACHE["ts"] = time.monotonic()
+            _STATUS_CACHE["data"] = payload
+    finally:
+        with _STATUS_LOCK:
+            _STATUS_CACHE["refreshing"] = False
+
+
+@app.route("/api/status")
+def status():
+    if not session.get("ceylan_admin"):
+        return jsonify({"error": "unauthorized"}), 401
+    now_m = time.monotonic()
+    with _STATUS_LOCK:
+        cached = _STATUS_CACHE["data"]
+        age = now_m - _STATUS_CACHE["ts"]
+        if cached is not None:
+            if age >= _STATUS_TTL and not _STATUS_CACHE["refreshing"]:
+                _STATUS_CACHE["refreshing"] = True
+                threading.Thread(target=_refresh_status_async, daemon=True).start()
+            return jsonify(cached)
+
+    payload = _collect_status_payload()
     with _STATUS_LOCK:
         _STATUS_CACHE["ts"] = time.monotonic()
         _STATUS_CACHE["data"] = payload
@@ -1156,9 +1176,10 @@ _COMPRESSIBLE_MIMES = frozenset({
 
 @app.after_request
 def protect_admin_response(response):
-    # 静态资源（console.css/js）例外：它们本来就该被浏览器缓存。
-    # 强行 no-store 会让「拆分资源」白做——每次打开面板还是重下 95KB。
-    if request.path.startswith('/admin/assets/'):
+    # 静态资源（/admin/assets/ 与 /admin/sanctum/）例外：它们应当被浏览器长期缓存。
+    # 强行 no-store 会让首屏每次都重新拉取 JS/CSS/背景图。
+    if request.path.startswith('/admin/assets/') or request.path.startswith('/admin/sanctum/'):
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
         return response
     if request.path.startswith('/admin') or request.path == '/api/bot/status':
         response.headers['Cache-Control'] = 'no-store'

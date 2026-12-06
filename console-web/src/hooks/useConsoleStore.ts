@@ -236,8 +236,8 @@ export function useConsoleStore() {
 
   const [backendLive, setBackendLive] = useState<boolean>(isProd);
   const [initialLoaded, setInitialLoaded] = useState<boolean>(!isProd);
-  const [userRole, setUserRole] = useState<'admin' | 'observer'>('admin');
-  const [username, setUsername] = useState<string>('');
+  const [userRole, setUserRole] = useState<'admin' | 'observer'>(boot.role || 'admin');
+  const [username, setUsername] = useState<string>(boot.username || '');
   const [botName, setBotName] = useState<string>(boot.botName);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -358,6 +358,12 @@ export function useConsoleStore() {
 
   const liveRef = useRef(backendLive);
   liveRef.current = backendLive;
+  const roleRef = useRef<'admin' | 'observer'>(userRole);
+  roleRef.current = userRole;
+  const botNameRef = useRef(botName);
+  botNameRef.current = botName;
+  const loadedScopesRef = useRef<Set<string>>(new Set());
+  const inflightScopesRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((text: string, tone: 'info' | 'ok' | 'err' = 'info') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -378,33 +384,36 @@ export function useConsoleStore() {
   }, []);
 
   const hydrateProductionData = useCallback(async (silent = false) => {
-    let detectedRole: 'admin' | 'observer' = 'admin';
-    try {
-      const me = await apiFetch<{ ok?: boolean; role?: 'admin' | 'observer'; username?: string }>(
-        '/admin/api/me',
-        { redirectOn401: isProd },
-      );
-      if (!me?.ok) return false;
-      setBackendLive(true);
-      liveRef.current = true;
-      if (me.role) {
-        detectedRole = me.role;
-        setUserRole(me.role);
+    // Fast-path: in production, Flask injects role & username directly into __SANCTUM_BOOT__,
+    // eliminating the blocking /admin/api/me round-trip before core data requests start.
+    if (!isProd || !boot.role) {
+      try {
+        const me = await apiFetch<{ ok?: boolean; role?: 'admin' | 'observer'; username?: string }>(
+          '/admin/api/me',
+          { redirectOn401: isProd },
+        );
+        if (!me?.ok) return false;
+        setBackendLive(true);
+        liveRef.current = true;
+        if (me.role) {
+          setUserRole(me.role);
+          roleRef.current = me.role;
+        }
+        if (me.username) setUsername(me.username);
+      } catch {
+        if (!isProd) {
+          setBackendLive(false);
+          liveRef.current = false;
+        }
+        setInitialLoaded(true);
+        return false;
       }
-      if (me.username) setUsername(me.username);
-    } catch {
-      if (!isProd) {
-        setBackendLive(false);
-        liveRef.current = false;
-      }
-      setInitialLoaded(true);
-      return false;
     }
 
-    const isObs = detectedRole === 'observer';
-
+    // Phase 1: ONLY fetch lightweight core runtime endpoints needed for Shell + Overview + Monitor.
+    // Heavy sub-module datasets (2400+ persona rows, memories, emojis, models) load lazily per route!
     const results = await Promise.allSettled([
-      apiFetch<Record<string, unknown>>('/admin/api/bot/effective-config'),
+      apiFetch<Record<string, unknown>>('/admin/api/bot/effective-config', { redirectOn401: isProd }),
       apiFetch<Record<string, unknown>>('/api/status'),
       apiFetch<{ ok?: boolean; data?: Record<string, unknown> }>('/admin/api/bot/transport/status'),
       apiFetch<{ ok?: boolean; data?: Record<string, unknown> }>('/admin/api/bot/health'),
@@ -413,16 +422,6 @@ export function useConsoleStore() {
       apiFetch<Record<string, unknown>>('/admin/api/bot/control?slim=1'),
       apiFetch<Record<string, unknown>>('/admin/api/bot/play'),
       apiFetch<Record<string, unknown>>('/admin/api/bot/telemetry'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/persona-self'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/persona-mode'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/affection'),
-      isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/bot/wishes'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/memories'),
-      isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/bot/custom-memory'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/emojis'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/models-config'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/asr'),
-      apiFetch<Record<string, unknown>>('/admin/api/bot/qingyi/stage3-signoff'),
       apiFetch<Record<string, unknown>>('/admin/api/bot/cluster/status'),
     ]);
 
@@ -433,7 +432,10 @@ export function useConsoleStore() {
 
     const eff = val<{ control_csrf?: string; persona?: { display_name?: string } }>(0);
     if (eff?.control_csrf) setCsrfToken(eff.control_csrf);
-    if (eff?.persona?.display_name) setBotName(eff.persona.display_name);
+    if (eff?.persona?.display_name) {
+      setBotName(eff.persona.display_name);
+      botNameRef.current = eff.persona.display_name;
+    }
 
     const sys = val<{
       cpu?: number; cpu_count?: number; memory?: number; mem_total_mb?: number; mem_used_mb?: number;
@@ -499,7 +501,7 @@ export function useConsoleStore() {
       online_count?: number;
       total_count?: number;
       nodes?: RealClusterNode[];
-    }>(19);
+    }>(9);
 
     const botOnline = Boolean(sys?.services?.qqbot || tr?.onebot_online || tr?.direct_chat?.online || play?.fresh);
     const todayMap = play?.state?.today || {};
@@ -705,168 +707,196 @@ export function useConsoleStore() {
       );
     }
 
-    const pself = val<{ profile?: { self_view?: string; facts?: string[]; experiences?: string[]; likes?: string[]; dislikes?: string[]; curious?: string[] } }>(9);
-    if (pself?.profile) {
-      if (typeof pself.profile.self_view === 'string') setSelfView(pself.profile.self_view);
-      setPersonaMemories({
-        喜欢: pself.profile.likes || [],
-        不喜欢: pself.profile.dislikes || [],
-        事实: pself.profile.facts || [],
-        经历: pself.profile.experiences || [],
-        好奇: pself.profile.curious || [],
-      });
-    }
-
-    const pmode = val<{ mode?: 'whale' | 'generic'; display_name?: string; triggers?: string[]; custom_persona?: string }>(10);
-    if (pmode?.mode) {
-      setPersonaMode({
-        mode: pmode.mode,
-        displayName: pmode.display_name || eff?.persona?.display_name || boot.botName,
-        triggers: Array.isArray(pmode.triggers) ? pmode.triggers.join(',') : '',
-        customPersona: pmode.custom_persona || '',
-      });
-    }
-
-    const aff = val<{ list?: Array<{ uid: string; score: number; tier: string; nick: string; why: string; said: string; source: string; last: number }> }>(11);
-    if (Array.isArray(aff?.list)) {
-      setAffections(
-        aff.list.map((a) => ({
-          uid: String(a.uid),
-          nick: a.nick || `QQ ${a.uid}`,
-          score: Number(a.score || 0),
-          tier: a.tier || '相识',
-          source: a.source === 'manual' ? 'manual' : 'algo',
-          memo: a.said || a.why || '暂无互动摘录',
-          lastText: formatRelativeTime(a.last),
-        })),
-      );
-    }
-
-    const wdata = val<{
-      wishes?: Array<{ id: string; text: string; ts: number; replies?: Array<{ text: string }> }>;
-      chat?: Array<{ role: string; text: string; ts: number }>;
-    }>(12);
-    if (wdata) {
-      if (Array.isArray(wdata.wishes)) {
-        setWishes(
-          wdata.wishes.map((w) => ({
-            id: w.id,
-            time: formatRelativeTime(w.ts),
-            text: w.text,
-            reply: w.replies && w.replies.length > 0 ? w.replies[w.replies.length - 1].text : '',
-          })),
-        );
-      }
-      if (Array.isArray(wdata.chat)) {
-        setWhispers(
-          wdata.chat.slice(-24).map((m, idx) => ({
-            id: `wh-${idx}-${m.ts}`,
-            who: m.role === 'father' ? '你' : (eff?.persona?.display_name || boot.botName),
-            side: m.role === 'father' ? 'user' : 'bot',
-            text: m.text,
-            time: formatClockTime(m.ts),
-          })),
-        );
-      }
-    }
-
-    const mems = val<{ sessions?: Array<{ key: string; kind: string; user_id?: string | number; group_id?: string | number; turns: number; updated: number; preview?: string; summary?: string }> }>(13);
-    if (Array.isArray(mems?.sessions)) {
-      setSessions(
-        mems.sessions.map((s) => ({
-          key: s.key,
-          label: s.kind === 'group' ? `群 · ${s.group_id || s.key}` : `私聊 · ${s.user_id || s.key}`,
-          channel: s.kind === 'group' ? 'GROUP' : 'DM',
-          turns: Number(s.turns || 0),
-          updated: formatRelativeTime(s.updated),
-          summary: s.summary || s.preview || '',
-          messages: s.preview ? [{ role: 'bot', text: s.preview, time: formatClockTime(s.updated) }] : [],
-        })),
-      );
-    }
-
-    const cmem = val<{ entries?: Array<{ id: string; text: string; ts?: number }> }>(14);
-    if (Array.isArray(cmem?.entries)) {
-      setPinnedMemories(cmem.entries.map((e) => ({ id: e.id, text: e.text, ts: e.ts })));
-    }
-
-    const em = val<{
-      stickers?: Array<{ id: string; tags?: string[]; meaning?: string; meaning_src?: string; note?: string; added?: number; kind?: string }>;
-      emojis?: Array<{ tag: string; face_id: number }>;
-    }>(15);
-    if (em) {
-      if (Array.isArray(em.stickers)) {
-        setStickers(
-          em.stickers.map((s) => ({
-            id: s.id,
-            title: s.meaning ? s.meaning.slice(0, 14) : (s.note || s.id.slice(0, 8)),
-            emoji: '🖼️',
-            imageUrl: `/admin/api/bot/sticker/${encodeURIComponent(s.id)}`,
-            source: (s.tags || []).includes('QQ收藏') ? 'QQ收藏' : '群里',
-            calibrated: s.meaning_src === 'human',
-            meaning: s.meaning || '',
-            tags: s.tags && s.tags.length > 0 ? s.tags : [s.kind || 'sticker'],
-            addedAt: s.added ? formatRelativeTime(s.added) : '已入库',
-          })),
-        );
-      }
-      if (Array.isArray(em.emojis)) {
-        setBuiltinEmojis(
-          em.emojis.slice(0, 80).map((e) => ({
-            id: e.face_id,
-            name: e.tag,
-            glyph: '🙂',
-          })),
-        );
-      }
-    }
-
-    const mcfg = val<{
-      models?: Array<{ role: string; label: string; name?: string; base_url: string; model: string; configured: boolean; max_tokens: number; timeout: number; reasoning_effort: string }>;
-      adapt?: { primary?: string; using?: string; last?: number[] };
-    }>(16);
-    if (Array.isArray(mcfg?.models)) {
-      setModels(
-        mcfg.models.map((m) => ({
-          role: m.role,
-          label: m.label || m.role,
-          providerLabel: m.name || m.role.toUpperCase(),
-          model: m.model || '',
-          baseUrl: m.base_url || '',
-          configured: Boolean(m.configured),
-          maxTokens: Number(m.max_tokens || 2048),
-          timeout: Number(m.timeout || 60),
-          effort: m.reasoning_effort || '',
-          purpose: `${m.label || m.role} 推理通道配置`,
-        })),
-      );
-      if (mcfg.adapt?.primary) {
-        const lastStr = Array.isArray(mcfg.adapt.last) && mcfg.adapt.last.length
-          ? ` · 最近耗时 ${mcfg.adapt.last.slice(-3).map((x) => `${Number(x).toFixed(1)}s`).join(' / ')}`
-          : '';
-        setAdaptSummary(`${mcfg.adapt.primary} (${mcfg.adapt.using || 'primary'})${lastStr}`);
-      } else {
-        setAdaptSummary('已加载真实模型矩阵');
-      }
-    }
-
-    const asr = val<{ model?: string; policy?: { voice_reply_chance?: number } }>(17);
-    if (asr) {
-      if (asr.model) setAsrModelName(asr.model);
-      if (asr.policy?.voice_reply_chance != null) setAsrChance(Number(asr.policy.voice_reply_chance));
-    }
-
-    const s3 = val<{ active?: boolean; signoff_granted?: boolean }>(18);
-    if (s3) {
-      setEmotionAuthorized(Boolean(s3.active || s3.signoff_granted));
-    }
-
     setInitialLoaded(true);
     if (!silent) {
-      addOperation('Sync', '已同步真实生产后端全量运行状态', 'SYNCED');
+      addOperation('Sync', '已同步真实生产后端运行状态', 'SYNCED');
     }
     return true;
-  }, [addOperation, boot.botName, isProd]);
+  }, [addOperation, boot.botName, boot.role, isProd]);
+
+  // Phase 2: Route-aware lazy hydration for heavy datasets (persona, memory, emojis, models, qingyi).
+  const ensureScope = useCallback(async (scope: 'persona' | 'memory' | 'emojis' | 'models' | 'qingyi', force = false) => {
+    if (!liveRef.current) return;
+    if (!force && (loadedScopesRef.current.has(scope) || inflightScopesRef.current.has(scope))) return;
+    inflightScopesRef.current.add(scope);
+    const isObs = roleRef.current === 'observer';
+    try {
+      if (scope === 'persona') {
+        const res = await Promise.allSettled([
+          apiFetch<Record<string, unknown>>('/admin/api/bot/persona-self'),
+          apiFetch<Record<string, unknown>>('/admin/api/bot/persona-mode'),
+          apiFetch<Record<string, unknown>>('/admin/api/bot/affection'),
+          isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/bot/wishes'),
+        ]);
+        const get = <T,>(i: number): T | null => (res[i]?.status === 'fulfilled' ? (res[i].value as T) : null);
+        const pself = get<{ profile?: { self_view?: string; facts?: string[]; experiences?: string[]; likes?: string[]; dislikes?: string[]; curious?: string[] } }>(0);
+        if (pself?.profile) {
+          if (typeof pself.profile.self_view === 'string') setSelfView(pself.profile.self_view);
+          setPersonaMemories({
+            喜欢: pself.profile.likes || [],
+            不喜欢: pself.profile.dislikes || [],
+            事实: pself.profile.facts || [],
+            经历: pself.profile.experiences || [],
+            好奇: pself.profile.curious || [],
+          });
+        }
+        const pmode = get<{ mode?: 'whale' | 'generic'; display_name?: string; triggers?: string[]; custom_persona?: string }>(1);
+        if (pmode?.mode) {
+          setPersonaMode({
+            mode: pmode.mode,
+            displayName: pmode.display_name || botNameRef.current,
+            triggers: Array.isArray(pmode.triggers) ? pmode.triggers.join(',') : '',
+            customPersona: pmode.custom_persona || '',
+          });
+        }
+        const aff = get<{ list?: Array<{ uid: string; score: number; tier: string; nick: string; why: string; said: string; source: string; last: number }> }>(2);
+        if (Array.isArray(aff?.list)) {
+          setAffections(
+            aff.list.map((a) => ({
+              uid: String(a.uid),
+              nick: a.nick || `QQ ${a.uid}`,
+              score: Number(a.score || 0),
+              tier: a.tier || '相识',
+              source: a.source === 'manual' ? 'manual' : 'algo',
+              memo: a.said || a.why || '暂无互动摘录',
+              lastText: formatRelativeTime(a.last),
+            })),
+          );
+        }
+        const wdata = get<{
+          wishes?: Array<{ id: string; text: string; ts: number; replies?: Array<{ text: string }> }>;
+          chat?: Array<{ role: string; text: string; ts: number }>;
+        }>(3);
+        if (wdata) {
+          if (Array.isArray(wdata.wishes)) {
+            setWishes(
+              wdata.wishes.map((w) => ({
+                id: w.id,
+                time: formatRelativeTime(w.ts),
+                text: w.text,
+                reply: w.replies && w.replies.length > 0 ? w.replies[w.replies.length - 1].text : '',
+              })),
+            );
+          }
+          if (Array.isArray(wdata.chat)) {
+            setWhispers(
+              wdata.chat.slice(-24).map((m, idx) => ({
+                id: `wh-${idx}-${m.ts}`,
+                who: m.role === 'father' ? '你' : botNameRef.current,
+                side: m.role === 'father' ? 'user' : 'bot',
+                text: m.text,
+                time: formatClockTime(m.ts),
+              })),
+            );
+          }
+        }
+      } else if (scope === 'memory') {
+        const res = await Promise.allSettled([
+          apiFetch<Record<string, unknown>>('/admin/api/bot/memories'),
+          isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/bot/custom-memory'),
+        ]);
+        const get = <T,>(i: number): T | null => (res[i]?.status === 'fulfilled' ? (res[i].value as T) : null);
+        const mems = get<{ sessions?: Array<{ key: string; kind: string; user_id?: string | number; group_id?: string | number; turns: number; updated: number; preview?: string; summary?: string }> }>(0);
+        if (Array.isArray(mems?.sessions)) {
+          setSessions(
+            mems.sessions.map((s) => ({
+              key: s.key,
+              label: s.kind === 'group' ? `群 · ${s.group_id || s.key}` : `私聊 · ${s.user_id || s.key}`,
+              channel: s.kind === 'group' ? 'GROUP' : 'DM',
+              turns: Number(s.turns || 0),
+              updated: formatRelativeTime(s.updated),
+              summary: s.summary || s.preview || '',
+              messages: s.preview ? [{ role: 'bot', text: s.preview, time: formatClockTime(s.updated) }] : [],
+            })),
+          );
+        }
+        const cmem = get<{ entries?: Array<{ id: string; text: string; ts?: number }> }>(1);
+        if (Array.isArray(cmem?.entries)) {
+          setPinnedMemories(cmem.entries.map((e) => ({ id: e.id, text: e.text, ts: e.ts })));
+        }
+      } else if (scope === 'emojis') {
+        const em = await apiFetch<{
+          stickers?: Array<{ id: string; tags?: string[]; meaning?: string; meaning_src?: string; note?: string; added?: number; kind?: string }>;
+          emojis?: Array<{ tag: string; face_id: number }>;
+        }>('/admin/api/bot/emojis');
+        if (em) {
+          if (Array.isArray(em.stickers)) {
+            setStickers(
+              em.stickers.map((s) => ({
+                id: s.id,
+                title: s.meaning ? s.meaning.slice(0, 14) : (s.note || s.id.slice(0, 8)),
+                emoji: '🖼️',
+                imageUrl: `/admin/api/bot/sticker/${encodeURIComponent(s.id)}`,
+                source: (s.tags || []).includes('QQ收藏') ? 'QQ收藏' : '群里',
+                calibrated: s.meaning_src === 'human',
+                meaning: s.meaning || '',
+                tags: s.tags && s.tags.length > 0 ? s.tags : [s.kind || 'sticker'],
+                addedAt: s.added ? formatRelativeTime(s.added) : '已入库',
+              })),
+            );
+          }
+          if (Array.isArray(em.emojis)) {
+            setBuiltinEmojis(
+              em.emojis.slice(0, 80).map((e) => ({
+                id: e.face_id,
+                name: e.tag,
+                glyph: '🙂',
+              })),
+            );
+          }
+        }
+      } else if (scope === 'models') {
+        const res = await Promise.allSettled([
+          apiFetch<Record<string, unknown>>('/admin/api/bot/models-config'),
+          apiFetch<Record<string, unknown>>('/admin/api/bot/asr'),
+        ]);
+        const get = <T,>(i: number): T | null => (res[i]?.status === 'fulfilled' ? (res[i].value as T) : null);
+        const mcfg = get<{
+          models?: Array<{ role: string; label: string; name?: string; base_url: string; model: string; configured: boolean; max_tokens: number; timeout: number; reasoning_effort: string }>;
+          adapt?: { primary?: string; using?: string; last?: number[] };
+        }>(0);
+        if (Array.isArray(mcfg?.models)) {
+          setModels(
+            mcfg.models.map((m) => ({
+              role: m.role,
+              label: m.label || m.role,
+              providerLabel: m.name || m.role.toUpperCase(),
+              model: m.model || '',
+              baseUrl: m.base_url || '',
+              configured: Boolean(m.configured),
+              maxTokens: Number(m.max_tokens || 2048),
+              timeout: Number(m.timeout || 60),
+              effort: m.reasoning_effort || '',
+              purpose: `${m.label || m.role} 推理通道配置`,
+            })),
+          );
+          if (mcfg.adapt?.primary) {
+            const lastStr = Array.isArray(mcfg.adapt.last) && mcfg.adapt.last.length
+              ? ` · 最近耗时 ${mcfg.adapt.last.slice(-3).map((x) => `${Number(x).toFixed(1)}s`).join(' / ')}`
+              : '';
+            setAdaptSummary(`${mcfg.adapt.primary} (${mcfg.adapt.using || 'primary'})${lastStr}`);
+          } else {
+            setAdaptSummary('已加载真实模型矩阵');
+          }
+        }
+        const asr = get<{ model?: string; policy?: { voice_reply_chance?: number } }>(1);
+        if (asr) {
+          if (asr.model) setAsrModelName(asr.model);
+          if (asr.policy?.voice_reply_chance != null) setAsrChance(Number(asr.policy.voice_reply_chance));
+        }
+      } else if (scope === 'qingyi') {
+        const s3 = await apiFetch<{ active?: boolean; signoff_granted?: boolean }>('/admin/api/bot/qingyi/stage3-signoff');
+        if (s3) {
+          setEmotionAuthorized(Boolean(s3.active || s3.signoff_granted));
+        }
+      }
+      loadedScopesRef.current.add(scope);
+    } catch {
+      // keep unloaded so next route visit retries
+    } finally {
+      inflightScopesRef.current.delete(scope);
+    }
+  }, []);
 
   useEffect(() => {
     void hydrateProductionData(true);
@@ -1348,6 +1378,7 @@ export function useConsoleStore() {
     setTrainingSamples,
     emotionAuthorized,
     setEmotionAuthorized,
+    ensureScope,
   };
 }
 

@@ -45,6 +45,19 @@ def dashboard_page():
     """Serve the Sanctum React console when built, falling back to classic."""
     display_name = os.getenv("BOT_DISPLAY_NAME", "").strip() or "清漪"
     if SANCTUM_INDEX_PATH.is_file():
+        role = "admin"
+        username = ""
+        try:
+            from flask import has_request_context, session
+            if has_request_context() and session.get("ceylan_admin"):
+                role = "observer" if session.get("ceylan_role") == "observer" else "admin"
+                username = (
+                    os.getenv("CEYLAN_OBSERVER_USER", "").strip()
+                    if role == "observer"
+                    else os.getenv("CEYLAN_ADMIN_USER", "ceylan")
+                )
+        except Exception:
+            pass
         boot_payload = json.dumps({
             "botName": display_name,
             "basePath": "/admin/dashboard",
@@ -53,6 +66,8 @@ def dashboard_page():
             "logoutUrl": "/admin/logout",
             "deploymentUrl": "/admin/deployment",
             "production": True,
+            "role": role,
+            "username": username,
         }, ensure_ascii=False)
         boot_script = "<script>window.__SANCTUM_BOOT__=%s;</script>" % boot_payload
         html = SANCTUM_INDEX_PATH.read_text(encoding="utf-8")

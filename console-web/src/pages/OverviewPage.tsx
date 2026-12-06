@@ -122,9 +122,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ store }) => {
           <div className="xl:col-span-7 relative overflow-hidden rounded-md border border-primary/25 dark:border-outline/30 bg-surface-lowest dark:bg-obsidian-soft shadow-sanctum-lg p-6 sm:p-8 flex flex-col justify-between min-h-[308px]">
             {/* Layer 0: Custom AI-generated Cathedral + Rose Window + Doves + Interwoven Curves Art */}
             <img
-              src={`${import.meta.env.BASE_URL}art/hero-laterano-stage.png`}
+              src={`${import.meta.env.BASE_URL}art/hero-laterano-stage.webp`}
+              srcSet={`${import.meta.env.BASE_URL}art/hero-laterano-stage-m.webp 760w, ${import.meta.env.BASE_URL}art/hero-laterano-stage.webp 1376w`}
+              sizes="(max-width: 1280px) 100vw, 58vw"
               alt=""
               aria-hidden="true"
+              decoding="async"
+              fetchPriority="high"
               className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-right dark:opacity-25 z-0"
             />
             {/* Layer 1: Left Luminous White Reading Veil so left typography is razor sharp */}
