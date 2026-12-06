@@ -715,7 +715,7 @@ def _safe_admin_next():
     nxt = (request.args.get("next") or request.form.get("next") or "").strip()
     if nxt.startswith("/admin") and not nxt.startswith("//"):
         return nxt
-    return url_for("admin_root")
+    return "/admin/dashboard"
 
 
 @app.route("/chat")

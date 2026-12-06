@@ -188,8 +188,19 @@ export interface AppProps {
 
 export const App: React.FC<AppProps> = ({ className }) => {
   const boot = getBootConfig();
+  let basename = boot.basePath || '/';
+
+  if (typeof window !== 'undefined' && boot.production && basename !== '/') {
+    const p = window.location.pathname;
+    if (p === '/admin' || p === '/admin/') {
+      window.history.replaceState(null, '', `${basename}${window.location.search}${window.location.hash}`);
+    } else if (p !== basename && !p.startsWith(`${basename}/`)) {
+      basename = '/';
+    }
+  }
+
   return (
-    <BrowserRouter basename={boot.basePath || '/'}>
+    <BrowserRouter basename={basename}>
       <ConsoleShell className={className} />
     </BrowserRouter>
   );

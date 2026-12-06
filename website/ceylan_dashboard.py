@@ -1116,10 +1116,12 @@ def install(app, namespace):
         if etag in inm or etag.strip('"') in inm:
             return Response(status=304, headers=headers)
         accepts_gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
-        if accepts_gz:
+        if accepts_gz and len(gz) < len(raw):
             headers["Content-Encoding"] = "gzip"
-            return Response(gz, mimetype=mime, headers=headers)
-        return Response(raw, mimetype=mime, headers=headers)
+            headers["Content-Length"] = str(len(gz))
+            return Response(gz, status=200, mimetype=mime, headers=headers)
+        headers["Content-Length"] = str(len(raw))
+        return Response(raw, status=200, mimetype=mime, headers=headers)
 
     @app.route("/admin/assets/<name>", methods=["GET"])
     def admin_asset(name):
