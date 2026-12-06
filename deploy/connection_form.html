@@ -1,43 +1,184 @@
 <div id="qq-connection">
+  <style>
+    .qq-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:4px 0 12px}
+    .qq-card{display:block;width:100%;margin:0;padding:10px 11px;text-align:left;border:1px solid var(--line,#dbe3f8);border-radius:8px;background:var(--inset,var(--wash,#f4f7ff));color:var(--ink,#18274a);cursor:pointer;font-weight:500;transition:border-color .15s,box-shadow .15s}
+    .qq-card:hover{border-color:var(--primary,#0055d3)}
+    .qq-card.is-on{border:1.5px solid var(--primary,#0055d3);background:var(--panel,#fff);box-shadow:0 5px 16px rgba(0,85,211,.1)}
+    .qq-card b{display:block;font-size:13px;color:var(--heading,var(--ink,#0f172a))}
+    .qq-card span{display:block;font-size:11.5px;color:var(--dim,var(--muted,#51617e));margin-top:2px;line-height:1.4}
+    .qq-guide{margin:12px 0;padding:12px 14px;border:1px solid var(--line,#dbe3f8);border-radius:8px;background:var(--inset,var(--wash,#f6f8ff))}
+    .qq-guide>summary{cursor:pointer;font-weight:700;font-size:13px;color:var(--heading,var(--ink,#0f172a))}
+    .qq-flow{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0;padding:10px 12px;border-radius:6px;background:var(--panel,#fff);border:1px solid var(--line,#dbe3f8);font-size:12px}
+    .qq-node{padding:5px 9px;border-radius:5px;background:rgba(0,85,211,.08);color:var(--primary,#0055d3);font-weight:700}
+    .qq-arrow{color:var(--dim,#64748b);font-family:"Cascadia Mono",Consolas,monospace;font-size:11px}
+    .qq-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 8px}
+    .qq-tab{margin:0;padding:5px 10px;font-size:12px;font-weight:650;border-radius:6px;border:1px solid var(--line,#cbd5e1);background:var(--panel,#fff);color:var(--ink,#1e293b);cursor:pointer}
+    .qq-tab.is-on{background:var(--primary,#0055d3);border-color:var(--primary,#0055d3);color:#fff}
+    .qq-pane{padding:10px 12px;border-radius:6px;background:var(--panel,#fff);border:1px solid var(--line,#dbe3f8);font-size:12.5px;line-height:1.6}
+    .qq-pane ol{margin:4px 0 6px;padding-left:18px}
+    .qq-pane li{margin:4px 0}
+    .qq-warn{margin:8px 0;padding:8px 10px;border-radius:6px;background:#fff7e6;border:1px solid #f59e0b66;color:#92400e;font-size:12px}
+    .qq-cli{display:flex;gap:8px;align-items:center;margin:6px 0;padding:7px 9px;border-radius:6px;background:#0f172a;color:#e2e8f0;font:11.5px/1.45 "Cascadia Mono",Consolas,monospace;overflow-x:auto}
+    .qq-cli code{flex:1;white-space:pre-wrap;word-break:break-all}
+    .qq-btn-sm{margin:0;padding:4px 9px;font-size:11.5px;font-weight:650;border-radius:5px;border:1px solid var(--line2,#94a3b8);background:var(--panel,#fff);color:var(--ink,#0f172a);cursor:pointer;white-space:nowrap}
+    .qq-btn-sm:hover{border-color:var(--primary,#0055d3);color:var(--primary,#0055d3)}
+    .qq-btn-accent{background:var(--primary,#0055d3);border-color:var(--primary,#0055d3);color:#fff}
+    .qq-tpl-pre{margin:8px 0 0;padding:8px 10px;border-radius:6px;background:#0f172a;color:#cbd5e1;font:11px/1.45 "Cascadia Mono",Consolas,monospace;max-height:170px;overflow:auto}
+    .qq-checklist{margin:8px 0 0;padding-left:18px;font-size:12px;color:var(--dim,#475569)}
+  </style>
+
+  <div class="qq-cards" role="group" aria-label="快捷选择接入方式">
+    <button type="button" class="qq-card is-on" data-qq-pick="web">
+      <b>网页私聊（免 QQ）</b>
+      <span>最快 3 分钟上手，直接聊天与配模型</span>
+    </button>
+    <button type="button" class="qq-card" data-qq-pick="auto">
+      <b>自动连接 NapCat</b>
+      <span>扫描本机端口与 onebot11.json</span>
+    </button>
+    <button type="button" class="qq-card" data-qq-pick="import">
+      <b>导入 NapCat 配置</b>
+      <span>选 onebot11*.json 自动读端口与密钥</span>
+    </button>
+    <button type="button" class="qq-card" data-qq-pick="advanced">
+      <b>手动填 WS 地址</b>
+      <span>适配 Lagrange / LLOneBot / 远程 wss</span>
+    </button>
+  </div>
+
   <label>我想怎么聊天
     <select id="qq-mode">
-      <option value="web">先用网页私聊</option>
-      <option value="auto">自动连接本机 QQ 网关</option>
-      <option value="import">导入 NapCat 网关配置</option>
-      <option value="native">导入 Moonbridge QQ 配置</option>
-      <option value="advanced">手动连接已有网关</option>
+      <option value="web">先用网页私聊（最快体验）</option>
+      <option value="auto">自动连接本机 QQ 网关（NapCat / OneBot）</option>
+      <option value="import">导入 NapCat 网关配置（onebot11*.json）</option>
+      <option value="native">导入 Moonbridge QQ 配置（官方客户端原生）</option>
+      <option value="advanced">手动连接已有 OneBot v11 网关</option>
     </select>
   </label>
-  <p class="hint" id="qq-web">安装后可直接打开网页聊天，只需配置文本模型。</p>
+  <p class="hint" id="qq-web">安装后即可打开独立 PWA 网页私聊，只需配置一个文本模型，随时可在控制台「连接引导」补连 QQ。</p>
+
   <div id="qq-auto" hidden>
-    <p class="hint">查找运行 QingyiPersonal 的电脑或服务器。找到已登录的网关后，选中它即可。</p>
+    <p class="hint">自动扫描当前电脑或服务器上的 NapCat 配置文件与常用 OneBot 端口（3001 / 3000 / 6700 / 8080）。</p>
     <label>查找结果<select id="qq-candidate" aria-label="查找结果"></select></label>
     <button id="qq-discover" type="button">重新查找</button>
-    <p class="hint">若这里暂时没有结果，请先打开已有网关。还没有网关时，可先试用网页，或按官方向导准备网关，再用手机 QQ 确认登录。<a href="https://napneko.github.io/" target="_blank" rel="noopener noreferrer">NapCat 官方安装指引</a></p>
   </div>
+
   <div id="qq-import" hidden>
-    <p class="hint">在 NapCat 配置目录选择名字以 onebot11 开头的 JSON。此处会读取监听端口和令牌。</p>
+    <p class="hint">在 NapCat 安装目录的 <code>config/</code> 下找到名字以 <code>onebot11</code> 开头的 JSON 文件，选择导入即可自动读取端口和 Token。</p>
     <label>网关配置<input id="qq-config-file" type="file" accept=".json,application/json"></label>
     <label>配置里的服务<select id="qq-import-choice"></select></label>
   </div>
+
   <div id="qq-native" hidden>
     <p class="hint">选择已校验过的 Moonbridge QQ 配置。请在同一桌面里打开官方 QQ 并完成登录。<a href="https://github.com/Theflowyears/MoonbridgeQQ#从零开始" target="_blank" rel="noopener noreferrer">Moonbridge 准备步骤</a></p>
     <label>原生 QQ 配置<input id="native-config" type="file" accept=".json,application/json"></label>
   </div>
+
   <div id="qq-advanced" hidden>
-    <p class="hint">在网关面板打开「正向 WebSocket」服务。连接地址来自网关，默认本机地址通常可用自动查找。远程网关使用加密的 wss:// 连接。</p>
+    <p class="hint">适用于任何兼容 <strong>OneBot v11 正向 WebSocket</strong> 的网关（NapCat、Lagrange、LLOneBot 等）。本地填 <code>ws://127.0.0.1:端口</code>，跨机填 <code>wss://域名</code>。</p>
     <label>连接地址<input id="qq-url" type="url" placeholder="ws://127.0.0.1:3001" maxlength="255"></label>
-    <label>网关访问令牌<input id="qq-token" type="password" maxlength="255" autocomplete="new-password"></label>
-    <p class="hint">如果网关设置了访问令牌，在这里填同一串字符。手机 QQ 登录在网关侧完成。</p>
+    <label>网关访问令牌（Token，无加密留空）<input id="qq-token" type="password" maxlength="255" autocomplete="new-password"></label>
+    <p class="hint">若网关端配置了 Token，必须在这里填完全相同的一串字符；手机 QQ 扫码登录在网关端完成。</p>
   </div>
-  <button id="qq-test" type="button" hidden>检查网关与登录</button>
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <button id="qq-test" type="button" hidden>检查网关与登录</button>
+  </div>
   <p class="hint" id="qq-result" role="status"></p>
+  <p class="hint" id="qq-hint" hidden></p>
+
+  <details class="qq-guide" id="qq-napcat-guide">
+    <summary>第一次用 QQ 机器人？点击展开：NapCat / OneBot v11 从零手把手教程</summary>
+    <div class="qq-flow" aria-label="连接原理示意图">
+      <span class="qq-node">1. 你的 QQ 小号（手机扫码）</span>
+      <span class="qq-arrow">⇄</span>
+      <span class="qq-node">2. NapCat / OneBot 网关（开启正向 WS :3001）</span>
+      <span class="qq-arrow">⇄</span>
+      <span class="qq-node">3. QingyiPersonal 主动连过去</span>
+    </div>
+
+    <div class="qq-tabs" role="tablist">
+      <button type="button" class="qq-tab is-on" data-guide-tab="win">Windows 零基础装 NapCat</button>
+      <button type="button" class="qq-tab" data-guide-tab="linux">Linux / 云服务器 Docker 一键</button>
+      <button type="button" class="qq-tab" data-guide-tab="onebot">通用 OneBot v11（Lagrange / LLOneBot）</button>
+      <button type="button" class="qq-tab" data-guide-tab="tpl">一键生成 onebot11.json 模板</button>
+    </div>
+
+    <div class="qq-pane" data-guide-pane="win">
+      <ol>
+        <li>打开 <a href="https://napneko.github.io/guide/boot/Shell" target="_blank" rel="noopener noreferrer">NapCat 官方教程</a> 下载 Windows 一键包（推荐 <strong>NapCat.Shell Win 一键包</strong>），解压后运行启动脚本。</li>
+        <li>用浏览器打开终端提示的 WebUI（通常是 <code>http://127.0.0.1:6099/webui</code>，密钥也在终端里），用手机 QQ 扫码登录建议的小号。</li>
+        <li>进入 NapCat WebUI 左侧 <strong>「网络配置 → 新建 → WebSocket 服务器」</strong>：Host 填 <code>127.0.0.1</code>、Port 填 <code>3001</code>、消息格式选 <code>Array</code>、打开 <strong>「启用」</strong> 开关并保存。</li>
+        <li>回到本向导，在上方点击 <strong>「自动连接 NapCat → 重新查找」</strong>，即可一键识别！</li>
+      </ol>
+      <div class="qq-warn"><strong>新手最容易错的一步：</strong>在 NapCat 里务必选 <strong>「WebSocket 服务器」</strong>（正向），<strong>千万不要选「WebSocket 客户端」</strong>（反向），否则 QingyiPersonal 连不上！</div>
+    </div>
+
+    <div class="qq-pane" data-guide-pane="linux" hidden>
+      <div id="qq-docker-live" hidden style="margin-bottom:8px;padding:8px 10px;border-radius:6px;border:1px solid var(--line,#dbe3f8)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="qq-docker-state" class="hint" style="margin:0">正在检测 Docker 环境…</span>
+          <button type="button" id="qq-docker-launch" class="qq-btn-sm qq-btn-accent" hidden>一键拉起 NapCat Docker 容器</button>
+        </div>
+        <p id="qq-docker-msg" class="hint" style="margin:6px 0 0" hidden></p>
+      </div>
+      <ol>
+        <li>如果还没装 Docker，可先在云服务器终端执行 <code>curl -fsSL https://get.docker.com | sh</code>。</li>
+        <li>运行下方命令创建固定 MAC 的 NapCat 容器（向导已自动勾选本机 3001 / 6099 端口，绝不暴露公网）：</li>
+      </ol>
+      <div class="qq-cli">
+        <code id="qq-docker-cmd">docker run -d --name napcat -p 127.0.0.1:3001:3001 -p 127.0.0.1:6099:6099 -v ./data/napcat/qq:/app/.config/QQ -v ./data/napcat/config:/app/napcat/config -e NAPCAT_UID=1000 -e NAPCAT_GID=1000 --restart unless-stopped mlikiowa/napcat-docker:latest</code>
+        <button type="button" class="qq-btn-sm" data-copy-el="qq-docker-cmd">复制命令</button>
+      </div>
+      <ol start="3">
+        <li>在自己电脑新开一个终端建立 SSH 隧道（把云服务器 6099 端口映射到本地），再打开 <code>http://127.0.0.1:6099/webui</code> 扫码登录：</li>
+      </ol>
+      <div class="qq-cli">
+        <code id="qq-ssh-cmd">ssh -L 6099:127.0.0.1:6099 你的用户名@服务器公网IP</code>
+        <button type="button" class="qq-btn-sm" data-copy-el="qq-ssh-cmd">复制隧道</button>
+      </div>
+      <ol start="4">
+        <li>或点击「一键生成 onebot11.json 模板」放到 <code>data/napcat/config/onebot11.json</code>，再用上方的「重新查找」即可自动识别 Token。</li>
+      </ol>
+    </div>
+
+    <div class="qq-pane" data-guide-pane="onebot" hidden>
+      <ol>
+        <li><strong>Lagrange.OneBot：</strong>打开 <code>appsettings.json</code>，确认 <code>Implementations</code> 中包含 <code>"Type": "ForwardWebSocket"</code>，<code>Host: "127.0.0.1"</code>，<code>Port: 3001</code>（若设了 <code>AccessToken</code> 请在「手动填 WS 地址」中保持一致）。</li>
+        <li><strong>LLOneBot：</strong>在设置页开启 <strong>「启用正向 WebSocket 服务」</strong>（常用端口 3001），点击「手动填 WS 地址」输入 <code>ws://127.0.0.1:3001</code> 并点击「检查网关与登录」。</li>
+        <li><strong>网关在另一台机器：</strong>建议在网关侧配置 HTTPS + WSS 反代（例如 <code>wss://bot-ws.example.com</code>）并设置强随机 Token，然后选择「手动填 WS 地址」。</li>
+      </ol>
+    </div>
+
+    <div class="qq-pane" data-guide-pane="tpl" hidden>
+      <p style="margin:0 0 8px">不知道怎么配 NapCat？点下方按钮直接生成一份开箱即用的 <code>onebot11.json</code>（正向 WebSocket 3001 端口，自带随机访问令牌）：</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <button type="button" id="qq-tpl-gen" class="qq-btn-sm qq-btn-accent">生成配置模板</button>
+        <button type="button" id="qq-tpl-copy" class="qq-btn-sm" disabled>复制 JSON</button>
+        <button type="button" id="qq-tpl-dl" class="qq-btn-sm" disabled>下载 onebot11.json</button>
+        <button type="button" id="qq-tpl-apply" class="qq-btn-sm" disabled>同步填入上方手动连接表单</button>
+      </div>
+      <pre id="qq-tpl-out" class="qq-tpl-pre">点击「生成配置模板」即可预览……</pre>
+    </div>
+
+    <details style="margin-top:8px">
+      <summary style="cursor:pointer;font-size:12px;font-weight:650">连不上？4 项快速自查</summary>
+      <ul class="qq-checklist">
+        <li>NapCat 中是否选择了<strong>「WebSocket 服务器」</strong>，而不是「WebSocket 客户端」？</li>
+        <li>该 WebSocket 服务条目的<strong>「启用」</strong>开关是否打开，端口号与连接地址一致？</li>
+        <li>如果设置了 <strong>Token</strong>，向导里填的访问令牌是否完全一致（无多余空格）？</li>
+        <li>是否已打开 NapCat WebUI（默认 <code>http://127.0.0.1:6099/webui</code>）用手机 QQ 扫码登录？</li>
+      </ul>
+    </details>
+  </details>
 </div>
 <script>
 window.QingyiQQ = (() => {
   const $ = id => document.getElementById(id);
   let api;
   let imported;
+  let tplData = null;
+
   async function read(file) {
     if (!file) throw new Error('请先选择 JSON 配置文件');
     if (file.size > 48 * 1024) throw new Error('配置文件须小于 48 KB');
@@ -51,14 +192,37 @@ window.QingyiQQ = (() => {
     for (const row of rows) select.add(new Option(label(row), row.id));
     if (rows.length === 1) select.value = rows[0].id;
   }
+  function syncCards(mode) {
+    document.querySelectorAll('[data-qq-pick]').forEach(btn => {
+      btn.classList.toggle('is-on', btn.dataset.qqPick === mode);
+    });
+    for (const key of ['web', 'auto', 'import', 'native', 'advanced']) {
+      const el = $('qq-' + key);
+      if (el) el.hidden = key !== mode;
+    }
+    $('qq-test').hidden = mode === 'web' || mode === 'native';
+    const guide = $('qq-napcat-guide');
+    if (guide && (mode === 'auto' || mode === 'import' || mode === 'advanced')) {
+      guide.open = true;
+    }
+  }
+  function setHint(text) {
+    const el = $('qq-hint');
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || '';
+  }
   async function find() {
     $('qq-result').textContent = '正在查找本机网关…';
+    setHint('');
     $('qq-discover').disabled = true;
     try {
       const data = await api('/qq-candidates');
       fill($('qq-candidate'), data.candidates, row =>
         row.source + ' · ' + row.address + (row.listening ? ' · 端口可达' : ' · 等待网关启动'));
-      $('qq-result').textContent = data.candidates.length ? '找到候选，可检查网关与登录。' : '未找到网关，可先用网页私聊。';
+      $('qq-result').textContent = data.candidates.length
+        ? '已找到候选网关（' + data.candidates.length + ' 项），可点击「检查网关与登录」验证。'
+        : '暂未找到运行中的网关，可展开下方「NapCat 从零教程」启动，或先选网页私聊。';
     } catch (error) { $('qq-result').textContent = error.message; }
     finally { $('qq-discover').disabled = false; }
   }
@@ -78,19 +242,75 @@ window.QingyiQQ = (() => {
     }
     return body;
   }
+  function activateGuideTab(tab) {
+    document.querySelectorAll('[data-guide-tab]').forEach(b => b.classList.toggle('is-on', b.dataset.guideTab === tab));
+    document.querySelectorAll('[data-guide-pane]').forEach(p => { p.hidden = p.dataset.guidePane !== tab; });
+  }
+  function randomHex(bytes) {
+    const buf = crypto.getRandomValues(new Uint8Array(bytes));
+    return Array.from(buf, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function refreshDockerEnv() {
+    if (!window.QINGYI_WIZARD_HAS_DOCKER) return;
+    try {
+      const env = await api('/napcat-env');
+      if (env.platform === 'linux') activateGuideTab('linux');
+      const box = $('qq-docker-live');
+      const stateEl = $('qq-docker-state');
+      const btn = $('qq-docker-launch');
+      if (!box || !stateEl || !btn) return;
+      box.hidden = false;
+      if (!env.docker_available) {
+        stateEl.textContent = env.detail || '未检测到 Docker（不影响本机运行或 Windows NapCat）';
+        btn.hidden = true;
+      } else if (env.napcat_container === 'missing') {
+        stateEl.textContent = '已检测到 Docker · 点击右侧可一键拉起固定 MAC 的 NapCat 容器';
+        btn.hidden = false;
+      } else {
+        stateEl.textContent = env.napcat_container === 'running'
+          ? '检测到已有 napcat 容器正在运行（保持原样不重启）'
+          : '检测到已存在但停止的 napcat 容器（请手动执行 docker start napcat）';
+        btn.hidden = true;
+      }
+    } catch { /* ignore outside visual installer */ }
+  }
   function init(request) {
     api = request;
     $('qq-mode').addEventListener('change', () => {
       const mode = $('qq-mode').value;
-      for (const key of ['web', 'auto', 'import', 'native', 'advanced']) $('qq-' + key).hidden = key !== mode;
-      $('qq-test').hidden = mode === 'web' || mode === 'native';
+      syncCards(mode);
       $('qq-result').textContent = '';
+      setHint('');
       if (mode === 'auto') find();
+    });
+    document.querySelectorAll('[data-qq-pick]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        $('qq-mode').value = btn.dataset.qqPick;
+        $('qq-mode').dispatchEvent(new Event('change'));
+      });
+    });
+    document.querySelectorAll('[data-guide-tab]').forEach(btn => {
+      btn.addEventListener('click', () => activateGuideTab(btn.dataset.guideTab));
+    });
+    document.querySelectorAll('[data-copy-el]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const src = $(btn.dataset.copyEl);
+        if (!src) return;
+        const old = btn.textContent;
+        try {
+          await navigator.clipboard.writeText(src.textContent);
+          btn.textContent = '已复制 ✓';
+        } catch {
+          btn.textContent = '请手动复制';
+        }
+        setTimeout(() => { btn.textContent = old; }, 1600);
+      });
     });
     $('qq-discover').addEventListener('click', find);
     $('qq-config-file').addEventListener('change', async () => {
       imported = undefined;
       $('qq-import-choice').replaceChildren();
+      setHint('');
       try {
         const config = await read($('qq-config-file').files[0]);
         const data = await api('/qq-import', {onebot_config: config});
@@ -102,12 +322,91 @@ window.QingyiQQ = (() => {
     $('qq-test').addEventListener('click', async () => {
       $('qq-test').disabled = true;
       $('qq-result').textContent = '正在核验网关…';
+      setHint('');
       try {
         const data = await api('/test-qq', await selection());
         $('qq-result').textContent = data.message + (data.account_tail ? ' 账号尾号 ' + data.account_tail : '');
+        setHint(data.hint || '');
       } catch (error) { $('qq-result').textContent = error.message; }
       finally { $('qq-test').disabled = false; }
     });
+    if ($('qq-docker-launch')) {
+      $('qq-docker-launch').addEventListener('click', async () => {
+        const btn = $('qq-docker-launch');
+        const msg = $('qq-docker-msg');
+        btn.disabled = true;
+        msg.hidden = false;
+        msg.textContent = '正在拉取镜像并创建 NapCat 容器（首次可能需要 1–2 分钟）…';
+        try {
+          const res = await api('/napcat-docker', {});
+          msg.textContent = res.message || '操作已完成';
+          if (res.ok) {
+            await refreshDockerEnv();
+            if ($('qq-mode').value === 'auto') await find();
+          }
+        } catch (error) {
+          msg.textContent = error.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+    if ($('qq-tpl-gen')) {
+      $('qq-tpl-gen').addEventListener('click', () => {
+        const tok = randomHex(12);
+        const obj = {
+          network: {
+            httpServers: [],
+            httpClients: [],
+            websocketServers: [{
+              name: 'QingyiOneBot',
+              enable: true,
+              host: '127.0.0.1',
+              port: 3001,
+              messagePostFormat: 'array',
+              reportSelfMessage: false,
+              enableForcePushEvent: true,
+              debug: false,
+              heartInterval: 30000,
+              token: tok
+            }],
+            websocketClients: []
+          },
+          musicSignUrl: '',
+          enableLocalFile2Url: false,
+          parseMultMsg: false
+        };
+        tplData = {json: JSON.stringify(obj, null, 2) + '\n', token: tok, url: 'ws://127.0.0.1:3001'};
+        $('qq-tpl-out').textContent = tplData.json;
+        $('qq-tpl-copy').disabled = $('qq-tpl-dl').disabled = $('qq-tpl-apply').disabled = false;
+      });
+      $('qq-tpl-copy').addEventListener('click', async () => {
+        if (!tplData) return;
+        const btn = $('qq-tpl-copy');
+        try {
+          await navigator.clipboard.writeText(tplData.json);
+          btn.textContent = '已复制 ✓';
+        } catch { btn.textContent = '复制失败'; }
+        setTimeout(() => { btn.textContent = '复制 JSON'; }, 1600);
+      });
+      $('qq-tpl-dl').addEventListener('click', () => {
+        if (!tplData) return;
+        const url = URL.createObjectURL(new Blob([tplData.json], {type: 'application/json'}));
+        const a = document.createElement('a');
+        a.href = url; a.download = 'onebot11.json'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      });
+      $('qq-tpl-apply').addEventListener('click', () => {
+        if (!tplData) return;
+        $('qq-mode').value = 'advanced';
+        $('qq-mode').dispatchEvent(new Event('change'));
+        $('qq-url').value = tplData.url;
+        $('qq-token').value = tplData.token;
+        $('qq-result').textContent = '已将模板地址与 Token 填入手动连接表单。在 NapCat 导入并登录后点「检查网关与登录」。';
+      });
+    }
+    syncCards($('qq-mode').value);
+    refreshDockerEnv();
   }
   function clear() {
     imported = undefined;

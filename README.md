@@ -7,61 +7,60 @@
 - 控制台管理模型、角色、记忆、通道和运行状态。部署指南位于「服务与运维 → 部署与备援」。
 - [DeepSeek Harness 组合包](plugins/dsh-qingyi/README.md)提供本机 Web 状态和入口，聊天服务由 QingyiPersonal 后台运行。
 
-[快速部署](#我该选哪种部署) · [架构图与核心算法](#系统架构与核心算法) · [代码和验证](#代码和验证)
+[5 分钟零基础上手](QUICKSTART.md) · [我该选哪种部署](#我该选哪种部署) · [架构图与核心算法](#系统架构与核心算法) · [代码和验证](#代码和验证)
 
 ## 我该选哪种部署
 
-| 手头有的设备 | 选择 | 启动方式 | 接管方式 |
+> **初次使用只需选「本机」或「一台云服务器」即可**（安装向导与控制台已设为默认）。双机热备和三节点仲裁属于进阶扩展，装好后随时可在控制台「部署与扩展」（`/admin/deployment`）按需自定义。
+
+| 手头有的设备 | 默认 / 可选 | 启动方式 | 接管方式 |
 |---|---|---|---|
-| 一台自己的 Windows 或 Linux 电脑 | 本机 | 浏览器向导或脚本 | 重新启动本机后台 |
-| 一台 Linux 云服务器 | 单台云服务器 | systemd，控制台经 SSH 转发或 HTTPS | 在原机重启或备份恢复 |
-| 两台 Linux 云服务器 | 双机手动备援 | 主机开机启动，备节点只准备配置 | 确认旧主隔离并恢复备份后人工接管 |
-| 两台运行服务器和独立第三台 | 三节点仲裁演练 | 两个运行节点加一个仲裁观察节点 | 模板先核对心跳、演练切换。自动切换另行验收 |
+| 一台 Windows 或 Linux 电脑 | **本机（Windows 默认）** | QuickStart EXE / `install-windows.cmd` / `start.bat` | 重新运行启动脚本或 EXE |
+| 一台 Linux 云服务器 | **单台云服务器（Linux 默认）** | `bash install-linux.sh` + systemd | 在原机重启或恢复备份 |
+| 两台 Linux 云服务器 | 双机手动备援（可选） | 主机开机自启，备节点仅准备配置 | 确认旧主隔离并恢复备份后人工启动 |
+| 两台业务机加第三台仲裁机 | 三节点仲裁演练（可选） | 双业务节点 + 独立第三方仲裁机 | 模板默认演练心跳观察，验收后启用切换 |
 
-可从安装前的浏览器向导生成指南与服务模板。安装后也可在 `/admin/deployment` 预览和下载。导出动作本身只生成文件，由管理员在目标节点安装。
+可直接在安装向导导出针对当前设备定制的指南与 systemd 服务模板，也可安装完成后前往 Sanctum 控制台 `/admin/deployment` 下载。
 
-## Windows 本机快速开始
+## Windows 本机 5 分钟开始
 
-1. 在 [GitHub Releases](https://github.com/Theflowyears/QingyiPersonal/releases) 下载对应版本的 Windows x64 QuickStart EXE，核对发行页的 SHA-256。该 EXE 内含 Python 和后台依赖。
-2. 双击，浏览器会打开本机部署向导。选「本机」，设置管理员密码，也可以由向导生成一串并复制保存。选 DeepSeek 时，向导会带入接口地址和文本模型，粘贴供应商签发的 API 密钥即可。
-3. 点击「安装并启动」。向导会验证已填写的文本模型。从向导打开控制台或网页私聊。想用 QQ 时选「自动连接本机 QQ 网关」，或者安装后从「配置模型与 QQ」进入。
-4. Windows 快速开始 EXE 默认使用 `%LOCALAPPDATA%\QingyiPersonal\app`。配置在 `config.env`，数据和日志通常在 `data/` 与 `logs/`。
+1. 在 [GitHub Releases](https://github.com/Theflowyears/QingyiPersonal/releases) 下载最新的 **`QingyiPersonal-*-Windows-QuickStart-x64.exe`**（内含独立 Python 3.14 与后台全部依赖，核对同期 `SHA256SUMS.txt`）。
+2. 双击运行：通过蓝色安装进度窗释放到 `%LOCALAPPDATA%\QingyiPersonal\app`，并自动打开新版 **Sanctum 安装向导**（遇到旧版本时会弹窗提示保留 `config.env`/`data/`/`logs/` 安全原地升级）。
+3. 在向导里：选「本机电脑运行」→ 一键生成并复制管理员密码 → 选 **DeepSeek / 阿里云百炼 / 硅基流动 / Ollama** 等预设填入 API Key 并测试 → 选 **网页私聊** 或按向导内置的 **NapCat 零基础图文引导** 接入 QQ → 点击 **「一键安装并启动服务」**。
+4. 安装完毕后点 **「打开 Sanctum 新版控制台」**（`/admin/dashboard`）或 **「打开 PWA 网页私聊」**（`/admin/chat`）。以后日常使用可直接双击安装目录下的 `start.bat`（或再次运行 EXE）秒开。
 
-电脑重启后，再次运行同版本 EXE 启动已有实例。新版源码向导提供「停止后台」。使用发行版时以附件随附的说明为准，GitHub 主分支可能比发行附件更新。跨版本更新前请备份配置和数据。
-
-想使用源码版或脚本 ZIP 时，安装 Python 3.10 或更新版本，解压到当前用户可写的目录，然后双击 `install-windows.cmd`。源码版可使用以下命令。
+想使用源码版或 ZIP 安装时，准备 Python 3.10+ 后双击 `install-windows.cmd`（缺 Python 时支持 `winget` 一键引导），日常启动双击 `start.bat`，或用以下命令：
 
 ```powershell
 py -3 setup.py --gui --wizard-port 0
 py -3 setup.py --status
+py -3 setup.py --start
 py -3 setup.py --stop
 ```
 
-## Linux 与云服务器
+## Linux 与一台云服务器
 
-准备 Python 3.10 或更新版本和对应的 venv 支持。Ubuntu/Debian 用户通常需要 `python3-venv`。第一次脚本安装需要网络下载依赖。相同版本的已验证环境会在冷启动时复用。
+准备一台拥有 Python 3.10+ 和 `python3-venv` 的 Linux 主机即可开始：
 
 ```sh
 bash install-linux.sh
-# 无桌面的服务器
-bash install-linux.sh --no-browser
 ```
 
-无桌面时，保持服务器上的向导运行，从自己电脑通过 SSH 转发后打开终端显示的完整链接。示例沿用向导端口 8765 和后台端口 5000。
+在 SSH / 无桌面会话运行时，脚本会自动检测环境、附带 `--no-browser` 并直接打印一条可复制的 **SSH 端口转发命令**（默认向导端口 `8765` 与后台端口 `5000`）：
 
 ```sh
-ssh -L 8765:127.0.0.1:8765 -L 5000:127.0.0.1:5000 operator@server.example.com
+ssh -L 8765:127.0.0.1:8765 -L 5000:127.0.0.1:5000 <user>@<服务器IP>
 ```
 
-设置单机或备援时，按下载的指南使用非 root 服务用户。若先在向导启动了临时后台，使用 `python3 setup.py --stop` 停止后再由 systemd 接管。多节点准备步骤、端口修改、备份恢复和仲裁模板见 [部署指南](docs/DEPLOYMENT.md)。
+在本机终端建立隧道后打开终端输出的 `http://127.0.0.1:8765/#...` 完整链接即可使用新版 Sanctum 向导配置。向导还内置 **「一键拉起 NapCat Docker 容器」** 与 `onebot11.json` 模板生成器。完成配置后若要长期托管给 `systemd`，先运行 `python3 setup.py --stop` 停掉向导临时后台，再安装导出的 `qqbot.service`。详细步骤见 [部署与扩展指南](docs/DEPLOYMENT.md)。
 
-## 模型、QQ 和角色
+## 模型、QQ（NapCat）与角色
 
-- **模型** 文本模型负责日常对话。DeepSeek 模板自动填写地址和模型。其他供应商可复制 OpenAI 兼容地址和密钥，再点「读取可用模型」或填写模型 ID。视觉、视频、长文、摘要及语音的用途和填写方法见 [可视化安装指南](docs/VISUAL_INSTALL.md)。
-- **网页私聊** 登录 `/admin/chat` 即可使用。公网或异地手机访问通过自己的 HTTPS 反代。控制台和服务端口默认绑定回环。
-- **OneBot v11** 优先用向导的自动发现。它在后台所在机器查找常用本机端口和受支持的 NapCat 配置。导入 `onebot11*.json` 会自动读取端口和访问令牌。远程或其他自定义网关可展开手动连接。安装 QQ 网关及手机确认登录按网关指引完成。安装后可在 [QQ 连接引导](docs/VISUAL_INSTALL.md#连接-qq)调整。
-- **Moonbridge QQ** 可在向导导入校验过的配置。需要同一用户图形会话中的已登录官方 QQ。可用范围取决于客户端控件和平台。私聊或群聊之后请以接收端为准做实机验收。[独立仓库](https://github.com/Theflowyears/MoonbridgeQQ)
-- **角色与数据** 按 [配置参考](docs/CONFIGURATION.md)部署到自己实例的 `DATA_DIR/personas/`。配置、账号、模型密钥、真实群聊和备份按部署数据管理。
+- **模型** 文本模型负责日常对话。向导与控制台「模型配置」内置 DeepSeek、通义千问/百炼、硅基流动、Moonshot、Ollama 等模板，填入 API Key 即可测试；其他 OpenAI 兼容供应商支持一键「读取可用模型」。视觉、视频、长文、摘要及语音的填法见 [可视化安装指南](docs/VISUAL_INSTALL.md)。
+- **网页私聊** 无需 QQ 即可直接在 `/admin/chat` 开聊（支持安装为手机/桌面 PWA）。
+- **OneBot v11 / NapCat（零基础引导）** 不懂协议也没关系：只要记住网关开 **「正向 WebSocket 服务器（常见 `127.0.0.1:3001`）」**、不要选客户端。向导内置 Windows NapCat.Shell 步骤、Linux Docker 一键启动与 `onebot11.json` 模板生成器，并自动扫描常用本机目录与端口（3001 / 3000 / 6700 / 8080）。安装后可随时在 `/admin/connections` 调整。
+- **Moonbridge QQ** 可导入校验过的配置，在同一图形会话运行官方 QQ。可用范围取决于客户端控件和平台。[独立仓库](https://github.com/Theflowyears/MoonbridgeQQ)
+- **角色与数据** 默认公开版为中性白板设定，安装后可在 Sanctum 控制台「人格设定」或按 [配置参考](docs/CONFIGURATION.md) 自行定制。
 
 ## 检查启动、修改配置与恢复
 

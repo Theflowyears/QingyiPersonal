@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
+import subprocess
 import sys
 from time import monotonic
 from urllib.error import HTTPError
@@ -98,15 +100,53 @@ def parse_napcat(config):
     return found
 
 
+def _unique_paths(raw_paths):
+    seen = set()
+    ordered = []
+    for folder in raw_paths:
+        if not folder:
+            continue
+        try:
+            key = os.path.normcase(str(folder.resolve()))
+        except OSError:
+            key = os.path.normcase(str(folder))
+        if key not in seen:
+            seen.add(key)
+            ordered.append(folder)
+    return ordered
+
+
 def local_connections(config_path):
-    paths = [config_path.parent / "NapCat" / "config", config_path.parent / "config"]
+    base = config_path.parent
+    paths = [
+        base / "data" / "napcat" / "config",
+        base / "NapCat" / "config",
+        base / "napcat" / "config",
+        base / "config",
+        base.parent / "NapCat" / "config",
+        base.parent / "napcat" / "config",
+    ]
     if os.getenv("NAPCAT_CONFIG_DIR"):
         paths.insert(0, Path(os.environ["NAPCAT_CONFIG_DIR"]))
-    if os.name != "nt":
-        paths.append(Path("/opt/napcat/config"))
-    configs = []
-    for folder in paths:
+    if os.name == "nt":
+        local_app = os.getenv("LOCALAPPDATA", "")
+        if local_app:
+            paths.extend([Path(local_app) / "NapCat" / "config", Path(local_app) / "NapCatQQ" / "config"])
+        desktop = Path.home() / "Desktop"
         try:
+            if desktop.is_dir():
+                for child in sorted(desktop.glob("NapCat*"))[:4]:
+                    if not child.is_symlink():
+                        paths.append(child / "config")
+        except OSError:
+            pass
+    else:
+        paths.extend([Path("/opt/napcat/config"), Path.home() / "napcat" / "config"])
+    configs = []
+    for folder in _unique_paths(paths):
+        try:
+            if not folder.is_dir() or folder.is_symlink():
+                continue
             files = sorted(folder.glob("onebot11*.json"))[:12]
             for file in files:
                 if file.is_symlink():
@@ -119,15 +159,18 @@ def local_connections(config_path):
         except OSError:
             continue
     configured = {url for url, _, _, _ in configs}
-    if "ws://127.0.0.1:3001" not in configured and listening("ws://127.0.0.1:3001"):
-        configs.append(("ws://127.0.0.1:3001", "", "本机常用端口", "auto"))
+    for port in (3001, 3000, 6700, 8080):
+        candidate_url = f"ws://127.0.0.1:{port}"
+        if candidate_url not in configured and listening(candidate_url):
+            source_label = "本机常用端口" if port == 3001 else f"本机监听端口 {port}"
+            configs.append((candidate_url, "", source_label, "auto"))
     return list(dict.fromkeys(configs))[:12]
 
 
-def listening(url):
+def listening(url, timeout=0.15):
     parsed = urlsplit(url)
     try:
-        with socket.create_connection((parsed.hostname, parsed.port), timeout=0.3):
+        with socket.create_connection((parsed.hostname, parsed.port), timeout=timeout):
             return True
     except OSError:
         return False
@@ -177,7 +220,11 @@ def probe_onebot(url, token):
     from websockets.sync.client import connect
 
     if not url or not endpoint(url, "ws", "wss"):
-        return {"state": "missing", "message": "请先选择一个 QQ 网关。"}
+        return {
+            "state": "missing",
+            "message": "请先选择一个 QQ 网关。",
+            "hint": "如果是第一次使用，可先选择「网页私聊」体验聊天，或按下方 NapCat 零基础指引配置 127.0.0.1:3001。",
+        }
     headers = {"Authorization": "Bearer " + auth_value(token)} if token else None
     try:
         with connect(url, proxy=None, additional_headers=headers, open_timeout=3,
@@ -198,17 +245,76 @@ def probe_onebot(url, token):
                     info = packet.get("data")
                     if packet.get("status") == "ok" and isinstance(info, dict):
                         if action == "get_login_info" and str(info.get("user_id", "")).isdigit():
-                            return {"state": "online", "message": "已核验 QQ 登录，可接入。",
-                                    "account_tail": str(info["user_id"])[-4:]}
+                            return {
+                                "state": "online",
+                                "message": "已核验 QQ 登录，可接入。",
+                                "account_tail": str(info["user_id"])[-4:],
+                                "hint": "网关与手机 QQ 均在线，可以保存并启动后台。",
+                            }
                         if action == "get_version_info" and (info.get("protocol_version") or info.get("app_name")):
-                            return {"state": "login", "message": "网关已连接，请在网关中用手机 QQ 确认登录。"}
+                            return {
+                                "state": "login",
+                                "message": "网关已连接，请在网关中用手机 QQ 确认登录。",
+                                "hint": "打开 NapCat WebUI（默认 http://127.0.0.1:6099/webui）扫描二维码完成登录。",
+                            }
                     break
     except InvalidStatus as exc:
         if exc.response.status_code in (401, 403):
-            return {"state": "auth", "message": "网关要求正确的访问令牌。可导入网关配置自动填写。"}
+            return {
+                "state": "auth",
+                "message": "网关要求正确的访问令牌（HTTP %s）。可导入 onebot11.json 自动填写。" % exc.response.status_code,
+                "hint": "请检查 NapCat 里的 Token 与此处填写是否完全一致（注意不要多出空格）。",
+            }
+        return {
+            "state": "unreachable",
+            "message": "网关拒绝了 WebSocket 握手（HTTP %s）。" % exc.response.status_code,
+            "hint": "请确认填写的是「WebSocket 服务器（正向）」端口，而不是 WebUI 端口（6099）或 HTTP 端口。",
+        }
+    except ConnectionRefusedError:
+        return {
+            "state": "unreachable",
+            "message": "端口未开启连接（Connection Refused）。请先启动 NapCat 网关。",
+            "hint": "在 NapCat 网络配置中创建「WebSocket 服务器」（注意不是客户端），开启开关并核对端口号（常用 3001）。",
+        }
+    except TimeoutError:
+        return {
+            "state": "unreachable",
+            "message": "连接网关超时，未在预期时间内收到响应。",
+            "hint": "请确认网关正在运行；若连远程服务器，请检查防火墙与 wss:// 反代配置。",
+        }
     except (OSError, WebSocketException):
         pass
-    return {"state": "unreachable", "message": "未得到 OneBot 响应。请启动网关，确认已开启正向 WebSocket 后重试。"}
+    return {
+        "state": "unreachable",
+        "message": "未得到 OneBot v11 协议响应。请确认网关已开启「正向 WebSocket 服务器」后重试。",
+        "hint": "常见原因：① 误选成 WebSocket 客户端 ② 端口写成了 6099 WebUI ③ 开启了加密但使用了 ws://。",
+    }
+
+
+def napcat_docker_status():
+    """Read-only inspection of Docker CLI and any existing `napcat` container."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return {"docker_available": False, "napcat_container": "missing", "detail": "未检测到 docker 命令"}
+    try:
+        probe = subprocess.run([docker_bin, "ps", "-a", "--format", "{{.Names}}"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        if probe.returncode != 0:
+            return {"docker_available": False, "napcat_container": "missing",
+                    "detail": "Docker 服务未启动或当前用户无权访问 Docker"}
+        names = (probe.stdout or "").split()
+        if "napcat" not in names:
+            return {"docker_available": True, "napcat_container": "missing", "detail": "尚未创建 napcat 容器"}
+        state_res = subprocess.run([docker_bin, "inspect", "-f", "{{.State.Running}}", "napcat"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        running = (state_res.stdout or "").strip().lower() == "true"
+        return {
+            "docker_available": True,
+            "napcat_container": "running" if running else "stopped",
+            "detail": "napcat 容器运行中" if running else "napcat 容器已存在（未运行）",
+        }
+    except (OSError, subprocess.SubprocessError):
+        return {"docker_available": False, "napcat_container": "missing", "detail": "无法检查 Docker 状态"}
 
 
 if __name__ == "__main__":

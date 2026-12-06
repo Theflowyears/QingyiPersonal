@@ -65,14 +65,14 @@ export const SideNavRail: React.FC<SideNavRailProps> = ({
   const boot = getBootConfig();
   const ownerLabel =
     cluster.owner === 'hk'
-      ? 'HK 主节点在线'
+      ? '主节点在线'
       : cluster.owner === 'us'
-      ? 'US 热备接管'
+      ? '备节点接管'
       : cluster.available
       ? '单机主节点'
       : loading
-      ? '心跳同步中…'
-      : '等待集群状态';
+      ? '状态同步中…'
+      : '单机运行';
   const syncText =
     cluster.syncAgeSec != null
       ? cluster.syncAgeSec < 60
@@ -198,7 +198,7 @@ export const SideNavRail: React.FC<SideNavRailProps> = ({
             <Link
               to="/monitor"
               onClick={isDrawer ? onCloseMobile : undefined}
-              title="点击查看三节点实时监控与仲裁详情"
+              title="点击查看节点实时监控与运行详情"
               className="group block rounded-md p-3.5 border border-primary/25 dark:border-primary/35 bg-gradient-to-br from-[#e7f1ff] via-[#f4f8ff] to-[#ffffff] dark:from-[#132544] dark:via-[#10203a] dark:to-[#0d1930] text-ink dark:text-surface-lowest hover:border-primary hover:shadow-sanctum-lg hover:-translate-y-0.5 transition-all relative overflow-hidden"
             >
               <div className="flex items-center justify-between gap-2 mb-2">

@@ -157,3 +157,58 @@ class VisualInstallationTests(unittest.TestCase):
             }}), encoding="utf-8")
             self.assertEqual(router.get_text_model().model, "new-model")
             self.assertEqual(router.get_text_model().api_key, "fixture-new")
+
+    def test_local_connections_discovers_data_napcat_and_probe_provides_hints(self):
+        fixture = {"network": {"websocketServers": [
+            {"enable": True, "host": "127.0.0.1", "port": 39431, "token": "synthetic-napcat-secret"},
+        ]}}
+        secret = b"discovery-session-v2"
+        with tempfile.TemporaryDirectory() as folder, patch.object(connections, "listening", return_value=False):
+            root = Path(folder)
+            cfg_file = root / "data" / "napcat" / "config" / "onebot11.json"
+            cfg_file.parent.mkdir(parents=True)
+            cfg_file.write_text(json.dumps(fixture), encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NAPCAT_CONFIG_DIR", None)
+                rows = connections.candidates(root / "config.env", secret)
+            match = next(row for row in rows if row["address"] == "ws://127.0.0.1:39431")
+            self.assertTrue(match["has_token"])
+            self.assertNotIn("synthetic-napcat-secret", json.dumps(match))
+
+        missing = connections.probe_onebot("", "")
+        self.assertEqual(missing["state"], "missing")
+        self.assertTrue(missing.get("hint"))
+        with patch("websockets.sync.client.connect", side_effect=ConnectionRefusedError("refused")):
+            refused = connections.probe_onebot("ws://127.0.0.1:39432", "")
+        self.assertEqual(refused["state"], "unreachable")
+        self.assertIn("WebSocket", refused["hint"])
+
+    def test_visual_installer_status_and_docker_never_restarts_existing_container(self):
+        from deploy import visual_installer
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(setup, "ROOT", root):
+                inst = visual_installer.Installation(setup, headless=True)
+                st = inst.status()
+                self.assertIn(st["platform"], ("windows", "linux"))
+                self.assertTrue(st["headless"])
+                with patch.object(connections, "napcat_docker_status",
+                                  return_value={"docker_available": True, "napcat_container": "running", "detail": "ok"}), \
+                        patch.object(visual_installer.subprocess, "run") as subrun:
+                    res = inst.launch_napcat_docker()
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["state"], "exists_running")
+                subrun.assert_not_called()
+
+    def test_sanctum_onboarding_templates_preserve_markers_and_guides(self):
+        deploy_dir = Path(setup.ROOT) / "deploy"
+        vis = (deploy_dir / "visual_installer.html").read_text(encoding="utf-8")
+        conn = (deploy_dir / "connection_form.html").read_text(encoding="utf-8")
+        topo = (deploy_dir / "topology_form.html").read_text(encoding="utf-8")
+        for marker in ("<!-- TOPOLOGY_FORM -->", "<!-- CONNECTION_FORM -->", 'id="model-provider"', 'id="submit"', 'id="copy-creds"'):
+            self.assertIn(marker, vis)
+        for marker in ('id="qq-mode"', 'id="qq-napcat-guide"', 'id="qq-tpl-gen"', 'window.QingyiQQ'):
+            self.assertIn(marker, conn)
+        for marker in ("data-deployment", "data-advanced-topology", "window.QingyiDeployment"):
+            self.assertIn(marker, topo)

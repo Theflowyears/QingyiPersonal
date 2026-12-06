@@ -337,35 +337,72 @@ WIZARD_HTML = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>快速配置向导 · QingyiPersonal</title>
+<script>
+try{
+  if(localStorage.getItem('ceylan_theme')==='abyss') document.documentElement.setAttribute('data-theme','abyss');
+}catch(e){}
+</script>
 <style>
-:root{--bg:#0d1117;--card:#161b22;--line:#2b3440;--tx:#e6edf3;--dim:#8b98a5;--ac:#4a9eff;--ok:#3fb950;--warn:#d29922;--err:#f85149}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:860px;margin:0 auto;padding:28px 20px 80px}
-h1{font-size:22px;margin:0 0 4px}.sub{color:var(--dim);margin:0 0 24px}
-.steps{display:flex;gap:8px;margin-bottom:24px}
-.step{flex:1;text-align:center;padding:10px;border:1px solid var(--line);border-radius:10px;color:var(--dim);cursor:pointer;background:var(--card)}
-.step.on{border-color:var(--ac);color:var(--tx)}
+:root{
+  --bg:#f4f7fc;--panel:rgba(255,255,255,0.92);--card:rgba(255,255,255,0.92);--inset:#eef4ff;--wash:#eef4ff;
+  --line:rgba(0,85,211,0.18);--line2:rgba(0,85,211,0.36);--primary:#0055d3;--ac:#0055d3;--accent2:#2575fc;
+  --ink:#0f172a;--tx:#1e293b;--heading:#0f172a;--dim:#64748b;--grid:rgba(0,85,211,0.06);
+  --ok:#059669;--warn:#d97706;--err:#e11d48;
+}
+html[data-theme="abyss"]{
+  color-scheme:dark;
+  --bg:#080f1e;--panel:rgba(15,23,42,0.90);--card:rgba(15,23,42,0.90);--inset:#111c33;--wash:#111c33;
+  --line:rgba(96,165,250,0.22);--line2:rgba(96,165,250,0.44);--primary:#3b82f6;--ac:#3b82f6;--accent2:#60a5fa;
+  --ink:#e2e8f0;--tx:#e2e8f0;--heading:#f8fafc;--dim:#94a3b8;--grid:rgba(96,165,250,0.06);
+  --ok:#34d399;--warn:#fbbf24;--err:#fb7185;
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--tx);font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(var(--grid) 1px,transparent 1px) 0 0/28px 28px}
+.wrap{max-width:920px;margin:0 auto;padding:28px 20px 80px}
+.hero{margin-bottom:20px;padding:20px 22px;border-radius:8px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--primary)}
+.hero::before{content:"SANCTUM // SETUP WIZARD";display:block;margin-bottom:8px;font:700 10.5px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;color:var(--primary)}
+.nav-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.back-link{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--line);border-radius:5px;background:var(--inset);color:var(--primary);font-size:12.5px;font-weight:700;text-decoration:none}
+.back-link:hover{border-color:var(--primary);text-decoration:none}
+h1{font-size:clamp(22px,3.4vw,28px);margin:4px 0 4px;color:var(--heading);letter-spacing:-.02em}
+.sub{color:var(--dim);margin:0}
+.steps{display:flex;gap:8px;margin-bottom:20px}
+.step{flex:1;text-align:center;padding:10px;border:1px solid var(--line);border-radius:8px;color:var(--dim);cursor:pointer;background:var(--panel);font-weight:650}
+.step.on{border-color:var(--primary);color:var(--heading);box-shadow:0 6px 18px rgba(0,85,211,.1)}
 .step.done{border-color:var(--ok)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
-.card h2{font-size:16px;margin:0 0 12px}
-label{display:block;color:var(--dim);font-size:12px;margin:10px 0 4px}
-input,select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#0d1117;color:var(--tx);font-size:13px}
+.card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 12px 32px rgba(0,68,182,.06)}
+.card::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--primary),var(--accent2),transparent)}
+.card h2{font-size:16px;margin:0 0 12px;color:var(--heading)}
+label{display:block;color:var(--dim);font-size:12.5px;font-weight:600;margin:10px 0 4px}
+input,select{width:100%;padding:9px 11px;border:1px solid var(--line2);border-radius:6px;background:var(--inset);color:var(--heading);font:inherit}
 .row{display:flex;gap:10px}.row>div{flex:1}
-button{padding:9px 16px;border:none;border-radius:8px;background:var(--ac);color:#fff;cursor:pointer;font-size:13px;margin-top:14px}
-button.ghost{background:transparent;border:1px solid var(--line);color:var(--tx)}
+button{padding:9px 16px;border:none;border-radius:6px;background:linear-gradient(135deg,#0044b6,#1a6dff);color:#fff;cursor:pointer;font-size:13px;font-weight:700;margin-top:12px;box-shadow:0 4px 14px rgba(0,68,182,.2)}
+button.ghost{background:var(--inset);border:1px solid var(--line2);color:var(--heading);box-shadow:none}
+button.ghost:hover{border-color:var(--primary);color:var(--primary)}
 button:disabled{opacity:.5;cursor:default}
-.hint{color:var(--dim);font-size:12px;margin-top:8px}
-.msg{margin-top:10px;font-size:13px}.msg.ok{color:var(--ok)}.msg.err{color:var(--err)}.msg.warn{color:var(--warn)}
-.chan{border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
-.chan .t{font-weight:600;margin-bottom:2px}.chan .d{color:var(--dim);font-size:12px}
-#qr{max-width:240px;border-radius:10px;border:1px solid var(--line);display:none;margin-top:12px}
+.hint{color:var(--dim);font-size:12.5px;margin-top:8px}
+.msg{margin-top:10px;font-size:13px;font-weight:600}.msg.ok{color:var(--ok)}.msg.err{color:var(--err)}.msg.warn{color:var(--warn)}
+.chan{border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px;background:var(--panel)}
+.chan .t{font-weight:700;margin-bottom:2px;color:var(--heading)}.chan .d{color:var(--dim);font-size:12px}
+#qr{max-width:240px;border-radius:8px;border:1px solid var(--line);display:none;margin-top:12px}
 .badge{display:inline-block;padding:2px 10px;border-radius:20px;font-size:12px;border:1px solid var(--line)}
 .badge.ok{color:var(--ok);border-color:var(--ok)}.badge.warn{color:var(--warn);border-color:var(--warn)}
-pre{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:12px}
-a{color:var(--ac)}
+pre{background:#0f172a;color:#e2e8f0;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:12px}
+a{color:var(--primary);text-decoration:none}a:hover{text-decoration:underline}
+[hidden]{display:none!important}
+@media(max-width:640px){.row,.steps{flex-direction:column}}
 </style></head><body><div class="wrap">
-<h1>快速配置向导</h1>
-<p class="sub">配置模型、按需连接 QQ、检查后台。也可直接用网页私聊。</p>
+<div class="hero">
+  <div class="nav-row">
+    <a class="back-link" href="/admin/dashboard">← 返回圣域控制台</a>
+    <a class="back-link" href="/admin/chat">打开 PWA 直连私聊 →</a>
+    <a class="back-link" href="/admin/connections">QQ 连接引导</a>
+    <a class="back-link" href="/admin/deployment">部署与扩展</a>
+  </div>
+  <h1>快速配置向导</h1>
+  <p class="sub">配置模型、按需连接 QQ / NapCat、检查后台状态。填好文本模型即可直接开启网页私聊。</p>
+</div>
 <div class="steps">
   <div class="step on" id="st0" onclick="go(0)">① 模型 API</div>
   <div class="step" id="st1" onclick="go(1)">② QQ 登录</div>
@@ -374,9 +411,12 @@ a{color:var(--ac)}
 
 <div id="p0">
   <div class="card"><h2>模型通道</h2>
-    <p class="hint">先配文本对话即可使用网页私聊。接口地址来自供应商文档，模型 ID 来自模型列表，API 密钥由供应商签发并用于鉴权和计费。可粘贴基础地址或完整生成接口。</p>
-    <button type="button" class="ghost" onclick="deepseek()">使用 DeepSeek 文本模板</button>
-    <p class="hint">DeepSeek 模板自动填写地址和模型。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">创建供应商 API 密钥</a></p>
+    <p class="hint">先配文本对话即可使用网页私聊。选下方常用模板可一键填好接口地址和推荐模型名，粘贴 API 密钥即可。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">获取 DeepSeek API 密钥</a></p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <button type="button" class="ghost" onclick="fillPreset('https://api.deepseek.com','deepseek-chat')">DeepSeek（推荐）</button>
+      <button type="button" class="ghost" onclick="fillPreset('https://dashscope.aliyuncs.com/compatible-mode/v1','qwen-plus')">阿里云百炼 / 通义</button>
+      <button type="button" class="ghost" onclick="fillPreset('https://api.siliconflow.cn/v1','deepseek-ai/DeepSeek-V3')">硅基流动 SiliconFlow</button>
+    </div>
     <div id="chans"></div>
     <button onclick="saveKeys()">保存到 config.env</button>
     <button class="ghost" onclick="restartBot()">保存并重启服务</button>
@@ -386,7 +426,7 @@ a{color:var(--ac)}
 
 <div id="p1" style="display:none">
   <div class="card"><h2>QQ 账号登录</h2>
-    <p class="hint">网页私聊可以跳过这一步。已有本机网关可自动发现，也可以从网关配置文件读取连接信息。<a href="/admin/connections">打开 QQ 连接引导</a></p>
+    <p class="hint">网页私聊可以跳过这一步。已有本机网关可自动发现，也可以按零基础指引接入 NapCat / OneBot。<a href="/admin/connections">打开 QQ 连接引导</a></p>
     <div>状态：<span class="badge" id="napstate">检测中…</span></div>
     <img id="qr" alt="登录二维码">
     <div class="msg" id="napmsg"></div>
@@ -400,13 +440,11 @@ a{color:var(--ac)}
     <button class="ghost" onclick="loadHealth()">刷新</button>
   </div>
   <div class="card"><h2>完成</h2>
-    <p class="hint">保存 API 后可完成初始化。需要迁移或配置备援时，打开「部署与备援」。</p>
-    <button onclick="finish()">完成初始化，进入面板</button>
+    <p class="hint">保存 API 后可完成初始化。需要迁移或自定义双机/三机备援时，打开「部署与扩展」。</p>
+    <button onclick="finish()">完成初始化，进入圣域控制台</button>
     <div class="msg" id="finmsg"></div>
   </div>
 </div>
-
-<p class="hint">返回 <a href="/admin/dashboard">常规面板</a> · <a href="/admin/deployment">部署与备援</a></p>
 </div>
 <script>
 var ROLES=[
@@ -428,7 +466,7 @@ function buildChans(st){var h="";ROLES.forEach(function(r){var c=(st&&st.channel
  +'<button class="ghost" onclick="testChan(\''+r[0]+'\')">测试文本请求</button><span class="msg" id="'+r[0]+'_test"></span>'
  +(r[0]==="text"?'</div>':'</details>')});
  $("chans").innerHTML=h}
-function deepseek(){if(!$("text_base_url"))return;$("text_base_url").value="https://api.deepseek.com";$("text_model").value="deepseek-flash";$("text_api_key").value="";$("text_api_key").focus()}
+function fillPreset(url,model){if(!$("text_base_url"))return;$("text_base_url").value=url;$("text_model").value=model;$("text_api_key").value="";$("text_api_key").focus()}
 function collect(role){var o={};["base_url","model","api_key"].forEach(function(f){var v=$(role+"_"+f).value.trim();if(v!=="")o[f]=v});return o}
 function testChan(role){var m=$(role+"_test");m.className="msg";m.textContent="测试中…";
  var body=collect(role);body.role=role;if(!body.base_url||!body.model){m.className="msg warn";m.textContent="请先填写接口地址和模型 ID";return}
@@ -455,7 +493,7 @@ function pollNap(){
  var b=$("napstate");var online=d.online;var txt=online?"在线":(d.has_qr?"待扫码":(d.container==="running"?"容器运行中·未登录":"容器未运行"));
  b.textContent=txt;b.className="badge "+(online?"ok":"warn");
  var q=$("qr");if(d.has_qr&&!online){q.src="/admin/api/bot/napcat/qr?t="+Date.now();q.style.display="block"}else{q.style.display="none"}
- $("napmsg").textContent=online?"✓ QQ 已登录":(d.container!=="running"?"NapCat 容器未运行：先运行 python setup.py --napcat 或手动启动容器":"用 QQ 扫描二维码登录");
+ $("napmsg").textContent=online?"✓ QQ 已登录":(d.container!=="running"?"NapCat 容器未运行：先运行 python setup.py --napcat 或在向导开启":"用 QQ 扫描二维码登录");
 }).catch(function(){$("napstate").textContent="无法获取"})}
 function loadHealth(){fetch("/admin/api/bot/health").then(function(r){return r.json()}).then(function(d){$("health").textContent=JSON.stringify(d,null,2)}).catch(function(){$("health").textContent="无法获取健康状态"})}
 function finish(){var m=$("finmsg");fetch("/admin/api/setup/complete",{method:"POST"}).then(function(r){return r.json()}).then(function(d){
@@ -469,13 +507,20 @@ loadState();
 
 CONNECTIONS_HTML = WIZARD_HTML.split("</head><body>", 1)[0] + r"""</head><body>
 <main class="wrap">
-  <h1>连接 QQ 与模型</h1>
-  <p class="sub">已有网关可在这里查找和检查。模型供应商和各功能的用途在模型配置页。</p>
-  <p><a href="/setup">首次配置文本模型</a> · <a href="/admin/dashboard#models">管理各类 API</a> · <a href="/admin/dashboard">返回控制台</a></p>
+  <div class="hero">
+    <div class="nav-row">
+      <a class="back-link" href="/admin/dashboard">← 返回圣域控制台</a>
+      <a class="back-link" href="/admin/chat">PWA 直连私聊</a>
+      <a class="back-link" href="/admin/dashboard#models">模型配置</a>
+      <a class="back-link" href="/setup">首次配置向导</a>
+    </div>
+    <h1>QQ / NapCat 连接引导</h1>
+    <p class="sub">从零接入 NapCat / OneBot v11 或切换为纯网页私聊。下方已内置新手零基础教程和模板生成器。</p>
+  </div>
   <div class="card">
     <!-- CONNECTION_FORM -->
     <button id="save-qq" type="button">保存所选接入方式</button>
-    <p class="hint">保存时会检查网关。使用快速安装包的实例可在安装向导点「重启后台」。由 systemd 管理的服务从服务器管理入口重启。</p>
+    <p class="hint">保存前会自动检查网关连通性。使用快速安装包的实例可在安装向导点「重启后台」，systemd 服务请执行 <code>sudo systemctl restart qqbot.service</code>。</p>
     <div id="save-message" class="msg" role="status"></div>
   </div>
 </main>

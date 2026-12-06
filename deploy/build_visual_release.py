@@ -9,8 +9,10 @@ from zipfile import ZipFile
 
 
 FILES = (
-    ".env.example", "LICENSE", "launcher.py", "requirements.txt", "setup.py",
-    "install-windows.cmd", "install-linux.sh", "docs/VISUAL_INSTALL.md", "docs/CONFIGURATION.md",
+    ".env.example", "LICENSE", "README.md", "QUICKSTART.md",
+    "launcher.py", "requirements.txt", "setup.py",
+    "install-windows.cmd", "start.bat", "install-linux.sh",
+    "docs/VISUAL_INSTALL.md", "docs/CONFIGURATION.md",
     "deploy/visual_installer.py", "deploy/visual_installer.html", "deploy/startup.py",
     "deploy/setup_connections.py", "deploy/connection_form.html",
     "deploy/topology.py", "deploy/topology_form.html", "deploy/ha", "docs/DEPLOYMENT.md",
@@ -31,7 +33,7 @@ def package(ref, destination, version):
                                         ref + "^{commit}"], text=True).strip()
     entries = subprocess.check_output(["git", "-C", str(root), "ls-tree", "-r", "-z", "--name-only",
                                        revision, "--", *FILES]).decode("utf-8").split("\0")
-    paths = [path for path in entries if path and
+    paths = [path for path in entries if path and not path.startswith("website/legacy_backup/") and
              (not path.startswith("website/static/")
               or path.startswith("website/static/sanctum/")
               or path.split("/")[-1] in STATIC_FILES)]

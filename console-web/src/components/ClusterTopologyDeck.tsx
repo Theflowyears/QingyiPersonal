@@ -24,20 +24,22 @@ export const ClusterTopologyDeck: React.FC<ClusterTopologyDeckProps> = ({
       : 'grid-cols-1 md:grid-cols-3';
 
   return (
-    <section aria-label="三节点高可用集群拓扑与仲裁状态">
+    <section aria-label="运行节点与拓扑状态">
       <SectionHeader
         index="02"
-        title="三节点高可用集群与仲裁状态"
-        enCode="HA CLUSTER TOPOLOGY"
+        title="运行节点与拓扑状态"
+        enCode="NODE & TOPOLOGY"
         right={
           <div className="flex items-center gap-2 flex-wrap">
             {cluster.available ? (
               <span className="font-mono text-[10.5px] font-semibold tracking-wider px-2.5 py-1 rounded-sm border border-primary/20 dark:border-outline/40 sanctum-glass text-ink-secondary dark:text-outline-soft whitespace-nowrap">
-                {cluster.state || 'HA'} · EPOCH #{cluster.epoch} · {cluster.onlineCount}/{cluster.totalCount} ONLINE
+                {cluster.totalCount <= 1
+                  ? `SINGLE NODE · ${cluster.onlineCount}/${cluster.totalCount} ONLINE`
+                  : `${cluster.state || 'HA'} · EPOCH #${cluster.epoch} · ${cluster.onlineCount}/${cluster.totalCount} ONLINE`}
               </span>
             ) : (
               <span className="font-mono text-[10.5px] tracking-wider px-2.5 py-1 rounded-sm border border-outline-soft dark:border-outline/30 text-ink-muted whitespace-nowrap">
-                {loading ? '正在同步三节点心跳…' : '单机模式'}
+                {loading ? '正在同步节点状态…' : '默认单机运行'}
               </span>
             )}
             {cluster.maintenance ? (
@@ -51,7 +53,7 @@ export const ClusterTopologyDeck: React.FC<ClusterTopologyDeckProps> = ({
               className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold px-2.5 py-1 rounded-sm border border-primary/20 dark:border-outline/40 sanctum-glass text-ink dark:text-surface-lowest hover:border-primary hover:text-primary transition-colors whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3" />
-              <span>刷新心跳</span>
+              <span>刷新状态</span>
             </button>
             <Link
               to="/deployment"
@@ -106,6 +108,21 @@ export const ClusterTopologyDeck: React.FC<ClusterTopologyDeckProps> = ({
               </ChamferCard>
             ))}
           </div>
+        ) : nodes.length === 0 ? (
+          <ChamferCard chamfer crosshair className="p-5 relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <div className="font-mono text-[10px] font-bold tracking-[0.14em] text-primary">SINGLE-NODE DEFAULT // SINGLE SERVER</div>
+              <div className="text-sm font-bold text-ink dark:text-surface-lowest mt-1">当前为单机 / 单台云服务器运行模式（默认推荐）</div>
+              <p className="text-xs text-ink-muted mt-1">一台电脑或一台云服务器即可完整运行。后续需要两台热备或三节点仲裁时，可随时前往部署页自定义扩展。</p>
+            </div>
+            <Link
+              to="/deployment"
+              className="shrink-0 inline-flex items-center gap-1.5 font-mono text-xs font-semibold px-3 py-2 rounded-sm border border-primary/30 bg-primary-soft/60 dark:bg-obsidian text-primary hover:bg-primary hover:text-on-primary transition-colors"
+            >
+              <span>自定义双机 / 三机备援</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </ChamferCard>
         ) : (
           <div className={`grid ${gridCols} gap-4 items-stretch relative z-10`}>
             {nodes.map((node) => {

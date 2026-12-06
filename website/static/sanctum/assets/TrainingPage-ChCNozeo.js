@@ -1,4 +1,4 @@
-import{g as G,I as _,a as o,l as J,j as e,P as U,C as l,c as V}from"./index-CQ5kqiiI.js";import{r as n}from"./vendor-react-CbqwqNnp.js";import"./vendor-icons-CnNRas5-.js";const H=({store:a})=>{const i=G().production,[d,g]=n.useState("traces"),[y,$]=n.useState(!1),[k,E]=n.useState(i),[j,P]=n.useState(i?[]:[..._]),[p,v]=n.useState(i?{total:0,flagged:0,accuracy:0}:{total:148,flagged:12,accuracy:100}),[u,N]=n.useState(i?"":_[0].lines.join(`
+import{g as G,I as _,a as o,l as J,j as e,P as U,C as l,c as V}from"./index-7C3hxrB5.js";import{r as n}from"./vendor-react-CbqwqNnp.js";import"./vendor-icons-CnNRas5-.js";const H=({store:a})=>{const i=G().production,[d,g]=n.useState("traces"),[y,$]=n.useState(!1),[k,E]=n.useState(i),[j,P]=n.useState(i?[]:[..._]),[p,v]=n.useState(i?{total:0,flagged:0,accuracy:0}:{total:148,flagged:12,accuracy:100}),[u,N]=n.useState(i?"":_[0].lines.join(`
 `)),[f,L]=n.useState(i?"":"好耶，阿衍下班再去陪五月吃火锅！"),[O,w]=n.useState(i?"":`识别类型: reschedule | 主体: 阿衍 | 被陪同: 五月 | 活动: 吃火锅 | 日程: 加班
 守卫校验: PASS（未将机器人误绑为同行者）`),[m,R]=n.useState(i?"":"群聊邀约-阿衍加班-五月吃火锅"),[c,I]=n.useState("reschedule"),[S,T]=n.useState(i?"":`撸猫
 看展览

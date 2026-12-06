@@ -149,20 +149,20 @@ const REVERSE_PERSONA_FIELD: Record<string, string> = {
 
 const DEV_PREVIEW_CLUSTER: ClusterSummary = {
   available: true,
-  owner: 'hk',
-  state: 'ACTIVE_HK',
+  owner: 'primary',
+  state: 'SINGLE_ACTIVE',
   epoch: 1,
   maintenance: false,
-  syncAgeSec: 420,
-  syncDbCount: 11,
+  syncAgeSec: 120,
+  syncDbCount: 0,
   hkProbeStatus: 200,
-  onlineCount: 3,
-  totalCount: 3,
+  onlineCount: 1,
+  totalCount: 1,
   nodes: [
     {
-      id: 'HK',
-      name: '香港主节点',
-      region: 'Hong Kong · 47.76.145.48',
+      id: 'PRIMARY',
+      name: '默认主节点',
+      region: 'Primary · primary.example.com',
       role: 'PRIMARY',
       roleZh: '主节点',
       online: true,
@@ -172,45 +172,11 @@ const DEV_PREVIEW_CLUSTER: ClusterSummary = {
       showHostBars: true,
       cpu: 24,
       ram: 52,
-      uptime: '158.0h',
+      uptime: '24.0h',
       metrics: [
         { label: '主服务 qqbot', value: '运行中', ok: true },
         { label: 'NapCat 网关', value: '在线', ok: true },
         { label: 'Web 控制台', value: 'HTTP 200', ok: true },
-      ],
-    },
-    {
-      id: 'US',
-      name: '美国硅谷热备',
-      region: 'Silicon Valley · 43.110.50.85',
-      role: 'STANDBY',
-      roleZh: '热备待命',
-      online: true,
-      statusLabel: 'READY',
-      heartbeatAgeSec: 8,
-      epoch: 1,
-      metrics: [
-        { label: '灾备就绪态', value: '已校验就绪', ok: true },
-        { label: '数据库同步', value: '11 / 11 DBs', ok: true },
-        { label: '最近同步距今', value: '7 分钟前', ok: true },
-        { label: '防双活隔离', value: '待机关闭', ok: true },
-      ],
-    },
-    {
-      id: 'AU',
-      name: 'AWS 悉尼仲裁',
-      region: 'Sydney · 16.176.171.212',
-      role: 'ARBITER',
-      roleZh: '仲裁节点',
-      online: true,
-      statusLabel: 'QUORUM',
-      heartbeatAgeSec: 6,
-      epoch: 1,
-      metrics: [
-        { label: '集群仲裁态', value: 'ACTIVE_HK', ok: true },
-        { label: '公网主动探活', value: 'HTTPS 200', ok: true },
-        { label: '连续失败计数', value: '0 次', ok: true },
-        { label: '维护锁定', value: '正常监控', ok: true },
       ],
     },
   ],
@@ -538,7 +504,7 @@ export function useConsoleStore() {
       latencyMs: liveLatency,
     });
 
-    // Real 3-node HA Cluster (HK / US / AU)
+    // Multi-node or single-node cluster status
     if (ha?.available && Array.isArray(ha.nodes) && ha.nodes.length > 0) {
       setCluster({
         available: true,
@@ -929,8 +895,8 @@ export function useConsoleStore() {
     if (liveRef.current) {
       const ok = await hydrateProductionData(true);
       if (ok) {
-        addOperation('Cluster', '已拉取最新三节点仲裁与主机遥测', 'SYNCED');
-        pushToast('已刷新真实三节点集群状态', 'ok');
+        addOperation('Cluster', '已拉取最新节点状态与主机遥测', 'SYNCED');
+        pushToast('已刷新真实节点状态', 'ok');
         return;
       }
     }

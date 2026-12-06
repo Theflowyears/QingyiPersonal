@@ -165,10 +165,10 @@ export const BRAND_META = {
   name: '清漪',
   code: 'PRTS · VI',
   latinTitle: 'Sanctum',
-  subtitle: '高鲁棒性多模态伴随与群组协同中枢 · 持续感知、记忆锚点与分布式仲裁链路',
+  subtitle: '高鲁棒性多模态伴随与群组协同中枢 · 持续感知、记忆锚点与对话链路',
   version: 'LATERANO-OS // v6.0',
-  epoch: 4092,
-  quorumText: 'QUORUM 3/3',
+  epoch: 1,
+  quorumText: 'SINGLE NODE',
 } as const;
 
 export const NAV_ITEMS: readonly NavItemDef[] = [
@@ -212,10 +212,7 @@ export const COMMAND_ITEMS: readonly CommandItem[] = [
 ];
 
 export const INITIAL_CLUSTER_NODES: readonly ClusterNode[] = [
-  { id: 'HK-01', region: 'Hong Kong · CN', name: '香港主节点', role: 'PRIMARY', roleZh: '主节点', status: 'online', latencyMs: 18, epoch: 4092, cpu: 24, ram: 52, uptime: '158.0h', transport: 'OneBot v11 WS' },
-  { id: 'SZ-02', region: 'Shenzhen · CN', name: '深圳备节点', role: 'STANDBY', roleZh: '备节点', status: 'online', latencyMs: 32, epoch: 4092, cpu: 16, ram: 41, uptime: '158.0h', transport: 'WAL Sync TLS' },
-  { id: 'SG-03', region: 'Singapore · AP', name: '新加坡仲裁节点', role: 'ARBITER', roleZh: '仲裁节点', status: 'online', latencyMs: 41, epoch: 4092, cpu: 11, ram: 29, uptime: '312.4h', transport: 'Raft Quorum' },
-  { id: 'JP-04', region: 'Tokyo · AP', name: '东京观测节点', role: 'OBSERVER', roleZh: '观测节点', status: 'syncing', latencyMs: 54, epoch: 4092, cpu: 9, ram: 34, uptime: '96.2h', transport: 'Read Mirror' },
+  { id: 'NODE-01', region: 'Primary · Local / Cloud', name: '默认主节点', role: 'PRIMARY', roleZh: '主节点', status: 'online', latencyMs: 18, epoch: 1, cpu: 24, ram: 52, uptime: '24.0h', transport: 'OneBot v11 WS' },
 ];
 
 export const INITIAL_HEALTH_CHECKS: readonly HealthCheckItem[] = [
@@ -233,7 +230,7 @@ export const INITIAL_OPERATIONS: readonly OperationLogItem[] = [
 ];
 
 export const DIALOGUE_TELEMETRY = {
-  ambient: '香港 · 多云微风 · 22°C',
+  ambient: '本地 · 晴朗 · 22°C',
   metrics: [
     { label: '首字延迟 TTFT', value: '340ms', sub: 'pre 0.14s · llm 0.20s', highlight: false },
     { label: '平均生成速率', value: '64.2 t/s', sub: '今日样本 192 轮', highlight: true },
@@ -243,7 +240,7 @@ export const DIALOGUE_TELEMETRY = {
 } as const;
 
 export const SERVER_RESOURCES = {
-  hostLabel: 'HK-01-PROD · 8 vCPU / 16GB',
+  hostLabel: 'NODE-01 · 4 vCPU / 8GB',
   bars: [
     { label: 'CPU 算力负载', pct: 24, tone: 'primary' as const },
     { label: 'Memory 内存占用', pct: 56, tone: 'secondary' as const },
@@ -451,7 +448,7 @@ export const VISITS_DATA = {
   values: [42, 68, 55, 91, 78, 118, 94],
   rows: [
     { time: '2026-12-06 02:14:10', ip: '116.24.xx.82', path: '/admin/dashboard', ua: 'Chrome 134 · Windows', loc: '深圳' },
-    { time: '2026-12-06 01:48:22', ip: '223.104.xx.19', path: '/admin/chat', ua: 'Safari · iOS 18', loc: '香港' },
+    { time: '2026-12-06 01:48:22', ip: '127.0.0.1', path: '/admin/chat', ua: 'Safari · iOS 18', loc: '本地预览' },
     { time: '2026-12-06 01:12:05', ip: '183.15.xx.204', path: '/', ua: 'Edge 134 · Windows', loc: '广州' },
     { time: '2026-12-05 23:55:18', ip: '101.88.xx.77', path: '/admin/deployment', ua: 'Chrome 134 · macOS', loc: '上海' },
   ],

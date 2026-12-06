@@ -65,9 +65,10 @@ def build(setup_zip, python_zip, wheels, output):
                 if source.is_file() and "__pycache__" not in source.parts and source.suffix != ".pyc":
                     archive.write(source, source.relative_to(app).as_posix())
         executable = stage / output.name
-        subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
-                        "/reference:System.Windows.Forms.dll", "/reference:System.IO.Compression.dll",
-                        "/reference:System.IO.Compression.FileSystem.dll", "/resource:" + str(payload) + ",payload.zip",
+        subprocess.run([str(compiler), "/nologo", "/utf8output", "/codepage:65001", "/target:winexe", "/platform:x64", "/optimize+",
+                        "/reference:System.Drawing.dll", "/reference:System.Windows.Forms.dll",
+                        "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll",
+                        "/resource:" + str(payload) + ",payload.zip",
                         "/out:" + str(executable), str(Path(__file__).with_name("windows_quickstart.cs"))], check=True)
         executable.replace(output)
 

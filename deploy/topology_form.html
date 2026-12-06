@@ -1,10 +1,54 @@
 <div class="deployment-fields" data-deployment>
-  <label>如何运行
+  <style>
+    .topo-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:4px 0 10px}
+    .topo-card{display:block;text-align:left;width:100%;margin:0;padding:12px 13px;border:1px solid var(--line,#dbe3f8);border-radius:8px;background:var(--inset,var(--wash,#f4f7ff));color:var(--ink,#18274a);cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .12s;position:relative;font-weight:500}
+    .topo-card:hover{border-color:var(--primary,#0055d3)}
+    .topo-card.is-on{border:1.5px solid var(--primary,#0055d3);background:var(--panel,#fff);box-shadow:0 6px 18px rgba(0,85,211,.11)}
+    .topo-badge{display:inline-block;font:700 10px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;padding:2px 6px;border-radius:4px;background:rgba(0,85,211,.1);color:var(--primary,#0055d3);margin-bottom:6px}
+    .topo-title{display:block;font-weight:700;font-size:14px;color:var(--heading,var(--ink,#0f172a))}
+    .topo-desc{display:block;font-size:12px;color:var(--dim,var(--muted,#51617e));margin-top:3px;line-height:1.45}
+    .topo-adv{margin:10px 0 6px;border:1px dashed var(--line2,var(--line,#cbd5e1));border-radius:8px;padding:8px 12px;background:transparent}
+    .topo-adv>summary{cursor:pointer;font-size:12.5px;font-weight:650;color:var(--dim,var(--muted,#51617e))}
+    .topo-adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+    @media(max-width:600px){.topo-cards,.topo-adv-grid{grid-template-columns:1fr}}
+  </style>
+
+  <div class="topo-cards" role="group" aria-label="默认部署方式">
+    <button type="button" class="topo-card" data-topo-pick="local">
+      <span class="topo-badge">LOCAL · 本机默认</span>
+      <span class="topo-title">本机电脑运行</span>
+      <span class="topo-desc">适合 Windows / Linux 个人电脑，双击即用、无需域名与运维。</span>
+    </button>
+    <button type="button" class="topo-card" data-topo-pick="single">
+      <span class="topo-badge">CLOUD · 云端默认</span>
+      <span class="topo-title">一台云服务器运行</span>
+      <span class="topo-desc">部署在一台 Linux 云服务器，24 小时在线，导出标准 systemd 服务。</span>
+    </button>
+  </div>
+
+  <details class="topo-adv" data-advanced-topology>
+    <summary>进阶自定义：两台热备或三台独立仲裁（可安装后再按需扩展）</summary>
+    <p class="hint" style="margin-top:8px">初次使用只需上方「本机」或「一台云服务器」。若后期需要双机热备或三节点独立仲裁，可在此切换并下载对应多节点模板：</p>
+    <div class="topo-adv-grid">
+      <button type="button" class="topo-card" data-topo-pick="pair">
+        <span class="topo-badge">OPTIONAL · 2 NODES</span>
+        <span class="topo-title">两台 · 手动备援</span>
+        <span class="topo-desc">一主一备，停旧主并核对备份后人工接管。</span>
+      </button>
+      <button type="button" class="topo-card" data-topo-pick="quorum">
+        <span class="topo-badge">OPTIONAL · 3 NODES</span>
+        <span class="topo-title">三台 · 独立仲裁演练</span>
+        <span class="topo-desc">主/备加独立第三方仲裁节点，默认演练心跳观察。</span>
+      </button>
+    </div>
+  </details>
+
+  <label>当前选择的运行方式
     <select data-field="mode">
-      <option value="local">本机 · Windows 或 Linux</option>
-      <option value="single">一台 Linux 云服务器</option>
-      <option value="pair">两台 · 手动备援</option>
-      <option value="quorum">三台 · 独立仲裁演练</option>
+      <option value="local">本机电脑 · Windows 或 Linux（个人电脑推荐）</option>
+      <option value="single">一台 Linux 云服务器（云端默认推荐）</option>
+      <option value="pair">两台云服务器 · 手动备援（可选）</option>
+      <option value="quorum">三台云服务器 · 独立仲裁演练（可选）</option>
     </select>
   </label>
   <p class="hint" data-mode-summary role="status"></p>
@@ -26,18 +70,23 @@ window.QingyiDeployment = (() => {
   const root = () => document.querySelector('[data-deployment]');
   const field = name => root().querySelector('[data-field="' + name + '"]');
   const summary = {
-    local: '运行在当前电脑。适合先使用网页私聊，也可以之后连接 QQ。',
-    single: '只部署一份后台，由 Linux systemd 管理。建议用 SSH 转发访问控制台。',
-    pair: '一主一备。隔离旧主、恢复备份后由人启用备节点。',
-    quorum: '两台运行节点和一台独立仲裁节点。导出的服务先以演练模式观察心跳。'
+    local: '运行在当前电脑。5 分钟即可开启网页私聊，也可以一键或扫码接入本机 QQ。',
+    single: '默认推荐的云端方案：一台 Linux 云服务器即可完整运行，由 systemd 守护，控制台通过 SSH 转发或 HTTPS 反代访问。',
+    pair: '进阶双机备援：一主一备。隔离旧主、恢复备份后由管理员手动启动备节点。',
+    quorum: '进阶三节点方案：两台运行节点加一台独立仲裁节点。导出的服务模板默认以演练模式观察心跳。'
   };
   function refresh() {
     const mode = field('mode').value;
+    root().querySelectorAll('[data-topo-pick]').forEach(btn => {
+      btn.classList.toggle('is-on', btn.dataset.topoPick === mode);
+    });
+    const adv = root().querySelector('[data-advanced-topology]');
+    if (adv && (mode === 'pair' || mode === 'quorum')) adv.open = true;
     root().querySelectorAll('[data-for]').forEach(node => {
       node.hidden = !node.dataset.for.split(' ').includes(mode);
       node.querySelectorAll('input,select').forEach(el => { el.disabled = node.hidden; });
     });
-    root().querySelector('[data-mode-summary]').textContent = summary[mode];
+    root().querySelector('[data-mode-summary]').textContent = summary[mode] || '';
   }
   function value() {
     const result = {};
@@ -47,7 +96,7 @@ window.QingyiDeployment = (() => {
     return result;
   }
   function populate(plan) {
-    Object.entries(plan).forEach(([name, val]) => {
+    Object.entries(plan || {}).forEach(([name, val]) => {
       const el = field(name);
       if (el && typeof val === 'string') el.value = val;
     });
@@ -65,6 +114,12 @@ window.QingyiDeployment = (() => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
+  root().querySelectorAll('[data-topo-pick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      field('mode').value = btn.dataset.topoPick;
+      refresh();
+    });
+  });
   field('mode').addEventListener('change', refresh);
   refresh();
   return {value, populate, download};

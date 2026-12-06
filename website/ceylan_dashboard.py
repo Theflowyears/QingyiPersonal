@@ -1316,11 +1316,17 @@ def install(app, namespace):
         hk_ok = bool(hk.get("qqbot_active") and hk.get("web_ok") and (hk_age is None or hk_age < 120))
         us_ok = bool(us.get("standby_ready") and (us_age is None or us_age < 120))
         au_ok = bool((resp.get("ok") is not False) and hk_probe_ok and (au_age is None or au_age < 120))
+        primary_name = os.getenv("HA_PRIMARY_NAME", "").strip() or "主节点"
+        primary_region = os.getenv("HA_PRIMARY_REGION", "").strip() or "Primary · 运行主节点"
+        standby_name = os.getenv("HA_STANDBY_NAME", "").strip() or "热备节点"
+        standby_region = os.getenv("HA_STANDBY_REGION", "").strip() or "Standby · 备用节点"
+        arbiter_name = os.getenv("HA_ARBITER_NAME", "").strip() or "仲裁节点"
+        arbiter_region = os.getenv("HA_ARBITER_REGION", "").strip() or "Arbiter · 独立仲裁节点"
         nodes = [
             {
-                "id": "HK",
-                "name": "香港主节点",
-                "region": "Hong Kong · 47.76.145.48",
+                "id": "PRIMARY",
+                "name": primary_name,
+                "region": primary_region,
                 "role": "PRIMARY" if owner == "hk" else "STANDBY",
                 "roleZh": "主节点" if owner == "hk" else "降级备机",
                 "online": hk_ok,
@@ -1335,9 +1341,9 @@ def install(app, namespace):
                 "showHostBars": True,
             },
             {
-                "id": "US",
-                "name": "美国硅谷热备",
-                "region": "Silicon Valley · 43.110.50.85",
+                "id": "STANDBY",
+                "name": standby_name,
+                "region": standby_region,
                 "role": "PRIMARY" if owner == "us" else "STANDBY",
                 "roleZh": "接管主跑" if owner == "us" else "热备待命",
                 "online": us_ok,
@@ -1353,9 +1359,9 @@ def install(app, namespace):
                 "showHostBars": False,
             },
             {
-                "id": "AU",
-                "name": "AWS 悉尼仲裁",
-                "region": "Sydney · 16.176.171.212",
+                "id": "ARBITER",
+                "name": arbiter_name,
+                "region": arbiter_region,
                 "role": "ARBITER",
                 "roleZh": "仲裁节点",
                 "online": au_ok,

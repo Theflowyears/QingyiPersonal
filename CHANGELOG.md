@@ -1,5 +1,21 @@
 # 更新日志
 
+## v4.3.0 — Sanctum 新版控制台、五分钟零基础安装包与 NapCat 引导升级
+
+### 安装体验与快速脚本升级（Win + Linux）
+
+- **Sanctum UI 视觉一致性**：全面改版浏览器安装向导（`deploy/visual_installer.html`、`deploy/topology_form.html`、`deploy/connection_form.html`）与控制台内嵌向导页（`website/setup_wizard.py` `/setup`、`/admin/connections`），沿用 Laterano VI Sanctum 风格并支持 `daylight` / `abyss` 明暗主题同步。
+- **零基础五分钟开聊向导**：
+  - 初始拓扑默认提供 **「本机电脑运行」**（Windows 默认）与 **「一台云服务器运行」**（Linux 默认），将两机热备 / 三节点仲裁收敛进「进阶自定义」，控制台 `DeploymentPage` 同步改为单台/本机优先并支持按需切换生成对应 systemd 模板。
+  - 模型预设新增 **DeepSeek / 阿里云百炼通义 / 硅基流动 / Moonshot / 本机 Ollama / 自定义** 一键模板，DeepSeek 默认填入可用的 `deepseek-chat`，并支持一键生成及复制管理员账号密码。
+- **NapCat / OneBot v11 从零手把手引导**：
+  - `deploy/connection_form.html` 内置连接原理图、Windows NapCat.Shell 图文步骤、Linux Docker 一键拉起按钮（`POST /api/napcat-docker`，不重建或重启已存在的 `napcat` 容器）、Lagrange/LLOneBot 通用说明、`onebot11.json` 模板生成器与 4 项常见排错清单。
+  - 后端 `deploy/setup_connections.py` 扩展本机安全候选发现目录（`data/napcat/config`、常见桌面/安装目录及 3001/3000/6700/8080 回环探测）并按连接拒绝/401-403/超时/握手异常输出具体新手排查建议。
+- **Win + Linux 安装与启动器优化**：
+  - `deploy/windows_quickstart.cs` 新增 Sanctum 进度启动窗、保留 `config.env`/`data/`/`logs/`/`memory/`/`personas/` 的**安全原地升级**、开始菜单快捷方式及启动就绪检测。
+  - `install-windows.cmd` 增加 `runtime/` 与 `venv/` 优先检测及 `winget` 一键安装 Python 引导；`start.bat` 支持无 `config.env` 时自动跳转向导、动态读取 `WEB_PORT`、完成启动校验并自动打开 Sanctum 控制台；`install-linux.sh` 支持跨版本 Python 检测、`venv/ensurepip` 缺失提示以及无桌面/SSH 环境自动附加 `--no-browser` 并打印可复制的 SSH 隧道命令。
+- **Sanctum 前端性能与安全脱敏**：合入响应式 WebP 资产与按路由代码分割（`website/static/sanctum/`），清理控制台与前端预览中的固定生产 IP 与示例地域，完善 `QUICKSTART.md`、`docs/VISUAL_INSTALL.md`、`docs/DEPLOYMENT.md` 与 `README.md`。
+
 ## 2026-12-05 — 模块化桥接、听弦重排、群聊话题训练台与全周期性能优化
 
 ### 新增与完善

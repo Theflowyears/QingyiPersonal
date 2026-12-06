@@ -124,8 +124,9 @@ def check_port(port):
 
 
 class Installation:
-    def __init__(self, bootstrap):
+    def __init__(self, bootstrap, headless=False):
         self.bootstrap = bootstrap
+        self.headless = bool(headless)
         self.cfg = bootstrap.ROOT / "config.env"
         self.selection_secret = secrets.token_bytes(32)
         self.verified_model = None
@@ -161,6 +162,115 @@ class Installation:
         with self.lock:
             self.state["message"] = message
 
+    def napcat_env(self):
+        info = connections.napcat_docker_status()
+        cfg = read_env(self.cfg) if self.cfg.is_file() else {}
+        folder = data_path(self.bootstrap.ROOT, cfg)
+        mac_file = folder / "napcat_mac.txt"
+        mac_preview = ""
+        try:
+            if mac_file.is_file():
+                mac_preview = mac_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+        return {
+            **info,
+            "platform": "windows" if os.name == "nt" else "linux",
+            "headless": self.headless,
+            "mac_preview": mac_preview,
+            "webui_url": "http://127.0.0.1:6099/webui",
+        }
+
+    def launch_napcat_docker(self):
+        info = connections.napcat_docker_status()
+        if not info["docker_available"]:
+            return {
+                "ok": False,
+                "state": "no_docker",
+                "message": info["detail"] + "。请先安装并启动 Docker，或在本机直接运行 NapCat 客户端。",
+                "install_hint": "curl -fsSL https://get.docker.com | sh && sudo systemctl enable --now docker",
+            }
+        if info["napcat_container"] == "running":
+            return {
+                "ok": True,
+                "state": "exists_running",
+                "webui_url": "http://127.0.0.1:6099/webui",
+                "message": "检测到已有运行中的 NapCat 容器（保持原样不重启以保护 QQ 登录态），请点击「重新查找」接入。",
+            }
+        if info["napcat_container"] == "stopped":
+            return {
+                "ok": True,
+                "state": "exists_stopped",
+                "webui_url": "http://127.0.0.1:6099/webui",
+                "message": "检测到已存在的 napcat 容器当前未运行（避免自动重建覆盖登录态）。请执行 docker start napcat 后点击「重新查找」。",
+            }
+        folder = self.bootstrap.ensure_data()
+        nc_root = folder / "napcat"
+        for sub in ("qq", "config", "plugins"):
+            (nc_root / sub).mkdir(parents=True, exist_ok=True)
+        existing_cfg = sorted((nc_root / "config").glob("onebot11*.json"))
+        if not existing_cfg:
+            ws_token = secrets.token_hex(12)
+            cfg_payload = {
+                "network": {
+                    "httpServers": [],
+                    "httpClients": [],
+                    "websocketServers": [{
+                        "name": "QingyiOneBot",
+                        "enable": True,
+                        "host": "0.0.0.0",
+                        "port": 3001,
+                        "messagePostFormat": "array",
+                        "reportSelfMessage": False,
+                        "enableForcePushEvent": True,
+                        "debug": False,
+                        "heartInterval": 30000,
+                        "token": ws_token,
+                    }],
+                    "websocketClients": [],
+                },
+                "musicSignUrl": "",
+                "enableLocalFile2Url": False,
+                "parseMultMsg": False,
+            }
+            (nc_root / "config" / "onebot11.json").write_text(
+                json.dumps(cfg_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        mac = self.bootstrap.napcat_mac()
+        cmd = [
+            "docker", "run", "-d", "--name", "napcat", "--mac-address", mac,
+            "-p", "127.0.0.1:3001:3001", "-p", "127.0.0.1:6099:6099",
+            "-v", f"{(nc_root / 'qq').resolve()}:/app/.config/QQ",
+            "-v", f"{(nc_root / 'config').resolve()}:/app/napcat/config",
+            "-v", f"{(nc_root / 'plugins').resolve()}:/app/napcat/plugins",
+            "-e", "NAPCAT_UID=1000", "-e", "NAPCAT_GID=1000",
+            "--restart", "unless-stopped",
+            "mlikiowa/napcat-docker:latest",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "state": "timeout",
+                "message": "拉取或启动 NapCat 镜像超时（网络较慢），请复制命令在终端手动执行。",
+                "manual_cmd": f"docker run -d --name napcat --mac-address {mac} -p 127.0.0.1:3001:3001 -p 127.0.0.1:6099:6099 --restart unless-stopped mlikiowa/napcat-docker:latest",
+            }
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "").strip()[-260:]
+            return {
+                "ok": False,
+                "state": "error",
+                "message": "NapCat 容器创建失败：" + (tail or "请检查 Docker 权限或镜像源。"),
+            }
+        return {
+            "ok": True,
+            "state": "created",
+            "mac": mac,
+            "webui_url": "http://127.0.0.1:6099/webui",
+            "message": "NapCat 容器已创建并自动配置 127.0.0.1:3001 正向 WebSocket！请先打开 WebUI 扫码登录 QQ，再点击「重新查找」。",
+        }
+
     def status(self):
         with self.lock:
             existing = self.cfg.is_file()
@@ -171,7 +281,13 @@ class Installation:
                     plan, _ = topology.load(folder)
                 except (OSError, UnicodeError):
                     pass
-            return {**self.state, "existing": existing, "plan": plan}
+            return {
+                **self.state,
+                "existing": existing,
+                "plan": plan,
+                "platform": "windows" if os.name == "nt" else "linux",
+                "headless": self.headless,
+            }
 
     def start(self, data):
         with self.lock:
@@ -294,7 +410,7 @@ class Installation:
 
 
 def run_wizard(bootstrap, args):
-    installer = Installation(bootstrap)
+    installer = Installation(bootstrap, headless=bool(getattr(args, "no_browser", False)))
     token = secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -335,6 +451,8 @@ def run_wizard(bootstrap, args):
                 self.respond(200, installer.status())
             elif self.path == "/api/qq-candidates":
                 self.respond(200, {"candidates": connections.candidates(installer.cfg, installer.selection_secret)})
+            elif self.path == "/api/napcat-env":
+                self.respond(200, installer.napcat_env())
             else:
                 self.respond(404, {"error": "页面不存在"})
 
@@ -342,7 +460,7 @@ def run_wizard(bootstrap, args):
             if not self.allowed(require_token=True):
                 return
             if self.path not in {"/api/install", "/api/test-model", "/api/models", "/api/test-qq",
-                                 "/api/qq-import", "/api/topology", "/api/stop", "/api/restart"}:
+                                 "/api/qq-import", "/api/napcat-docker", "/api/topology", "/api/stop", "/api/restart"}:
                 self.respond(404, {"error": "页面不存在"})
                 return
             try:
@@ -362,6 +480,8 @@ def run_wizard(bootstrap, args):
                     self.respond(200, installer.test_qq(installer.selected(data)))
                 elif self.path == "/api/qq-import":
                     self.respond(200, connections.import_options(data))
+                elif self.path == "/api/napcat-docker":
+                    self.respond(200, installer.launch_napcat_docker())
                 elif self.path == "/api/topology":
                     self.respond(200, topology.archive(data), "application/zip")
                 elif self.path in {"/api/stop", "/api/restart"}:
