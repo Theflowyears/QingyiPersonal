@@ -19,14 +19,19 @@ interface ChatMsg {
 
 export const DirectChatPage: React.FC<DirectChatPageProps> = ({ store }) => {
   const boot = getBootConfig();
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      id: 'demo-1',
-      role: 'assistant',
-      text: `你好呀，这里是 ${store.botName} 的独立 PWA 直连通道。不经过 QQ 协议端，文字、图片与语音消息均可 24×7 实时送达。`,
-      ts: Math.floor(Date.now() / 1000) - 60,
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMsg[]>(
+    boot.production
+      ? []
+      : [
+          {
+            id: 'demo-1',
+            role: 'assistant',
+            text: `你好呀，这里是 ${store.botName} 的独立 PWA 直连通道。不经过 QQ 协议端，文字、图片与语音消息均可 24×7 实时送达。`,
+            ts: Math.floor(Date.now() / 1000) - 60,
+          },
+        ],
+  );
+  const [loadingHistory, setLoadingHistory] = useState(boot.production);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [brainOnline, setBrainOnline] = useState(store.overview.directChatOnline);
@@ -60,6 +65,8 @@ export const DirectChatPage: React.FC<DirectChatPageProps> = ({ store }) => {
       }
     } catch {
       // ignore transient network errors
+    } finally {
+      setLoadingHistory(false);
     }
   }, [store.backendLive]);
 
@@ -179,7 +186,11 @@ export const DirectChatPage: React.FC<DirectChatPageProps> = ({ store }) => {
 
         <ChamferCard crosshair className="lg:col-span-8 p-5 flex flex-col justify-between min-h-[460px]">
           <div ref={feedRef} className="flex-1 overflow-y-auto space-y-3 pr-1 max-h-[360px]">
-            {messages.length === 0 ? (
+            {loadingHistory ? (
+              <div className="h-full flex flex-col items-center justify-center text-center py-12 text-ink-muted font-mono text-xs animate-pulse">
+                正在同步直连对话历史…
+              </div>
+            ) : messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center py-12 text-ink-muted">
                 <Sparkles className="w-8 h-8 text-primary mb-2" />
                 <p className="text-sm font-semibold text-ink dark:text-surface-lowest">和 {store.botName} 聊一会儿</p>

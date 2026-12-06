@@ -9,7 +9,19 @@ export interface ModelsPageProps {
 
 export const ModelsPage: React.FC<ModelsPageProps> = ({ store }) => {
   const [activeRole, setActiveRole] = useState<string>('text');
-  const current = store.models.find((m) => m.role === activeRole) || store.models[0];
+  const emptyRole: ModelRoleDef = {
+    role: 'text',
+    label: '正在加载…',
+    model: '',
+    baseUrl: '',
+    configured: false,
+    maxTokens: 2048,
+    timeout: 60,
+    effort: '',
+    purpose: '正在读取后端模型配置…',
+    providerLabel: '',
+  };
+  const current = store.models.find((m) => m.role === activeRole) || store.models[0] || emptyRole;
   const [draft, setDraft] = useState<ModelRoleDef>(current);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [asrChance, setAsrChance] = useState(store.asrChance);

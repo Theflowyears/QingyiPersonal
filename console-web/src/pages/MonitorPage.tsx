@@ -40,7 +40,9 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ store }) => {
               LIVE HEARTBEAT OSCILLOSCOPE // ONEBOT WS
             </div>
             <div className="text-xl font-bold mt-0.5">
-              {store.overview.botOnline ? '全网通道畅通' : '部分链路待恢复'} · 往返延迟 {store.nodes[0]?.latencyMs ?? 18}ms · {store.overview.directChatOnline ? 'PWA 直连在线' : 'PWA 待机'}
+              {!store.initialLoaded
+                ? '正在同步实时遥测状态…'
+                : `${store.overview.botOnline ? '主服务在线' : '部分链路待恢复'}${store.overview.latencyMs > 0 ? ` · 网关延迟 ${store.overview.latencyMs}ms` : ''} · ${store.overview.directChatOnline ? 'PWA 直连在线' : 'PWA 待机'}`}
             </div>
           </div>
         </div>
@@ -69,15 +71,24 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ store }) => {
 
       {/* 3 Precision Radial Arc Gauges */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {store.serverResources.bars.map((bar, idx) => (
-          <RadialGauge
-            key={bar.label}
-            label={bar.label}
-            subLabel={`0${idx + 1} // HOST METRIC`}
-            pct={bar.pct}
-            tone={bar.tone}
-          />
-        ))}
+        {store.serverResources.bars.length === 0 ? (
+          [0, 1, 2].map((i) => (
+            <ChamferCard key={i} className="p-5 h-[132px] animate-pulse">
+              <div className="h-3 w-20 bg-surface-high/60 rounded-sm mb-3" />
+              <div className="h-8 w-28 bg-surface-high/50 rounded-sm" />
+            </ChamferCard>
+          ))
+        ) : (
+          store.serverResources.bars.map((bar, idx) => (
+            <RadialGauge
+              key={bar.label}
+              label={bar.label}
+              subLabel={`0${idx + 1} // HOST METRIC`}
+              pct={bar.pct}
+              tone={bar.tone}
+            />
+          ))
+        )}
       </div>
 
       {/* Balanced 2-Col Link & Traffic */}
@@ -91,7 +102,7 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ store }) => {
             <div className="divide-y divide-primary/10 dark:divide-outline/20 text-xs">
               {[
                 ['主链路状态', `${store.overview.onebotOnline ? '在线' : '未连接'} · ${store.overview.backendName}`, store.overview.onebotOnline ? 'text-emerald' : 'text-amber'],
-                ['最近心跳上报', `${store.overview.heartbeatNote} (${store.nodes[0]?.latencyMs ?? 18} ms)`, 'text-primary dark:text-secondary-bright'],
+                ['最近心跳上报', `${store.overview.heartbeatNote}${store.overview.latencyMs > 0 ? ` (${store.overview.latencyMs} ms)` : ''}`, 'text-primary dark:text-secondary-bright'],
                 ['活跃接入群组', `${store.overview.activeGroups} 个群组 · 直连待处理 ${store.overview.directChatPending}`, 'text-ink dark:text-surface-lowest'],
                 ['共享内存 SHM', store.overview.shmText, 'text-ink dark:text-surface-lowest'],
               ].map(([k, v, cls]) => (
@@ -127,7 +138,11 @@ export const MonitorPage: React.FC<MonitorPageProps> = ({ store }) => {
         </ChamferCard>
       </div>
 
-      <ClusterTopologyDeck nodes={store.nodes} onProbe={store.runClusterProbe} />
+      <ClusterTopologyDeck
+        cluster={store.cluster}
+        loading={!store.initialLoaded}
+        onProbe={() => void store.runClusterProbe()}
+      />
 
       <ChamferCard crosshair className="p-5">
         <h3 className="text-sm font-bold text-ink dark:text-surface-lowest mb-3.5">

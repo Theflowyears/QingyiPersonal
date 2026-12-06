@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { type StickerItem } from '../data/mockData';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, PageBanner } from '../components/SanctumDecor';
@@ -12,6 +12,8 @@ export const EmojisPage: React.FC<EmojisPageProps> = ({ store }) => {
   const [srcFilter, setSrcFilter] = useState<string>('');
   const [stkQuery, setStkQuery] = useState('');
   const [builtinQuery, setBuiltinQuery] = useState('');
+  const [stkCollapsed, setStkCollapsed] = useState(false);
+  const [builtinCollapsed, setBuiltinCollapsed] = useState(false);
   const [activeSticker, setActiveSticker] = useState<StickerItem | null>(null);
   const [editMeaning, setEditMeaning] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -96,78 +98,110 @@ export const EmojisPage: React.FC<EmojisPageProps> = ({ store }) => {
                 {f || '全部来源'}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setStkCollapsed((c) => !c)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 text-xs font-semibold text-ink-secondary hover:border-primary"
+            >
+              {stkCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              <span>{stkCollapsed ? '展开' : '折叠'}</span>
+            </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-          {filteredStickers.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => openLightbox(s)}
-              className="group relative p-4 rounded-sm border border-primary/18 dark:border-outline/30 bg-surface-lowest/85 dark:bg-obsidian chamfer-sm hover:border-primary hover:-translate-y-1 hover:shadow-sanctum-lg transition-all text-center flex flex-col items-center gap-2 overflow-hidden"
-            >
-              <span aria-hidden="true" className="absolute top-1.5 left-1.5 w-2 h-2 border-t border-l border-primary/45" />
-              <span aria-hidden="true" className="absolute bottom-1.5 right-1.5 w-2 h-2 border-b border-r border-primary/45" />
-              {s.calibrated ? (
-                <span
-                  title="已人工校准"
-                  className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-primary shadow-[0_0_8px_rgba(26,109,255,0.6)]"
-                />
-              ) : null}
-              <span className="font-mono text-[9px] tracking-[0.16em] text-ink-muted uppercase">
-                {s.id.slice(0, 8)}
-              </span>
-              {s.imageUrl ? (
-                <img
-                  src={s.imageUrl}
-                  alt={s.title}
-                  loading="lazy"
-                  className="w-16 h-16 object-contain rounded-sm my-1 group-hover:scale-105 transition-transform"
-                />
-              ) : (
-                <span className="text-4xl leading-none my-1 group-hover:scale-110 transition-transform">{s.emoji}</span>
-              )}
-              <span className="text-xs font-bold text-ink dark:text-surface-lowest truncate w-full">
-                {s.title}
-              </span>
-              <span className="font-mono text-[9.5px] px-2 py-0.5 rounded-sm bg-primary-soft/75 dark:bg-primary/20 text-primary dark:text-secondary-bright font-semibold">
-                {s.source}
-              </span>
-            </button>
-          ))}
-        </div>
+        {!stkCollapsed ? (
+          <div className="max-h-[460px] overflow-y-auto pr-1">
+            {!store.initialLoaded ? (
+              <div className="py-12 text-center font-mono text-xs text-ink-muted">正在加载表情图库…</div>
+            ) : filteredStickers.length === 0 ? (
+              <div className="py-12 text-center font-mono text-xs text-ink-muted">当前筛选下暂无表情图</div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                {filteredStickers.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => openLightbox(s)}
+                    className="group relative p-4 rounded-sm border border-primary/18 dark:border-outline/30 bg-surface-lowest/85 dark:bg-obsidian chamfer-sm hover:border-primary hover:-translate-y-1 hover:shadow-sanctum-lg transition-all text-center flex flex-col items-center gap-2 overflow-hidden"
+                  >
+                    <span aria-hidden="true" className="absolute top-1.5 left-1.5 w-2 h-2 border-t border-l border-primary/45" />
+                    <span aria-hidden="true" className="absolute bottom-1.5 right-1.5 w-2 h-2 border-b border-r border-primary/45" />
+                    {s.calibrated ? (
+                      <span
+                        title="已人工校准"
+                        className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-primary shadow-[0_0_8px_rgba(26,109,255,0.6)]"
+                      />
+                    ) : null}
+                    <span className="font-mono text-[9px] tracking-[0.16em] text-ink-muted uppercase">
+                      {s.id.slice(0, 8)}
+                    </span>
+                    {s.imageUrl ? (
+                      <img
+                        src={s.imageUrl}
+                        alt={s.title}
+                        loading="lazy"
+                        className="w-16 h-16 object-contain rounded-sm my-1 group-hover:scale-105 transition-transform"
+                      />
+                    ) : (
+                      <span className="text-4xl leading-none my-1 group-hover:scale-110 transition-transform">{s.emoji}</span>
+                    )}
+                    <span className="text-xs font-bold text-ink dark:text-surface-lowest truncate w-full">
+                      {s.title}
+                    </span>
+                    <span className="font-mono text-[9.5px] px-2 py-0.5 rounded-sm bg-primary-soft/75 dark:bg-primary/20 text-primary dark:text-secondary-bright font-semibold">
+                      {s.source}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
       </ChamferCard>
 
       <ChamferCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
-              内置 QQ 表情 · BUILT-IN
+              内置 QQ 表情 · BUILT-IN ({store.builtinEmojis.length})
             </h3>
             <p className="text-xs text-ink-muted mt-0.5">走原生文字表情码，与斗图图片库相互独立。</p>
           </div>
-          <input
-            type="text"
-            value={builtinQuery}
-            onChange={(e) => setBuiltinQuery(e.target.value)}
-            placeholder="搜索表情名…"
-            className="px-3 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-xs text-ink dark:text-surface-lowest"
-          />
-        </div>
-        <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2.5">
-          {filteredBuiltin.map((e) => (
-            <div
-              key={e.id}
-              className="p-2.5 rounded-sm border border-outline-soft/75 dark:border-outline/25 bg-surface-low/60 dark:bg-obsidian flex flex-col items-center gap-1"
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={builtinQuery}
+              onChange={(e) => setBuiltinQuery(e.target.value)}
+              placeholder="搜索表情名…"
+              className="px-3 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-xs text-ink dark:text-surface-lowest"
+            />
+            <button
+              type="button"
+              onClick={() => setBuiltinCollapsed((c) => !c)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 text-xs font-semibold text-ink-secondary hover:border-primary"
             >
-              <span className="text-2xl">{e.glyph}</span>
-              <span className="font-mono text-[10px] text-ink-secondary dark:text-outline-soft truncate">
-                {e.name}
-              </span>
-            </div>
-          ))}
+              {builtinCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              <span>{builtinCollapsed ? '展开' : '折叠'}</span>
+            </button>
+          </div>
         </div>
+        {!builtinCollapsed ? (
+          <div className="max-h-[260px] overflow-y-auto pr-1">
+            <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-2.5">
+              {filteredBuiltin.map((e) => (
+                <div
+                  key={e.id}
+                  className="p-2.5 rounded-sm border border-outline-soft/75 dark:border-outline/25 bg-surface-low/60 dark:bg-obsidian flex flex-col items-center gap-1"
+                >
+                  <span className="text-2xl">{e.glyph}</span>
+                  <span className="font-mono text-[10px] text-ink-secondary dark:text-outline-soft truncate w-full text-center">
+                    {e.name}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </ChamferCard>
 
       {/* Lightbox Modal */}

@@ -92,8 +92,7 @@ const ConsoleShell: React.FC<ConsoleShellProps> = ({ className = '' }) => {
       ? { secCode: 'PWA-00', label: 'PWA 直连私聊' }
       : NAV_ITEMS[0]);
 
-  const primaryLatency = store.nodes[0]?.latencyMs ?? 18;
-  const onlineCount = store.nodes.filter((n) => n.status === 'online').length;
+  const primaryLatency = store.overview.latencyMs;
 
   return (
     <div className={`relative min-h-screen sanctum-canvas text-ink dark:text-surface-lowest ${className}`}>
@@ -115,7 +114,7 @@ const ConsoleShell: React.FC<ConsoleShellProps> = ({ className = '' }) => {
         onOpenCommand={() => cmd.setOpen(true)}
         onOpenQr={() => setQrOpen(true)}
         onRefresh={() => {
-          store.runClusterProbe();
+          void store.runClusterProbe();
         }}
         onOpenMobileMenu={() => setMobileOpen(true)}
       />
@@ -126,8 +125,8 @@ const ConsoleShell: React.FC<ConsoleShellProps> = ({ className = '' }) => {
           onToggleCollapse={() => setCollapsed((c) => !c)}
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
-          onlineCount={onlineCount}
-          totalNodes={store.nodes.length}
+          cluster={store.cluster}
+          loading={!store.initialLoaded}
         />
 
         <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-12">

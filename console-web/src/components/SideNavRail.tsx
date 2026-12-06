@@ -20,15 +20,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { getBootConfig } from '../api/client';
-import { BRAND_META, NAV_ITEMS, type NavItemDef } from '../data/mockData';
+import { type ClusterSummary } from '../hooks/useConsoleStore';
+import { NAV_ITEMS, type NavItemDef } from '../data/mockData';
 
 export interface SideNavRailProps {
   readonly collapsed: boolean;
   readonly onToggleCollapse: () => void;
   readonly mobileOpen: boolean;
   readonly onCloseMobile: () => void;
-  readonly onlineCount: number;
-  readonly totalNodes: number;
+  readonly cluster: ClusterSummary;
+  readonly loading?: boolean;
 }
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -57,11 +58,27 @@ export const SideNavRail: React.FC<SideNavRailProps> = ({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
-  onlineCount,
-  totalNodes,
+  cluster,
+  loading = false,
 }) => {
   const { pathname } = useLocation();
   const boot = getBootConfig();
+  const ownerLabel =
+    cluster.owner === 'hk'
+      ? 'HK 主节点在线'
+      : cluster.owner === 'us'
+      ? 'US 热备接管'
+      : cluster.available
+      ? '单机主节点'
+      : loading
+      ? '心跳同步中…'
+      : '等待集群状态';
+  const syncText =
+    cluster.syncAgeSec != null
+      ? cluster.syncAgeSec < 60
+        ? '刚刚同步'
+        : `${Math.round(cluster.syncAgeSec / 60)}m 前同步`
+      : '本地运行';
 
   const renderNavList = (isDrawer: boolean) => {
     const mini = !isDrawer && collapsed;
@@ -178,35 +195,65 @@ export const SideNavRail: React.FC<SideNavRailProps> = ({
           )}
 
           {!mini ? (
-            <div className="bg-obsidian dark:bg-surface-lowest/5 text-on-primary rounded-md p-3.5 border border-obsidian-soft relative overflow-hidden">
+            <Link
+              to="/monitor"
+              onClick={isDrawer ? onCloseMobile : undefined}
+              title="点击查看三节点实时监控与仲裁详情"
+              className="group block rounded-md p-3.5 border border-primary/25 dark:border-primary/35 bg-gradient-to-br from-[#e7f1ff] via-[#f4f8ff] to-[#ffffff] dark:from-[#132544] dark:via-[#10203a] dark:to-[#0d1930] text-ink dark:text-surface-lowest hover:border-primary hover:shadow-sanctum-lg hover:-translate-y-0.5 transition-all relative overflow-hidden"
+            >
               <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tracking-[0.12em] text-secondary-bright">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold tracking-[0.12em] text-primary dark:text-secondary-bright">
                   <Radio className="w-3 h-3" />
                   LINK HEARTBEAT
                 </span>
-                <span className="w-1.5 h-1.5 bg-crimson shrink-0" />
+                <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold text-primary/80 dark:text-secondary-bright group-hover:translate-x-0.5 transition-transform">
+                  <span>监控</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </span>
               </div>
               <div className="flex items-end justify-between gap-2">
-                <div>
-                  <div className="font-mono text-xs font-bold tracking-wider">
-                    {BRAND_META.quorumText}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        cluster.onlineCount > 0 ? 'bg-emerald' : 'bg-amber'
+                      }`}
+                    />
+                    <span className="font-mono text-xs font-bold tracking-wide truncate">
+                      {ownerLabel}
+                    </span>
                   </div>
-                  <div className="font-mono text-[10px] text-outline-soft/80 mt-0.5">
-                    NODES {onlineCount}/{totalNodes} · SYNC 99.98%
+                  <div className="font-mono text-[10px] text-ink-secondary dark:text-outline-soft mt-1 truncate">
+                    {cluster.available
+                      ? `节点 ${cluster.onlineCount}/${cluster.totalCount} · EPOCH #${cluster.epoch}`
+                      : '实时状态加载中…'}
+                  </div>
+                  <div className="font-mono text-[9.5px] text-primary/85 dark:text-secondary-bright/85 mt-0.5 truncate">
+                    {cluster.available
+                      ? `DB ${cluster.syncDbCount} 库 · ${syncText}${cluster.hkProbeStatus ? ` · HTTP ${cluster.hkProbeStatus}` : ''}`
+                      : '点击进入运行监控'}
                   </div>
                 </div>
-                <div className="flex items-end gap-[3px] h-5" aria-hidden="true">
+                <div className="flex items-end gap-[3px] h-6 shrink-0" aria-hidden="true">
                   {[0.4, 0.9, 0.6, 1, 0.75, 0.5].map((h, i) => (
                     <span
                       key={i}
                       style={{ animationDelay: `${i * 0.16}s`, height: `${Math.round(h * 100)}%` }}
-                      className="w-[3px] bg-secondary-bright rounded-sm animate-wave-bar"
+                      className="w-[3px] bg-primary/80 dark:bg-secondary-bright rounded-sm animate-wave-bar"
                     />
                   ))}
                 </div>
               </div>
-            </div>
-          ) : null}
+            </Link>
+          ) : (
+            <Link
+              to="/monitor"
+              title={`${ownerLabel} · 点击查看监控`}
+              className="w-full h-9 flex items-center justify-center rounded-md border border-primary/25 bg-primary-soft/60 text-primary hover:bg-primary hover:text-on-primary transition-colors"
+            >
+              <Radio className="w-4 h-4" />
+            </Link>
+          )}
 
           {!mini && boot.production ? (
             <a

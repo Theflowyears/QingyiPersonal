@@ -125,7 +125,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               <span className={`relative inline-flex rounded-full h-2 w-2 ${botOnline ? 'bg-emerald' : 'bg-amber'}`} />
             </span>
             <span className="font-mono text-[11px] font-semibold">
-              {botOnline ? `在线 · ${latencyMs}ms` : '待连接'}
+              {botOnline ? (latencyMs > 0 ? `在线 · ${latencyMs}ms` : '在线') : '待连接'}
             </span>
             {userRole === 'observer' ? (
               <span className="font-mono text-[9.5px] px-1 py-0.5 rounded-xs bg-amber-soft text-amber font-bold">

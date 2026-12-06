@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiFetch, formatClockTime } from '../api/client';
+import { apiFetch, formatClockTime, getBootConfig } from '../api/client';
 import { INITIAL_TRACES, type TrainingTrace } from '../data/mockData';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, PageBanner } from '../components/SanctumDecor';
@@ -9,18 +9,22 @@ export interface TrainingPageProps {
 }
 
 export const TrainingPage: React.FC<TrainingPageProps> = ({ store }) => {
+  const isProd = getBootConfig().production;
   const [tab, setTab] = useState<'traces' | 'editor' | 'dataset' | 'rules'>('traces');
   const [onlyFlagged, setOnlyFlagged] = useState(false);
-  const [traces, setTraces] = useState<TrainingTrace[]>([...INITIAL_TRACES]);
-  const [metrics, setMetrics] = useState({ total: 148, flagged: 12, accuracy: 100 });
-  const [rawText, setRawText] = useState(INITIAL_TRACES[0].lines.join('\n'));
-  const [draftReply, setDraftReply] = useState('好耶，阿衍下班再去陪五月吃火锅！');
+  const [loading, setLoading] = useState(isProd);
+  const [traces, setTraces] = useState<TrainingTrace[]>(isProd ? [] : [...INITIAL_TRACES]);
+  const [metrics, setMetrics] = useState(isProd ? { total: 0, flagged: 0, accuracy: 0 } : { total: 148, flagged: 12, accuracy: 100 });
+  const [rawText, setRawText] = useState(isProd ? '' : INITIAL_TRACES[0].lines.join('\n'));
+  const [draftReply, setDraftReply] = useState(isProd ? '' : '好耶，阿衍下班再去陪五月吃火锅！');
   const [previewOut, setPreviewOut] = useState(
-    '识别类型: reschedule | 主体: 阿衍 | 被陪同: 五月 | 活动: 吃火锅 | 日程: 加班\n守卫校验: PASS（未将机器人误绑为同行者）',
+    isProd
+      ? ''
+      : '识别类型: reschedule | 主体: 阿衍 | 被陪同: 五月 | 活动: 吃火锅 | 日程: 加班\n守卫校验: PASS（未将机器人误绑为同行者）',
   );
-  const [annTitle, setAnnTitle] = useState('群聊邀约-阿衍加班-五月吃火锅');
+  const [annTitle, setAnnTitle] = useState(isProd ? '' : '群聊邀约-阿衍加班-五月吃火锅');
   const [annKind, setAnnKind] = useState('reschedule');
-  const [rulesActs, setRulesActs] = useState('撸猫\n看展览\n拼豆');
+  const [rulesActs, setRulesActs] = useState(isProd ? '' : '撸猫\n看展览\n拼豆');
 
   useEffect(() => {
     if (!store.backendLive) return;
@@ -72,6 +76,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ store }) => {
       if (ru.status === 'fulfilled' && Array.isArray(ru.value?.rules?.extra_activities)) {
         setRulesActs(ru.value.rules.extra_activities.join('\n'));
       }
+      setLoading(false);
     });
     return () => {
       cancelled = true;
@@ -263,36 +268,46 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ store }) => {
             </label>
             <span className="font-mono text-[11px] text-ink-muted">点击载入标注器直接进行试跑与纠错</span>
           </div>
-          <div className="space-y-3">
-            {visibleTraces.map((tr) => (
-              <div
-                key={tr.id}
-                className="p-4 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <EditorialTag label={tr.id} accent={tr.flagged ? 'crimson' : 'primary'} />
-                    <strong className="text-xs text-ink dark:text-surface-lowest">{tr.group}</strong>
-                    <span className="font-mono text-[10px] text-ink-muted">{tr.time}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRawText(tr.lines.join('\n'));
-                      setTab('editor');
-                      store.pushToast(`已将 ${tr.id} 载入试跑标注器`, 'ok');
-                    }}
-                    className="px-3 py-1 rounded-sm bg-primary text-on-primary text-[11px] font-bold"
-                  >
-                    载入标注器
-                  </button>
-                </div>
-                <p className="text-xs text-ink-secondary dark:text-outline-soft">{tr.summary}</p>
-                <pre className="p-2.5 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/70 dark:border-outline/20 font-mono text-[11px] text-ink dark:text-surface-lowest whitespace-pre-wrap">
-                  {tr.lines.join('\n')}
-                </pre>
+          <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+            {loading ? (
+              <div className="space-y-2.5 animate-pulse py-4">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="h-24 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/60" />
+                ))}
               </div>
-            ))}
+            ) : visibleTraces.length === 0 ? (
+              <div className="py-10 text-center text-xs font-mono text-ink-muted">暂无匹配的群聊识别轨迹</div>
+            ) : (
+              visibleTraces.map((tr) => (
+                <div
+                  key={tr.id}
+                  className="p-4 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <EditorialTag label={tr.id} accent={tr.flagged ? 'crimson' : 'primary'} />
+                      <strong className="text-xs text-ink dark:text-surface-lowest">{tr.group}</strong>
+                      <span className="font-mono text-[10px] text-ink-muted">{tr.time}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRawText(tr.lines.join('\n'));
+                        setTab('editor');
+                        store.pushToast(`已将 ${tr.id} 载入试跑标注器`, 'ok');
+                      }}
+                      className="px-3 py-1 rounded-sm bg-primary text-on-primary text-[11px] font-bold"
+                    >
+                      载入标注器
+                    </button>
+                  </div>
+                  <p className="text-xs text-ink-secondary dark:text-outline-soft">{tr.summary}</p>
+                  <pre className="p-2.5 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/70 dark:border-outline/20 font-mono text-[11px] text-ink dark:text-surface-lowest whitespace-pre-wrap max-h-40 overflow-y-auto">
+                    {tr.lines.join('\n')}
+                  </pre>
+                </div>
+              ))
+            )}
           </div>
         </ChamferCard>
       )}
@@ -375,24 +390,34 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ store }) => {
               一键评测全部样本
             </button>
           </div>
-          <div className="space-y-2.5">
-            {store.trainingSamples.map((s) => (
-              <div
-                key={s.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 text-xs"
-              >
-                <div>
-                  <span className="font-mono text-primary font-bold mr-2">{s.id}</span>
-                  <strong className="text-ink dark:text-surface-lowest">{s.title}</strong>
-                  <div className="font-mono text-[10.5px] text-ink-muted mt-0.5">
-                    kind={s.kind} · subject={s.subject} · beneficiary={s.beneficiary} · activity={s.activity}
-                  </div>
-                </div>
-                <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm bg-emerald-soft text-emerald">
-                  PASS
-                </span>
+          <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
+            {loading ? (
+              <div className="space-y-2 animate-pulse py-4">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="h-14 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/60" />
+                ))}
               </div>
-            ))}
+            ) : store.trainingSamples.length === 0 ? (
+              <div className="py-10 text-center text-xs font-mono text-ink-muted">暂无人工标注样本</div>
+            ) : (
+              store.trainingSamples.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 text-xs"
+                >
+                  <div>
+                    <span className="font-mono text-primary font-bold mr-2">{s.id}</span>
+                    <strong className="text-ink dark:text-surface-lowest">{s.title}</strong>
+                    <div className="font-mono text-[10.5px] text-ink-muted mt-0.5">
+                      kind={s.kind} · subject={s.subject} · beneficiary={s.beneficiary} · activity={s.activity}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm bg-emerald-soft text-emerald">
+                    PASS
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </ChamferCard>
       )}

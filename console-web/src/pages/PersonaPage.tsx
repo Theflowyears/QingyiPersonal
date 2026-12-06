@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronUp, Plus, Send, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, PageBanner, SectionHeader } from '../components/SanctumDecor';
 
@@ -10,6 +10,12 @@ export interface PersonaPageProps {
 
 export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [affCollapsed, setAffCollapsed] = useState(false);
+  const [affSearch, setAffSearch] = useState('');
+  const [soulCollapsed, setSoulCollapsed] = useState(false);
+  const [pmSearch, setPmSearch] = useState('');
+  const [pmVisibleLimit, setPmVisibleLimit] = useState(60);
+
   const [mode, setMode] = useState<'whale' | 'generic'>(store.personaMode.mode);
   const [displayName, setDisplayName] = useState(store.personaMode.displayName);
   const [triggers, setTriggers] = useState(store.personaMode.triggers);
@@ -18,13 +24,13 @@ export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
   const [bubbles, setBubbles] = useState(Number(store.controlSettings.bubbles ?? 2));
   const [delayMs, setDelayMs] = useState(Number(store.controlSettings.delay_ms ?? 650));
 
-  React.useEffect(() => {
+  useEffect(() => {
     setMode(store.personaMode.mode);
     setDisplayName(store.personaMode.displayName);
     setTriggers(store.personaMode.triggers);
   }, [store.personaMode]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (store.controlSettings.reply_chars != null) setReplyChars(Number(store.controlSettings.reply_chars));
     if (store.controlSettings.reply_tokens != null) setReplyTokens(Number(store.controlSettings.reply_tokens));
     if (store.controlSettings.bubbles != null) setBubbles(Number(store.controlSettings.bubbles));
@@ -41,6 +47,35 @@ export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
   const memFields = Object.keys(store.personaMemories);
   const [pmTab, setPmTab] = useState<string>(memFields[0] || '喜欢');
   const [pmNew, setPmNew] = useState('');
+
+  useEffect(() => {
+    if (memFields.length > 0 && !memFields.includes(pmTab)) {
+      setPmTab(memFields[0]);
+    }
+  }, [memFields, pmTab]);
+
+  useEffect(() => {
+    setPmVisibleLimit(60);
+  }, [pmTab, pmSearch]);
+
+  const filteredAffections = useMemo(() => {
+    const q = affSearch.trim().toLowerCase();
+    if (!q) return store.affections;
+    return store.affections.filter(
+      (r) =>
+        r.nick.toLowerCase().includes(q) ||
+        r.uid.toLowerCase().includes(q) ||
+        r.memo.toLowerCase().includes(q),
+    );
+  }, [store.affections, affSearch]);
+
+  const currentTabItems = useMemo(() => {
+    const list = store.personaMemories[pmTab] || [];
+    const q = pmSearch.trim().toLowerCase();
+    return list
+      .map((text, idx) => ({ text, idx }))
+      .filter((item) => !q || item.text.toLowerCase().includes(q));
+  }, [store.personaMemories, pmTab, pmSearch]);
 
   const handleBumpAffection = () => {
     const uid = afUid.trim();
@@ -117,8 +152,8 @@ export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
                 PERSONA DOSSIER // 06
               </div>
               <div className="flex items-baseline gap-2.5 mt-2">
-                <span className="text-3xl font-bold">清漪</span>
-                <span className="font-serif italic text-xl text-on-primary/90">Qingyi</span>
+                <span className="text-3xl font-bold">{store.botName}</span>
+                <span className="font-serif italic text-xl text-on-primary/90">Continuum</span>
               </div>
               <div className="font-mono text-[10.5px] tracking-widest text-on-primary/85 mt-1">
                 ✦✦✦✦✦✦ · CONTINUUM
@@ -281,61 +316,89 @@ export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
-                好感度矩阵 · AFFECTION (-50 ~ +100)
+                好感度矩阵 · AFFECTION (-50 ~ +100) · {store.affections.length} 位
               </h3>
               <p className="text-xs text-ink-muted mt-0.5">只影响对话语气温和度，单次限幅 ±5</p>
             </div>
-            <Link
-              to="/qingyi?pane=shadow"
-              className="font-mono text-xs font-semibold text-primary hover:underline"
-            >
-              查看影子准入 →
-            </Link>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian">
+                <Search className="w-3.5 h-3.5 text-ink-muted" />
+                <input
+                  type="search"
+                  value={affSearch}
+                  onChange={(e) => setAffSearch(e.target.value)}
+                  placeholder="搜昵称 / QQ…"
+                  className="bg-transparent text-xs text-ink dark:text-surface-lowest focus:outline-none w-28"
+                />
+              </div>
+              <Link
+                to="/qingyi?pane=shadow"
+                className="font-mono text-xs font-semibold text-primary hover:underline"
+              >
+                查看影子准入 →
+              </Link>
+              <button
+                type="button"
+                onClick={() => setAffCollapsed((c) => !c)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm border border-outline-soft dark:border-outline/40 text-xs font-semibold text-ink-secondary hover:border-primary hover:text-primary"
+              >
+                {affCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                <span>{affCollapsed ? '展开' : '折叠'}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="space-y-2.5">
-            {store.affections.map((r) => {
-              const barPct = Math.max(4, Math.min(100, Math.round(((r.score + 50) / 150) * 100)));
-              return (
-                <div
-                  key={r.uid}
-                  className="p-3.5 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-primary/15 dark:border-outline/25 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-7 h-7 rounded-sm bg-primary text-on-primary font-bold text-xs flex items-center justify-center shrink-0">
-                        {r.nick.slice(0, 1)}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <strong className="text-xs text-ink dark:text-surface-lowest">{r.nick}</strong>
-                          <span className="font-mono text-[10px] text-ink-muted">{r.uid}</span>
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-primary-soft text-primary font-semibold">
-                            {r.tier}
+          {!affCollapsed ? (
+            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+              {!store.initialLoaded ? (
+                <div className="py-8 text-center font-mono text-xs text-ink-muted">正在加载好感度数据…</div>
+              ) : filteredAffections.length === 0 ? (
+                <div className="py-8 text-center font-mono text-xs text-ink-muted">暂无匹配的好感度记录</div>
+              ) : (
+                filteredAffections.map((r) => {
+                  const barPct = Math.max(4, Math.min(100, Math.round(((r.score + 50) / 150) * 100)));
+                  return (
+                    <div
+                      key={r.uid}
+                      className="p-3.5 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-primary/15 dark:border-outline/25 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-7 h-7 rounded-sm bg-primary text-on-primary font-bold text-xs flex items-center justify-center shrink-0">
+                            {r.nick.slice(0, 1)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <strong className="text-xs text-ink dark:text-surface-lowest">{r.nick}</strong>
+                              <span className="font-mono text-[10px] text-ink-muted">{r.uid}</span>
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-primary-soft text-primary font-semibold">
+                                {r.tier}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-ink-secondary dark:text-outline-soft mt-0.5 truncate">
+                              「{r.memo}」
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono shrink-0">
+                          <span className="text-[10.5px] text-ink-muted">{r.lastText}</span>
+                          <span className="text-base font-bold text-primary dark:text-secondary-bright">
+                            {r.score > 0 ? `+${r.score}` : r.score}
                           </span>
                         </div>
-                        <div className="text-[11px] text-ink-secondary dark:text-outline-soft mt-0.5 truncate">
-                          「{r.memo}」
-                        </div>
+                      </div>
+                      <div className="h-1 bg-surface-mid dark:bg-obsidian-soft rounded-sm overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-primary to-secondary-bright"
+                          style={{ width: `${barPct}%` }}
+                        />
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 font-mono shrink-0">
-                      <span className="text-[10.5px] text-ink-muted">{r.lastText}</span>
-                      <span className="text-base font-bold text-primary dark:text-secondary-bright">
-                        {r.score > 0 ? `+${r.score}` : r.score}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="h-1 bg-surface-mid dark:bg-obsidian-soft rounded-sm overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-primary to-secondary-bright"
-                      style={{ width: `${barPct}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })
+              )}
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-outline-soft/70 dark:border-outline/25">
             <input
@@ -481,64 +544,114 @@ export const PersonaPage: React.FC<PersonaPageProps> = ({ store }) => {
         </div>
       </section>
 
-      {/* 03 Soul Memory & Exploring */}
+      {/* 03 Soul Memory & Exploring (Fixed Height + Scroll + Search + Collapse) */}
       <section id="sec-mem" className="space-y-4">
-        <SectionHeader index="03" title="人格记忆与自主探索" enCode="SOUL EDITOR" />
-        <ChamferCard className="p-5 space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            {memFields.map((field) => (
-              <button
-                key={field}
-                type="button"
-                onClick={() => setPmTab(field)}
-                className={`px-3 py-1 rounded-sm font-mono text-xs font-semibold border transition-colors ${
-                  pmTab === field
-                    ? 'bg-primary text-on-primary border-primary'
-                    : 'bg-surface-low dark:bg-obsidian border-outline-soft dark:border-outline/40 text-ink-secondary'
-                }`}
-              >
-                {field} ({(store.personaMemories[field] || []).length})
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-2">
-            {(store.personaMemories[pmTab] || []).map((item, idx) => (
-              <div
-                key={`${pmTab}-${idx}`}
-                className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 text-xs"
-              >
-                <span className="text-ink dark:text-surface-lowest">{item}</span>
-                <button
-                  type="button"
-                  onClick={() => void store.mutatePersonaMemory(pmTab, 'remove', { index: idx })}
-                  className="text-ink-muted hover:text-crimson shrink-0"
-                  aria-label="删除记忆条"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={pmNew}
-              onChange={(e) => setPmNew(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddMemory()}
-              placeholder={`为「${pmTab}」写入一条新记忆…`}
-              className="flex-1 px-3 py-2 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-xs text-ink dark:text-surface-lowest"
-            />
+        <SectionHeader
+          index="03"
+          title="人格记忆与自主探索"
+          enCode="SOUL EDITOR"
+          right={
             <button
               type="button"
-              onClick={handleAddMemory}
-              className="px-4 py-2 rounded-sm bg-primary text-on-primary text-xs font-bold"
+              onClick={() => setSoulCollapsed((c) => !c)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm border border-primary/20 dark:border-outline/40 sanctum-glass text-xs font-semibold text-ink-secondary hover:border-primary hover:text-primary"
             >
-              添加
+              {soulCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              <span>{soulCollapsed ? '展开人格记忆' : '折叠面板'}</span>
             </button>
-          </div>
-        </ChamferCard>
+          }
+        />
+        {!soulCollapsed ? (
+          <ChamferCard className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {memFields.map((field) => (
+                  <button
+                    key={field}
+                    type="button"
+                    onClick={() => setPmTab(field)}
+                    className={`px-3 py-1 rounded-sm font-mono text-xs font-semibold border transition-colors ${
+                      pmTab === field
+                        ? 'bg-primary text-on-primary border-primary'
+                        : 'bg-surface-low dark:bg-obsidian border-outline-soft dark:border-outline/40 text-ink-secondary'
+                    }`}
+                  >
+                    {field} ({(store.personaMemories[field] || []).length})
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian">
+                <Search className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                <input
+                  type="search"
+                  value={pmSearch}
+                  onChange={(e) => setPmSearch(e.target.value)}
+                  placeholder={`在「${pmTab}」中检索…`}
+                  className="bg-transparent text-xs text-ink dark:text-surface-lowest focus:outline-none w-40"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              {!store.initialLoaded ? (
+                <div className="py-10 text-center font-mono text-xs text-ink-muted">正在加载人格记忆库…</div>
+              ) : currentTabItems.length === 0 ? (
+                <div className="py-10 text-center font-mono text-xs text-ink-muted">当前分类暂无匹配记忆</div>
+              ) : (
+                <>
+                  {currentTabItems.slice(0, pmVisibleLimit).map((item) => (
+                    <div
+                      key={`${pmTab}-${item.idx}`}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-surface-low dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 text-xs"
+                    >
+                      <span className="text-ink dark:text-surface-lowest break-words min-w-0">
+                        <span className="font-mono text-[10px] text-ink-muted mr-2">#{item.idx + 1}</span>
+                        {item.text}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void store.mutatePersonaMemory(pmTab, 'remove', { index: item.idx })}
+                        className="text-ink-muted hover:text-crimson shrink-0"
+                        aria-label="删除记忆条"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {currentTabItems.length > pmVisibleLimit ? (
+                    <div className="pt-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setPmVisibleLimit((n) => n + 80)}
+                        className="px-4 py-1.5 rounded-sm border border-primary/25 bg-primary-soft/60 text-primary font-mono text-xs font-semibold hover:bg-primary hover:text-on-primary transition-colors"
+                      >
+                        加载更多（当前已显 {pmVisibleLimit} / 共 {currentTabItems.length} 条）
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+
+            <div className="flex gap-2 pt-2 border-t border-outline-soft/70 dark:border-outline/25">
+              <input
+                type="text"
+                value={pmNew}
+                onChange={(e) => setPmNew(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddMemory()}
+                placeholder={`为「${pmTab}」写入一条新记忆…`}
+                className="flex-1 px-3 py-2 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-xs text-ink dark:text-surface-lowest"
+              />
+              <button
+                type="button"
+                onClick={handleAddMemory}
+                className="px-4 py-2 rounded-sm bg-primary text-on-primary text-xs font-bold"
+              >
+                添加
+              </button>
+            </div>
+          </ChamferCard>
+        ) : null}
       </section>
     </div>
   );

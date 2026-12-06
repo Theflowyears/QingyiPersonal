@@ -43,7 +43,9 @@ const SHORTCUT_ICONS: Record<string, React.ComponentType<{ className?: string }>
 export const OverviewPage: React.FC<OverviewPageProps> = ({ store }) => {
   const boot = getBootConfig();
   const [billRaw, setBillRaw] = useState(
-    '2026-12-06\n大模型推理 · qwen3.8-flash\n输入（命中缓存 74%）: 742.1K tokens\n输出: 48.2K tokens\n费用: ¥0.42',
+    boot.production
+      ? ''
+      : '2026-12-06\n大模型推理 · qwen3.8-flash\n输入（命中缓存 74%）: 742.1K tokens\n输出: 48.2K tokens\n费用: ¥0.42',
   );
   const [billSummary, setBillSummary] = useState<string | null>(null);
   const [billBusy, setBillBusy] = useState(false);
@@ -154,7 +156,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ store }) => {
               <div className="flex items-center gap-2.5 flex-wrap mb-4">
                 <EditorialTag label="INSTANCE // ACTIVE" accent="crimson" />
                 <span className="font-mono text-[10.5px] tracking-[0.14em] text-primary dark:text-secondary-bright font-semibold">
-                  EPOCH #{store.nodes[0]?.epoch ?? 4092}
+                  {store.cluster.available ? `${store.cluster.state} · EPOCH #${store.cluster.epoch}` : 'SYNCING…'}
                 </span>
               </div>
 
@@ -305,8 +307,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ store }) => {
         </div>
       </section>
 
-      {/* 02 // Multi-Node Cluster Topology & Arbitration Deck */}
-      <ClusterTopologyDeck nodes={store.nodes} onProbe={store.runClusterProbe} />
+      {/* 02 // Real 3-Node HA Cluster Topology & Arbitration Deck */}
+      <ClusterTopologyDeck
+        cluster={store.cluster}
+        loading={!store.initialLoaded}
+        onProbe={() => void store.runClusterProbe()}
+      />
 
       {/* 03 // Workspace Quick-Launch Matrix */}
       <section aria-label="工作区快捷入口">

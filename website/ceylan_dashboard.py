@@ -1263,6 +1263,123 @@ def install(app, namespace):
             return False
         return 0 <= age < 120 and transport.get("mode") == "native" and transport.get("online") is True
 
+    @app.route("/admin/api/bot/cluster/status", methods=["GET"])
+    def api_cluster_status():
+        """Read-only 3-node HA topology snapshot (HK Primary, US Standby, AU Arbiter)."""
+        if not session.get("ceylan_admin"):
+            return jsonify({"error": "unauthorized", "need_login": True}), 401
+        now = time.time()
+        candidates = []
+        env_obs = os.getenv("HA_OBSERVATION_FILE", "").strip()
+        if env_obs:
+            candidates.append(Path(env_obs))
+        candidates.extend([
+            Path("/opt/qingyi-ha/agent_hk_last.json"),
+            Path("/opt/qingyi-ha/agent_us_last.json"),
+        ])
+        envelope = None
+        source_file = ""
+        for cand in candidates:
+            try:
+                if cand.is_file():
+                    envelope = json.loads(cand.read_text(encoding="utf-8"))
+                    source_file = cand.name
+                    break
+            except Exception:
+                continue
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("resp"), dict):
+            return jsonify({"ok": True, "available": False, "nodes": [], "server_time": now})
+        resp = envelope.get("resp") or {}
+        st = resp.get("state") or {}
+        hk = st.get("hk") or {}
+        us = st.get("us") or {}
+        au = st.get("au") or {}
+        owner = str(st.get("owner") or "hk")
+        epoch = int(st.get("epoch") or 0)
+        ha_state = str(st.get("state") or "UNKNOWN")
+        maintenance = bool(st.get("maintenance"))
+        hk_age = int(max(0, now - float(hk.get("ts") or 0))) if hk.get("ts") else None
+        us_age = int(max(0, now - float(us.get("ts") or 0))) if us.get("ts") else None
+        au_ts = au.get("last_probe_ts") or au.get("ts") or envelope.get("ts")
+        au_age = int(max(0, now - float(au_ts))) if au_ts else None
+        sync_age = int(max(0, float(us.get("sync_age_sec")))) if us.get("sync_age_sec") is not None else None
+        sync_dbs = int(us.get("sync_db_count") or 0)
+        hk_probe_ok = bool(au.get("hk_probe_ok")) or (au.get("hk_probe_status") == 200)
+        hk_ok = bool(hk.get("qqbot_active") and hk.get("web_ok") and (hk_age is None or hk_age < 120))
+        us_ok = bool(us.get("standby_ready") and (us_age is None or us_age < 120))
+        au_ok = bool((resp.get("ok") is not False) and hk_probe_ok and (au_age is None or au_age < 120))
+        nodes = [
+            {
+                "id": "HK",
+                "name": "香港主节点",
+                "region": "Hong Kong · 47.76.145.48",
+                "role": "PRIMARY" if owner == "hk" else "STANDBY",
+                "roleZh": "主节点" if owner == "hk" else "降级备机",
+                "online": hk_ok,
+                "statusLabel": "ACTIVE" if (hk_ok and owner == "hk") else ("ONLINE" if hk_ok else "DEGRADED"),
+                "heartbeatAgeSec": hk_age,
+                "epoch": epoch,
+                "metrics": [
+                    {"label": "主服务 qqbot", "value": "运行中" if hk.get("qqbot_active") else "停止", "ok": bool(hk.get("qqbot_active"))},
+                    {"label": "NapCat 网关", "value": "在线" if hk.get("napcat_up") else "离线", "ok": bool(hk.get("napcat_up"))},
+                    {"label": "Web 控制台", "value": "HTTP 200" if hk.get("web_ok") else "异常", "ok": bool(hk.get("web_ok"))},
+                ],
+                "showHostBars": True,
+            },
+            {
+                "id": "US",
+                "name": "美国硅谷热备",
+                "region": "Silicon Valley · 43.110.50.85",
+                "role": "PRIMARY" if owner == "us" else "STANDBY",
+                "roleZh": "接管主跑" if owner == "us" else "热备待命",
+                "online": us_ok,
+                "statusLabel": "READY" if us_ok else "WARN",
+                "heartbeatAgeSec": us_age,
+                "epoch": epoch,
+                "metrics": [
+                    {"label": "灾备就绪态", "value": "已校验就绪" if us.get("standby_ready") else "未就绪", "ok": bool(us.get("standby_ready"))},
+                    {"label": "数据库同步", "value": f"{sync_dbs} / {sync_dbs} DBs" if sync_dbs else "同步中", "ok": sync_dbs > 0},
+                    {"label": "最近同步距今", "value": f"{sync_age // 60} 分钟前" if sync_age is not None else "-", "ok": sync_age is not None and sync_age < 10800},
+                    {"label": "防双活隔离", "value": "待机关闭" if not us.get("qqbot_active") else "运行中", "ok": owner == "us" or not us.get("qqbot_active")},
+                ],
+                "showHostBars": False,
+            },
+            {
+                "id": "AU",
+                "name": "AWS 悉尼仲裁",
+                "region": "Sydney · 16.176.171.212",
+                "role": "ARBITER",
+                "roleZh": "仲裁节点",
+                "online": au_ok,
+                "statusLabel": "MAINT" if maintenance else ("QUORUM" if au_ok else "OFFLINE"),
+                "heartbeatAgeSec": au_age,
+                "epoch": epoch,
+                "metrics": [
+                    {"label": "集群仲裁态", "value": ha_state, "ok": ha_state in ("ACTIVE_HK", "ACTIVE_US")},
+                    {"label": "公网主动探活", "value": f"HTTPS {au.get('hk_probe_status') or '-'}" if hk_probe_ok else "探活失败", "ok": hk_probe_ok},
+                    {"label": "连续失败计数", "value": f"{int(au.get('au_probe_fails') or 0)} 次", "ok": int(au.get("au_probe_fails") or 0) == 0},
+                    {"label": "维护锁定", "value": "已开启" if maintenance else "正常监控", "ok": not maintenance},
+                ],
+                "showHostBars": False,
+            },
+        ]
+        return jsonify({
+            "ok": True,
+            "available": True,
+            "source": source_file,
+            "owner": owner,
+            "state": ha_state,
+            "epoch": epoch,
+            "maintenance": maintenance,
+            "sync_age_sec": sync_age,
+            "sync_db_count": sync_dbs,
+            "hk_probe_status": au.get("hk_probe_status"),
+            "online_count": sum(1 for n in nodes if n["online"]),
+            "total_count": len(nodes),
+            "nodes": nodes,
+            "server_time": now,
+        })
+
     @app.route("/admin/api/bot/transport/status", methods=["GET"])
     def api_transport_status():
         """OneBot 传输层 + 独立直连通道实时状态。"""

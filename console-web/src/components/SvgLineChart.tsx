@@ -6,19 +6,36 @@ export interface SvgLineChartProps {
 }
 
 export const SvgLineChart: React.FC<SvgLineChartProps> = ({ labels, values }) => {
-  const width = 760;
-  const height = 220;
-  const padL = 44;
-  const padR = 24;
-  const padT = 28;
-  const padB = 34;
-  const innerW = width - padL - padR;
+  if (values.length === 0) {
+    return (
+      <div className="h-[240px] flex items-center justify-center font-mono text-xs text-ink-muted">
+        暂无趋势数据
+      </div>
+    );
+  }
+
+  const width = 1120;
+  const height = 270;
+  const padL = 62;
+  const padR = 36;
+  const padT = 34;
+  const padB = 38;
+  const plotX0 = padL + 44;
+  const plotX1 = width - padR - 24;
+  const plotW = plotX1 - plotX0;
   const innerH = height - padT - padB;
+
   const maxVal = Math.max(...values, 1);
-  const axisTop = Math.ceil((maxVal * 1.15) / 20) * 20;
+  const rawStep = maxVal / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(rawStep, 1))));
+  const niceStep = Math.ceil(rawStep / mag) * mag;
+  const axisTop = Math.max(niceStep * 4, Math.ceil(maxVal * 1.12));
 
   const points = values.map((v, idx) => {
-    const x = padL + (values.length === 1 ? innerW / 2 : (innerW * idx) / (values.length - 1));
+    const x =
+      values.length === 1
+        ? plotX0 + plotW / 2
+        : plotX0 + (plotW * idx) / (values.length - 1);
     const y = padT + innerH - (v / axisTop) * innerH;
     return { x, y, v, label: labels[idx] ?? '' };
   });
@@ -32,9 +49,10 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({ labels, values }) =>
     })
     .join(' ');
 
+  const baselineY = (padT + innerH).toFixed(1);
   const areaPath =
     points.length > 0
-      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padT + innerH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padT + innerH).toFixed(1)} Z`
+      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${baselineY} L ${points[0].x.toFixed(1)} ${baselineY} Z`
       : '';
 
   const peakVal = Math.max(...values);
@@ -43,7 +61,7 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({ labels, values }) =>
     <div className="w-full overflow-x-auto">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full min-w-[440px] h-[220px]"
+        className="w-full h-auto min-w-[560px] block"
         role="img"
         aria-label="近七日访问趋势折线图"
       >
@@ -54,6 +72,7 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({ labels, values }) =>
           </linearGradient>
         </defs>
 
+        {/* Horizontal dashed grid lines + Y-axis labels */}
         {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
           const y = padT + innerH * (1 - ratio);
           const val = Math.round(axisTop * ratio);
@@ -65,68 +84,83 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({ labels, values }) =>
                 x2={width - padR}
                 y2={y}
                 className="stroke-outline-soft dark:stroke-outline/30"
-                strokeDasharray="3 5"
-                strokeWidth="1"
+                strokeDasharray={ratio === 0 ? undefined : '4 6'}
+                strokeWidth={ratio === 0 ? '1.2' : '1'}
               />
               <text
-                x={padL - 8}
-                y={y + 3}
+                x={padL - 12}
+                y={y + 4}
                 textAnchor="end"
-                className="fill-ink-muted font-mono text-[10px]"
+                className="fill-ink-muted font-mono text-[11px]"
               >
-                {val}
+                {val.toLocaleString()}
               </text>
             </g>
           );
         })}
+
+        {/* Vertical subtle reference markers per date */}
+        {points.map((p) => (
+          <line
+            key={`v-${p.label}`}
+            x1={p.x}
+            y1={padT}
+            x2={p.x}
+            y2={padT + innerH}
+            className="stroke-primary/8 dark:stroke-outline/15"
+            strokeDasharray="2 5"
+            strokeWidth="1"
+          />
+        ))}
 
         <path d={areaPath} fill="url(#sanctumAreaGrad)" />
         <path
           d={linePath}
           fill="none"
           className="stroke-primary dark:stroke-secondary-bright"
-          strokeWidth="2.4"
+          strokeWidth="2.6"
           strokeLinecap="round"
         />
 
         {points.map((p) => {
-          const isPeak = p.v === peakVal;
+          const isPeak = p.v === peakVal && peakVal > 0;
+          const labelY = Math.max(16, p.y - 14);
           return (
             <g key={p.label}>
               {isPeak ? (
                 <circle
                   cx={p.x}
                   cy={p.y}
-                  r="9"
+                  r="10"
                   className="fill-primary/15 dark:fill-secondary-bright/20"
                 />
               ) : null}
               <circle
                 cx={p.x}
                 cy={p.y}
-                r={isPeak ? 4.5 : 3.5}
+                r={isPeak ? 5 : 4}
                 className={
                   isPeak
                     ? 'fill-primary stroke-surface-lowest dark:fill-secondary-bright'
                     : 'fill-surface-lowest stroke-primary dark:fill-obsidian dark:stroke-secondary-bright'
                 }
-                strokeWidth="2"
+                strokeWidth="2.2"
               />
               <text
                 x={p.x}
-                y={p.y - 11}
+                y={labelY}
                 textAnchor="middle"
-                className={`font-mono text-[10.5px] font-semibold ${
+                className={`font-mono text-[12px] font-bold ${
                   isPeak ? 'fill-primary dark:fill-secondary-bright' : 'fill-ink dark:fill-surface-lowest'
                 }`}
               >
-                {p.v}
+                {p.v.toLocaleString()}
               </text>
               <text
                 x={p.x}
-                y={height - 10}
+                y={height - 12}
                 textAnchor="middle"
-                className="fill-ink-muted font-mono text-[10px]"
+                className="fill-ink-muted font-mono text-[11px]"
               >
                 {p.label}
               </text>

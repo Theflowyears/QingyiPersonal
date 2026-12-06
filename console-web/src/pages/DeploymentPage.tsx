@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Download } from 'lucide-react';
-import { apiDownloadBlob, apiFetch } from '../api/client';
+import { apiDownloadBlob, apiFetch, getBootConfig } from '../api/client';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, PageBanner } from '../components/SanctumDecor';
 
@@ -10,13 +10,14 @@ export interface DeploymentPageProps {
 }
 
 export const DeploymentPage: React.FC<DeploymentPageProps> = ({ store }) => {
+  const isProd = getBootConfig().production;
   const [mode, setMode] = useState<'local' | 'single' | 'pair' | 'quorum'>('quorum');
   const [role, setRole] = useState<'primary' | 'standby' | 'arbiter'>('primary');
-  const [peerHost, setPeerHost] = useState('sz-02.internal:8443');
-  const [envLabel, setEnvLabel] = useState('Windows · Python 3.14 / Node 25');
-  const [bootLabel, setBootLabel] = useState('本机启动器已拉起后台');
-  const [savedPlan, setSavedPlan] = useState('三节点仲裁演练 · 主节点 (HK-01)');
-  const [obsLabel, setObsLabel] = useState('近期记录 · 3 秒前 · 主节点 · 代次 #4092');
+  const [peerHost, setPeerHost] = useState(isProd ? '' : '43.110.50.85');
+  const [envLabel, setEnvLabel] = useState(isProd ? '正在读取…' : 'Linux');
+  const [bootLabel, setBootLabel] = useState(isProd ? '正在读取…' : 'systemd 运行中');
+  const [savedPlan, setSavedPlan] = useState(isProd ? '正在读取…' : '三节点仲裁 · 主节点');
+  const [obsLabel, setObsLabel] = useState(isProd ? '正在读取…' : '近期记录');
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -131,9 +132,13 @@ export const DeploymentPage: React.FC<DeploymentPageProps> = ({ store }) => {
               ))}
             </dl>
           </div>
-          <div className="p-3 rounded-sm bg-obsidian text-surface-lowest flex items-center justify-between text-[10.5px] font-mono">
-            <span className="text-primary-soft tracking-wider">QUORUM EPOCH</span>
-            <span>#4092 · 3/3 ALIVE</span>
+          <div className="p-3 rounded-sm bg-gradient-to-r from-[#eaf2ff] to-[#f6f9ff] dark:bg-obsidian border border-primary/20 text-ink dark:text-surface-lowest flex items-center justify-between text-[10.5px] font-mono">
+            <span className="text-primary font-bold tracking-wider">QUORUM EPOCH</span>
+            <span className="font-bold">
+              {store.cluster.available
+                ? `#${store.cluster.epoch} · ${store.cluster.onlineCount}/${store.cluster.totalCount} ALIVE`
+                : '同步集群状态中…'}
+            </span>
           </div>
         </ChamferCard>
 

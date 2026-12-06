@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, Play, RefreshCw, ShieldCheck } from 'lucide-react';
-import { apiFetch } from '../api/client';
+import { ChevronDown, ChevronUp, Download, Play, RefreshCw, ShieldCheck } from 'lucide-react';
+import { apiFetch, getBootConfig } from '../api/client';
 import { EMOTION_SHADOW_DATA, QINGYI_STAGES, QINGYI_TABS, type QingyiStage } from '../data/mockData';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, EmotionRadar, PageBanner } from '../components/SanctumDecor';
@@ -11,23 +11,28 @@ export interface QingyiPageProps {
 }
 
 export const QingyiPage: React.FC<QingyiPageProps> = ({ store }) => {
+  const isProd = getBootConfig().production;
+  const [loading, setLoading] = useState(isProd);
+  const [collapsedStages, setCollapsedStages] = useState<Record<string, boolean>>({});
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<string>(searchParams.get('pane') || 'overview');
   const [filter, setFilter] = useState<string>('all');
-  const [stages, setStages] = useState<QingyiStage[]>([...QINGYI_STAGES]);
-  const [preflightCount, setPreflightCount] = useState(18);
-  const [preflightTotal, setPreflightTotal] = useState(20);
+  const [stages, setStages] = useState<QingyiStage[]>(isProd ? [] : [...QINGYI_STAGES]);
+  const [preflightCount, setPreflightCount] = useState(isProd ? 0 : 18);
+  const [preflightTotal, setPreflightTotal] = useState(isProd ? 0 : 20);
   const [latestRunId, setLatestRunId] = useState<string>('');
-  const [nextReadyCount, setNextReadyCount] = useState(2);
+  const [nextReadyCount, setNextReadyCount] = useState(isProd ? 0 : 2);
   const [controlTone, setControlTone] = useState('observe_only');
-  const [controlReason, setControlReason] = useState('常规观察阶段，仅记录情感影子与校准样本');
+  const [controlReason, setControlReason] = useState('');
   const [shadowDims, setShadowDims] = useState<
     Array<{ key: string; label: string; value: string; pct: number; tip: string }>
-  >([...EMOTION_SHADOW_DATA.dimensions]);
+  >(isProd ? [] : [...EMOTION_SHADOW_DATA.dimensions]);
   const [shadowGates, setShadowGates] = useState<
     Array<{ name: string; now: string; status: string; ok: boolean }>
-  >([...EMOTION_SHADOW_DATA.calibration]);
-  const [shadowSummary, setShadowSummary] = useState<string>(EMOTION_SHADOW_DATA.summary);
+  >(isProd ? [] : [...EMOTION_SHADOW_DATA.calibration]);
+  const [shadowSummary, setShadowSummary] = useState<string>(
+    isProd ? '正在读取情感影子实时读数…' : EMOTION_SHADOW_DATA.summary,
+  );
 
   useEffect(() => {
     const pane = searchParams.get('pane');
@@ -129,6 +134,7 @@ export const QingyiPage: React.FC<QingyiPageProps> = ({ store }) => {
       store.setEmotionAuthorized(active);
       setControlTone(active ? (s3Res.value.mode === 'direct' ? 'full_shadow' : 'gentle_bias') : 'observe_only');
     }
+    setLoading(false);
   }, [store.backendLive]);
 
   useEffect(() => {
@@ -333,59 +339,82 @@ export const QingyiPage: React.FC<QingyiPageProps> = ({ store }) => {
                 ))}
               </div>
 
-              {filteredStages.map((stage) => (
-                <ChamferCard key={stage.id} crosshair className="p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div className="flex items-center gap-2.5">
-                      <EditorialTag label={stage.id} accent="primary" />
-                      <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
-                        {stage.title}
-                      </h3>
-                    </div>
-                    <span className="font-mono text-xs text-ink-muted">
-                      DONE {stage.done}/{stage.total} · READY {stage.ready}
-                    </span>
-                  </div>
-                  <p className="text-xs text-ink-secondary dark:text-outline-soft mb-3">
-                    {stage.note}
-                  </p>
-                  <div className="space-y-2">
-                    {stage.tasks.length === 0 ? (
-                      <div className="py-4 text-center font-mono text-xs text-ink-muted bg-surface-low/60 dark:bg-obsidian rounded-sm">
-                        当前筛选下无条目
-                      </div>
-                    ) : (
-                      stage.tasks.map((task) => (
-                        <div
-                          key={task.id}
-                          className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-outline-soft/70 dark:border-outline/25"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-ink dark:text-surface-lowest">
-                              <span className="font-mono text-primary dark:text-secondary-bright mr-2">
-                                {task.id}
-                              </span>
-                              {task.title}
-                            </div>
-                            <div className="text-[11px] text-ink-muted mt-0.5">{task.detail}</div>
-                          </div>
-                          <span
-                            className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm whitespace-nowrap ${
-                              task.status === 'pass'
-                                ? 'bg-emerald-soft text-emerald'
-                                : task.status === 'blocked'
-                                ? 'bg-crimson-soft text-crimson'
-                                : 'bg-primary-soft text-primary'
-                            }`}
-                          >
-                            {task.tag}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
+              {loading && filteredStages.length === 0 ? (
+                <ChamferCard className="p-8 text-center font-mono text-xs text-ink-muted">
+                  正在加载阶段验收任务清单…
                 </ChamferCard>
-              ))}
+              ) : (
+                filteredStages.map((stage) => {
+                  const isCollapsed = Boolean(collapsedStages[stage.id]);
+                  return (
+                    <ChamferCard key={stage.id} crosshair className="p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2.5">
+                          <EditorialTag label={stage.id} accent="primary" />
+                          <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
+                            {stage.title}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs text-ink-muted">
+                            DONE {stage.done}/{stage.total} · READY {stage.ready}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedStages((prev) => ({ ...prev, [stage.id]: !prev[stage.id] }))
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm border border-outline-soft dark:border-outline/40 text-[11px] font-semibold text-ink-secondary hover:border-primary"
+                          >
+                            {isCollapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+                            <span>{isCollapsed ? '展开' : '折叠'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-ink-secondary dark:text-outline-soft mb-3">
+                        {stage.note}
+                      </p>
+                      {!isCollapsed ? (
+                        <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                          {stage.tasks.length === 0 ? (
+                            <div className="py-4 text-center font-mono text-xs text-ink-muted bg-surface-low/60 dark:bg-obsidian rounded-sm">
+                              当前筛选下无条目
+                            </div>
+                          ) : (
+                            stage.tasks.map((task) => (
+                              <div
+                                key={task.id}
+                                className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-outline-soft/70 dark:border-outline/25"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-ink dark:text-surface-lowest">
+                                    <span className="font-mono text-primary dark:text-secondary-bright mr-2">
+                                      {task.id}
+                                    </span>
+                                    {task.title}
+                                  </div>
+                                  <div className="text-[11px] text-ink-muted mt-0.5">{task.detail}</div>
+                                </div>
+                                <span
+                                  className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm whitespace-nowrap ${
+                                    task.status === 'pass'
+                                      ? 'bg-emerald-soft text-emerald'
+                                      : task.status === 'blocked'
+                                      ? 'bg-crimson-soft text-crimson'
+                                      : 'bg-primary-soft text-primary'
+                                  }`}
+                                >
+                                  {task.tag}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      ) : null}
+                    </ChamferCard>
+                  );
+                })
+              )}
             </div>
           )}
 

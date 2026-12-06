@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
-import { apiFetch } from '../api/client';
+import { apiFetch, getBootConfig } from '../api/client';
 import { STYLE_BOOKS, STYLE_TOOLS } from '../data/mockData';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, EditorialTag, PageBanner, SectionHeader } from '../components/SanctumDecor';
@@ -23,15 +23,15 @@ interface ToolRow {
 }
 
 export const StylePage: React.FC<StylePageProps> = ({ store }) => {
-  const [books, setBooks] = useState<BookRow[]>([...STYLE_BOOKS]);
-  const [tools, setTools] = useState<ToolRow[]>([...STYLE_TOOLS]);
-  const [selectedBook, setSelectedBook] = useState<string>(STYLE_BOOKS[0].key);
+  const isProd = getBootConfig().production;
+  const [loading, setLoading] = useState(isProd);
+  const [books, setBooks] = useState<BookRow[]>(isProd ? [] : [...STYLE_BOOKS]);
+  const [tools, setTools] = useState<ToolRow[]>(isProd ? [] : [...STYLE_TOOLS]);
+  const [selectedBook, setSelectedBook] = useState<string>(isProd ? '' : STYLE_BOOKS[0].key);
   const [humanLevel, setHumanLevel] = useState<number>(3);
-  const [toolPick, setToolPick] = useState<string>(STYLE_TOOLS[0].id);
-  const [toolQuery, setToolQuery] = useState('帮我查一下今天香港的天气和晚霞指数');
-  const [toolOut, setToolOut] = useState<string>(
-    '[SEARCH · 214ms] 香港今日多云微风，气温 22°C，傍晚云层透光率高，适合看晚霞。',
-  );
+  const [toolPick, setToolPick] = useState<string>(isProd ? '' : STYLE_TOOLS[0].id);
+  const [toolQuery, setToolQuery] = useState('');
+  const [toolOut, setToolOut] = useState<string>(isProd ? '选择工具并输入测试内容，点击「试跑」查看真实返回。' : '[SEARCH · 214ms] 示例工具回执。');
   const [toolBusy, setToolBusy] = useState(false);
   const [promptScope, setPromptScope] = useState<'group' | 'dm'>('group');
   const [promptSnapshot, setPromptSnapshot] = useState<string>('');
@@ -39,8 +39,12 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
   const humanLabels = ['', '1 极简惜字', '2 偏安静', '3 自然平衡', '4 活泼健谈', '5 话痨模式'];
 
   useEffect(() => {
-    if (!store.backendLive) return;
+    if (!store.backendLive) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
+    setLoading(true);
     Promise.allSettled([
       apiFetch<{ default_book?: string; books?: Array<{ key: string; name: string; attrs?: string[] }> }>('/admin/api/bot/style'),
       apiFetch<{ talk_level?: number }>('/admin/api/bot/human'),
@@ -49,7 +53,7 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
       if (cancelled) return;
       if (stRes.status === 'fulfilled' && stRes.value) {
         if (stRes.value.default_book) setSelectedBook(stRes.value.default_book);
-        if (Array.isArray(stRes.value.books) && stRes.value.books.length > 0) {
+        if (Array.isArray(stRes.value.books)) {
           setBooks(
             stRes.value.books.map((b) => ({
               key: b.key,
@@ -62,7 +66,7 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
       if (huRes.status === 'fulfilled' && huRes.value?.talk_level) {
         setHumanLevel(Number(huRes.value.talk_level));
       }
-      if (tlRes.status === 'fulfilled' && Array.isArray(tlRes.value?.tools) && tlRes.value.tools.length > 0) {
+      if (tlRes.status === 'fulfilled' && Array.isArray(tlRes.value?.tools)) {
         const mapped = tlRes.value.tools.map((t) => ({
           id: t.key,
           name: t.name,
@@ -70,8 +74,9 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
           desc: t.desc,
         }));
         setTools(mapped);
-        setToolPick(mapped[0].id);
+        if (mapped.length > 0) setToolPick(mapped[0].id);
       }
+      setLoading(false);
     });
     return () => {
       cancelled = true;
@@ -182,30 +187,36 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
               <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
                 参考指纹书单 · REFERENCE BOOKS
               </h3>
-              <div className="space-y-2">
-                {books.map((b) => {
-                  const on = selectedBook === b.key;
-                  return (
-                    <button
-                      key={b.key}
-                      type="button"
-                      onClick={() => void handleSelectBook(b)}
-                      className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-sm border text-left transition-all ${
-                        on
-                          ? 'bg-primary text-on-primary border-primary shadow-monolith'
-                          : 'bg-surface-low dark:bg-obsidian border-primary/15 dark:border-outline/25 text-ink dark:text-surface-lowest hover:border-primary/50'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <span className="font-mono text-[10px] font-bold mr-2 opacity-85">{b.key}</span>
-                        <span className="text-xs font-bold">{b.name}</span>
-                      </div>
-                      <span className={`font-mono text-[10px] shrink-0 ${on ? 'text-on-primary/80' : 'text-ink-muted'}`}>
-                        {b.author}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                {loading ? (
+                  <div className="py-8 text-center font-mono text-xs text-ink-muted">正在加载文风书单…</div>
+                ) : books.length === 0 ? (
+                  <div className="py-8 text-center font-mono text-xs text-ink-muted">暂未配置文风参考书单</div>
+                ) : (
+                  books.map((b) => {
+                    const on = selectedBook === b.key;
+                    return (
+                      <button
+                        key={b.key}
+                        type="button"
+                        onClick={() => void handleSelectBook(b)}
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-sm border text-left transition-all ${
+                          on
+                            ? 'bg-primary text-on-primary border-primary shadow-monolith'
+                            : 'bg-surface-low dark:bg-obsidian border-primary/15 dark:border-outline/25 text-ink dark:text-surface-lowest hover:border-primary/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono text-[10px] font-bold mr-2 opacity-85">{b.key}</span>
+                          <span className="text-xs font-bold">{b.name}</span>
+                        </div>
+                        <span className={`font-mono text-[10px] shrink-0 ${on ? 'text-on-primary/80' : 'text-ink-muted'}`}>
+                          {b.author}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
             <div className="font-mono text-[10px] text-ink-muted pt-2 border-t border-primary/10">

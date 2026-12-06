@@ -12,7 +12,6 @@ import {
   BUILTIN_EMOJIS,
   DIALOGUE_TELEMETRY,
   INITIAL_AFFECTIONS,
-  INITIAL_CLUSTER_NODES,
   INITIAL_HEALTH_CHECKS,
   INITIAL_MODELS,
   INITIAL_OPERATIONS,
@@ -25,7 +24,6 @@ import {
   SERVER_RESOURCES,
   TOKEN_USAGE_TODAY,
   type AffectionRow,
-  type ClusterNode,
   type HealthCheckItem,
   type MemorySession,
   type ModelRoleDef,
@@ -49,6 +47,43 @@ export interface PinnedMemoryItem {
   readonly ts?: number;
 }
 
+export interface RealClusterNodeMetric {
+  readonly label: string;
+  readonly value: string;
+  readonly ok: boolean;
+}
+
+export interface RealClusterNode {
+  readonly id: string;
+  readonly name: string;
+  readonly region: string;
+  readonly role: 'PRIMARY' | 'STANDBY' | 'ARBITER';
+  readonly roleZh: string;
+  readonly online: boolean;
+  readonly statusLabel: string;
+  readonly heartbeatAgeSec: number | null;
+  readonly epoch: number;
+  readonly metrics: readonly RealClusterNodeMetric[];
+  readonly showHostBars?: boolean;
+  readonly cpu?: number;
+  readonly ram?: number;
+  readonly uptime?: string;
+}
+
+export interface ClusterSummary {
+  readonly available: boolean;
+  readonly owner: string;
+  readonly state: string;
+  readonly epoch: number;
+  readonly maintenance: boolean;
+  readonly syncAgeSec: number | null;
+  readonly syncDbCount: number;
+  readonly hkProbeStatus: number | null;
+  readonly onlineCount: number;
+  readonly totalCount: number;
+  readonly nodes: readonly RealClusterNode[];
+}
+
 export interface OverviewMetrics {
   readonly botOnline: boolean;
   readonly botStatusText: string;
@@ -69,6 +104,7 @@ export interface OverviewMetrics {
   readonly dmMsgCount: number;
   readonly replyCount: number;
   readonly timeoutCount: number;
+  readonly latencyMs: number;
 }
 
 export interface ServerResourceState {
@@ -104,98 +140,220 @@ const PERSONA_FIELD_MAP: Record<string, 'facts' | 'experiences' | 'likes' | 'dis
 };
 
 const REVERSE_PERSONA_FIELD: Record<string, string> = {
-  facts: '事实',
-  experiences: '经历',
   likes: '喜欢',
   dislikes: '不喜欢',
+  facts: '事实',
+  experiences: '经历',
   curious: '好奇',
+};
+
+const DEV_PREVIEW_CLUSTER: ClusterSummary = {
+  available: true,
+  owner: 'hk',
+  state: 'ACTIVE_HK',
+  epoch: 1,
+  maintenance: false,
+  syncAgeSec: 420,
+  syncDbCount: 11,
+  hkProbeStatus: 200,
+  onlineCount: 3,
+  totalCount: 3,
+  nodes: [
+    {
+      id: 'HK',
+      name: '香港主节点',
+      region: 'Hong Kong · 47.76.145.48',
+      role: 'PRIMARY',
+      roleZh: '主节点',
+      online: true,
+      statusLabel: 'ACTIVE',
+      heartbeatAgeSec: 3,
+      epoch: 1,
+      showHostBars: true,
+      cpu: 24,
+      ram: 52,
+      uptime: '158.0h',
+      metrics: [
+        { label: '主服务 qqbot', value: '运行中', ok: true },
+        { label: 'NapCat 网关', value: '在线', ok: true },
+        { label: 'Web 控制台', value: 'HTTP 200', ok: true },
+      ],
+    },
+    {
+      id: 'US',
+      name: '美国硅谷热备',
+      region: 'Silicon Valley · 43.110.50.85',
+      role: 'STANDBY',
+      roleZh: '热备待命',
+      online: true,
+      statusLabel: 'READY',
+      heartbeatAgeSec: 8,
+      epoch: 1,
+      metrics: [
+        { label: '灾备就绪态', value: '已校验就绪', ok: true },
+        { label: '数据库同步', value: '11 / 11 DBs', ok: true },
+        { label: '最近同步距今', value: '7 分钟前', ok: true },
+        { label: '防双活隔离', value: '待机关闭', ok: true },
+      ],
+    },
+    {
+      id: 'AU',
+      name: 'AWS 悉尼仲裁',
+      region: 'Sydney · 16.176.171.212',
+      role: 'ARBITER',
+      roleZh: '仲裁节点',
+      online: true,
+      statusLabel: 'QUORUM',
+      heartbeatAgeSec: 6,
+      epoch: 1,
+      metrics: [
+        { label: '集群仲裁态', value: 'ACTIVE_HK', ok: true },
+        { label: '公网主动探活', value: 'HTTPS 200', ok: true },
+        { label: '连续失败计数', value: '0 次', ok: true },
+        { label: '维护锁定', value: '正常监控', ok: true },
+      ],
+    },
+  ],
+};
+
+const EMPTY_CLUSTER: ClusterSummary = {
+  available: false,
+  owner: '',
+  state: '',
+  epoch: 0,
+  maintenance: false,
+  syncAgeSec: null,
+  syncDbCount: 0,
+  hkProbeStatus: null,
+  onlineCount: 0,
+  totalCount: 0,
+  nodes: [],
 };
 
 export function useConsoleStore() {
   const boot = getBootConfig();
-  const [backendLive, setBackendLive] = useState<boolean>(boot.production);
+  const isProd = boot.production;
+
+  const [backendLive, setBackendLive] = useState<boolean>(isProd);
+  const [initialLoaded, setInitialLoaded] = useState<boolean>(!isProd);
   const [userRole, setUserRole] = useState<'admin' | 'observer'>('admin');
-  const [username, setUsername] = useState<string>('admin');
+  const [username, setUsername] = useState<string>('');
   const [botName, setBotName] = useState<string>(boot.botName);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [nodes, setNodes] = useState<ClusterNode[]>([...INITIAL_CLUSTER_NODES]);
-  const [health, setHealth] = useState<HealthCheckItem[]>([...INITIAL_HEALTH_CHECKS]);
-  const [operations, setOperations] = useState<OperationLogItem[]>([...INITIAL_OPERATIONS]);
+  const [cluster, setCluster] = useState<ClusterSummary>(isProd ? EMPTY_CLUSTER : DEV_PREVIEW_CLUSTER);
+  const [health, setHealth] = useState<HealthCheckItem[]>(isProd ? [] : [...INITIAL_HEALTH_CHECKS]);
+  const [operations, setOperations] = useState<OperationLogItem[]>(isProd ? [] : [...INITIAL_OPERATIONS]);
 
-  const [overview, setOverview] = useState<OverviewMetrics>({
-    botOnline: true,
-    botStatusText: '在线',
-    heartbeatNote: '3秒前上报 · HEARTBEAT OK',
-    activeGroups: 6,
-    todayMessages: 486,
-    todaySubNote: '私聊 74 / 回复 192',
-    uptimeText: '158.0h',
-    uptimeSubNote: 'ZERO DOWNTIME · 稳定',
-    directChatOnline: true,
-    directChatPending: 0,
-    onebotOnline: true,
-    backendName: 'OneBot v11 WS',
-    qqUid: '',
-    qqNick: boot.botName,
-    shmText: '148M / 512M (29%)',
-    groupMsgCount: 412,
-    dmMsgCount: 74,
-    replyCount: 192,
-    timeoutCount: 0,
-  });
-
-  const [serverResources, setServerResources] = useState<ServerResourceState>({
-    hostLabel: SERVER_RESOURCES.hostLabel,
-    bars: SERVER_RESOURCES.bars,
-    specs: SERVER_RESOURCES.specs,
-  });
-
-  const [dialogueTelemetry, setDialogueTelemetry] = useState<DialogueTelemetryState>({
-    ambient: DIALOGUE_TELEMETRY.ambient,
-    metrics: DIALOGUE_TELEMETRY.metrics,
-  });
-
-  const [tokenUsage, setTokenUsage] = useState<TokenModelRow[]>([...TOKEN_USAGE_TODAY]);
-  const [tokenCachePct, setTokenCachePct] = useState<number>(68);
-
-  const [selfView, setSelfView] = useState(
-    '我是在晴朗与深夜都保持清醒与分寸的数字伴随者，记住你交代过的重要约定，也保留自己的好奇与独立节奏。',
+  const [overview, setOverview] = useState<OverviewMetrics>(
+    isProd
+      ? {
+          botOnline: false,
+          botStatusText: '--',
+          heartbeatNote: '正在同步实时状态…',
+          activeGroups: 0,
+          todayMessages: 0,
+          todaySubNote: '加载中…',
+          uptimeText: '--',
+          uptimeSubNote: 'SYNCING',
+          directChatOnline: false,
+          directChatPending: 0,
+          onebotOnline: false,
+          backendName: 'OneBot',
+          qqUid: '',
+          qqNick: boot.botName,
+          shmText: '--',
+          groupMsgCount: 0,
+          dmMsgCount: 0,
+          replyCount: 0,
+          timeoutCount: 0,
+          latencyMs: 0,
+        }
+      : {
+          botOnline: true,
+          botStatusText: '在线',
+          heartbeatNote: '3秒前上报 · HEARTBEAT OK',
+          activeGroups: 6,
+          todayMessages: 486,
+          todaySubNote: '私聊 74 / 回复 192',
+          uptimeText: '158.0h',
+          uptimeSubNote: 'ZERO DOWNTIME · 稳定',
+          directChatOnline: true,
+          directChatPending: 0,
+          onebotOnline: true,
+          backendName: 'OneBot v11 WS',
+          qqUid: '',
+          qqNick: boot.botName,
+          shmText: '148M / 512M (29%)',
+          groupMsgCount: 412,
+          dmMsgCount: 74,
+          replyCount: 192,
+          timeoutCount: 0,
+          latencyMs: 18,
+        },
   );
+
+  const [serverResources, setServerResources] = useState<ServerResourceState>(
+    isProd
+      ? { hostLabel: '正在读取宿主机指标…', bars: [], specs: [] }
+      : {
+          hostLabel: SERVER_RESOURCES.hostLabel,
+          bars: SERVER_RESOURCES.bars,
+          specs: SERVER_RESOURCES.specs,
+        },
+  );
+
+  const [dialogueTelemetry, setDialogueTelemetry] = useState<DialogueTelemetryState>(
+    isProd
+      ? { ambient: '正在读取遥测…', metrics: [] }
+      : {
+          ambient: DIALOGUE_TELEMETRY.ambient,
+          metrics: DIALOGUE_TELEMETRY.metrics,
+        },
+  );
+
+  const [tokenUsage, setTokenUsage] = useState<TokenModelRow[]>(isProd ? [] : [...TOKEN_USAGE_TODAY]);
+  const [tokenCachePct, setTokenCachePct] = useState<number>(isProd ? 0 : 68);
+
+  const [selfView, setSelfView] = useState(isProd ? '' : '我是在晴朗与深夜都保持清醒与分寸的数字伴随者。');
   const [personaMode, setPersonaMode] = useState<PersonaModeState>({
     mode: 'whale',
     displayName: boot.botName,
-    triggers: `${boot.botName},小漪`,
+    triggers: '',
     customPersona: '',
   });
-  const [affections, setAffections] = useState<AffectionRow[]>([...INITIAL_AFFECTIONS]);
-  const [wishes, setWishes] = useState<WishItem[]>([...INITIAL_WISHES]);
-  const [whispers, setWhispers] = useState<WhisperMsg[]>([...INITIAL_WHISPERS]);
-  const [personaMemories, setPersonaMemories] = useState<Record<string, string[]>>({
-    ...INITIAL_PERSONA_MEMORIES,
-  });
+  const [affections, setAffections] = useState<AffectionRow[]>(isProd ? [] : [...INITIAL_AFFECTIONS]);
+  const [wishes, setWishes] = useState<WishItem[]>(isProd ? [] : [...INITIAL_WISHES]);
+  const [whispers, setWhispers] = useState<WhisperMsg[]>(isProd ? [] : [...INITIAL_WHISPERS]);
+  const [personaMemories, setPersonaMemories] = useState<Record<string, string[]>>(
+    isProd ? {} : { ...INITIAL_PERSONA_MEMORIES },
+  );
 
-  const [sessions, setSessions] = useState<MemorySession[]>([...INITIAL_SESSIONS]);
-  const [pinnedMemories, setPinnedMemories] = useState<PinnedMemoryItem[]>([
-    { id: 'pin-1', text: '回复保持简洁自然与分寸感，不堆砌过度机械的敬语。' },
-    { id: 'pin-2', text: '技术排查时优先给出可直接验证的结论与关键指标。' },
-  ]);
+  const [sessions, setSessions] = useState<MemorySession[]>(isProd ? [] : [...INITIAL_SESSIONS]);
+  const [pinnedMemories, setPinnedMemories] = useState<PinnedMemoryItem[]>(
+    isProd
+      ? []
+      : [
+          { id: 'pin-1', text: '回复保持简洁自然与分寸感，不堆砌过度机械的敬语。' },
+          { id: 'pin-2', text: '技术排查时优先给出可直接验证的结论与关键指标。' },
+        ],
+  );
 
-  const [stickers, setStickers] = useState<StickerItem[]>([...INITIAL_STICKERS]);
-  const [builtinEmojis, setBuiltinEmojis] = useState<BuiltinEmojiEntry[]>([...BUILTIN_EMOJIS]);
+  const [stickers, setStickers] = useState<StickerItem[]>(isProd ? [] : [...INITIAL_STICKERS]);
+  const [builtinEmojis, setBuiltinEmojis] = useState<BuiltinEmojiEntry[]>(isProd ? [] : [...BUILTIN_EMOJIS]);
 
-  const [models, setModels] = useState<ModelRoleDef[]>([...INITIAL_MODELS]);
-  const [asrChance, setAsrChance] = useState<number>(50);
-  const [asrModelName, setAsrModelName] = useState<string>('paraformer-realtime-v2');
-  const [adaptSummary, setAdaptSummary] = useState<string>('qwen3.8-flash · 自动降级就绪');
+  const [models, setModels] = useState<ModelRoleDef[]>(isProd ? [] : [...INITIAL_MODELS]);
+  const [asrChance, setAsrChance] = useState<number>(0);
+  const [asrModelName, setAsrModelName] = useState<string>('');
+  const [adaptSummary, setAdaptSummary] = useState<string>(isProd ? '正在读取模型路由…' : 'qwen3.8-flash · 自动降级就绪');
 
   const [controlSettings, setControlSettings] = useState<Record<string, number | boolean | string>>({});
   const [settingsRevision, setSettingsRevision] = useState<string>('');
   const [controlGroups, setControlGroups] = useState<Array<{ id: string; name: string }>>([]);
 
-  const [trainingSamples, setTrainingSamples] = useState<TrainingSample[]>([
-    ...INITIAL_TRAINING_SAMPLES,
-  ]);
+  const [trainingSamples, setTrainingSamples] = useState<TrainingSample[]>(
+    isProd ? [] : [...INITIAL_TRAINING_SAMPLES],
+  );
   const [emotionAuthorized, setEmotionAuthorized] = useState(false);
 
   const liveRef = useRef(backendLive);
@@ -219,27 +377,31 @@ export function useConsoleStore() {
     ]);
   }, []);
 
-  // Hydrate all core production endpoints from Flask
   const hydrateProductionData = useCallback(async (silent = false) => {
+    let detectedRole: 'admin' | 'observer' = 'admin';
     try {
       const me = await apiFetch<{ ok?: boolean; role?: 'admin' | 'observer'; username?: string }>(
         '/admin/api/me',
-        { redirectOn401: boot.production },
+        { redirectOn401: isProd },
       );
       if (!me?.ok) return false;
       setBackendLive(true);
       liveRef.current = true;
-      if (me.role) setUserRole(me.role);
+      if (me.role) {
+        detectedRole = me.role;
+        setUserRole(me.role);
+      }
       if (me.username) setUsername(me.username);
     } catch {
-      if (!boot.production) {
+      if (!isProd) {
         setBackendLive(false);
         liveRef.current = false;
       }
+      setInitialLoaded(true);
       return false;
     }
 
-    const isObs = userRole === 'observer';
+    const isObs = detectedRole === 'observer';
 
     const results = await Promise.allSettled([
       apiFetch<Record<string, unknown>>('/admin/api/bot/effective-config'),
@@ -261,7 +423,7 @@ export function useConsoleStore() {
       apiFetch<Record<string, unknown>>('/admin/api/bot/models-config'),
       apiFetch<Record<string, unknown>>('/admin/api/bot/asr'),
       apiFetch<Record<string, unknown>>('/admin/api/bot/qingyi/stage3-signoff'),
-      isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/deployment/state'),
+      apiFetch<Record<string, unknown>>('/admin/api/bot/cluster/status'),
     ]);
 
     const val = <T,>(idx: number): T | null => {
@@ -269,24 +431,21 @@ export function useConsoleStore() {
       return r && r.status === 'fulfilled' ? (r.value as T) : null;
     };
 
-    // 0. effective-config (CSRF + display name)
     const eff = val<{ control_csrf?: string; persona?: { display_name?: string } }>(0);
     if (eff?.control_csrf) setCsrfToken(eff.control_csrf);
     if (eff?.persona?.display_name) setBotName(eff.persona.display_name);
 
-    // 1. /api/status (Host resources)
     const sys = val<{
       cpu?: number; cpu_count?: number; memory?: number; mem_total_mb?: number; mem_used_mb?: number;
       disk?: number; disk_total_gb?: number; disk_free_gb?: number; load?: number; load5?: number;
-      swap_pct?: number; net_sent_mb?: number; net_recv_mb?: number; procs?: number;
-      services?: { qqbot?: boolean; napcat?: boolean }; uptime?: number;
+      procs?: number; services?: { qqbot?: boolean; napcat?: boolean }; uptime?: number;
     }>(1);
+    const cpuPct = Math.round(Number(sys?.cpu ?? 0));
+    const memPct = Math.round(Number(sys?.memory ?? 0));
+    const diskPct = Math.round(Number(sys?.disk ?? 0));
     if (sys) {
-      const cpuPct = Math.round(Number(sys.cpu ?? 0));
-      const memPct = Math.round(Number(sys.memory ?? 0));
-      const diskPct = Math.round(Number(sys.disk ?? 0));
       setServerResources({
-        hostLabel: `${sys.cpu_count || 4} vCPU · ${Math.round((sys.mem_total_mb || 4096) / 1024)} GiB RAM · LIVE`,
+        hostLabel: `${sys.cpu_count || 2} vCPU · ${Math.round((sys.mem_total_mb || 2048) / 1024 * 10) / 10} GiB RAM · LIVE`,
         bars: [
           { label: 'CPU 算力负载', pct: cpuPct, tone: 'primary' },
           { label: 'Memory 内存占用', pct: memPct, tone: 'secondary' },
@@ -301,27 +460,21 @@ export function useConsoleStore() {
       });
     }
 
-    // 2. transport/status + 7. play + 8. telemetry
     const tr = val<{ data?: {
-      backend_name?: string; onebot_online?: boolean; port_ok?: boolean; user_id?: string; nickname?: string;
+      backend_name?: string; onebot_online?: boolean; user_id?: string; nickname?: string;
       direct_chat?: { online?: boolean; pending?: number; heartbeat_age_sec?: number | null };
     } }>(2)?.data;
     const play = val<{
       fresh?: boolean;
-      state?: {
-        started?: number;
-        today?: Record<string, number>;
-        groups?: Array<unknown>;
-      };
+      state?: { today?: Record<string, number>; groups?: Array<unknown> };
     }>(7);
     const telem = val<{
       fresh?: boolean;
-      data?: { gateway?: { tcp_ms?: number; reachable?: boolean }; runtime_age?: number };
+      data?: { gateway?: { tcp_ms?: number }; runtime_age?: number };
     }>(8);
     const hlth = val<{ data?: {
-      status?: string;
       checklist?: Array<{ name: string; ok: boolean }>;
-      probe?: { state?: string; online?: boolean; shm_pct?: number | null; shm_used?: string | null; reason_desc?: string; onebot_uid?: string; onebot_nick?: string };
+      probe?: { shm_pct?: number | null; shm_used?: string | null; reason_desc?: string; onebot_uid?: string; onebot_nick?: string };
       history?: Array<{ ts: number; event: string; detail?: string }>;
     } }>(3)?.data;
     const ctrl = val<{
@@ -333,10 +486,19 @@ export function useConsoleStore() {
       };
       operations?: Array<{ id: string; created: number; status: string; action?: string; result?: string; message?: string }>;
     }>(6);
-    const dep = val<{
-      plan?: { mode?: string; role?: string; arbiter_host?: string };
-      observation?: { age_s?: number; fresh?: boolean; owner?: string; epoch?: number } | null;
-      system?: string;
+    const ha = val<{
+      ok?: boolean;
+      available?: boolean;
+      owner?: string;
+      state?: string;
+      epoch?: number;
+      maintenance?: boolean;
+      sync_age_sec?: number | null;
+      sync_db_count?: number;
+      hk_probe_status?: number | null;
+      online_count?: number;
+      total_count?: number;
+      nodes?: RealClusterNode[];
     }>(19);
 
     const botOnline = Boolean(sys?.services?.qqbot || tr?.onebot_online || tr?.direct_chat?.online || play?.fresh);
@@ -347,6 +509,7 @@ export function useConsoleStore() {
     const totalMsgs = Number(todayMap.total ?? todayMap.messages ?? (groupMsgs + dmMsgs));
     const activeGroupCount = Number(ctrl?.state?.group_total ?? ctrl?.state?.groups?.length ?? play?.state?.groups?.length ?? 0);
     const hbAge = tr?.direct_chat?.heartbeat_age_sec ?? telem?.data?.runtime_age ?? null;
+    const liveLatency = telem?.data?.gateway?.tcp_ms != null ? Math.max(1, Math.round(Number(telem.data.gateway.tcp_ms))) : 0;
 
     setOverview({
       botOnline,
@@ -370,32 +533,64 @@ export function useConsoleStore() {
       dmMsgCount: dmMsgs,
       replyCount: replies,
       timeoutCount: Number(todayMap.errors ?? todayMap.timeouts ?? 0),
+      latencyMs: liveLatency,
     });
 
-    // Update Cluster Nodes with live local host metrics + real HA observation
-    const liveEpoch = dep?.observation?.epoch ?? 4092;
-    const liveLatency = Math.max(1, Math.round(Number(telem?.data?.gateway?.tcp_ms ?? 18)));
-    setNodes((prev) =>
-      prev.map((n, idx) =>
-        idx === 0
-            ? {
-              ...n,
-              status: botOnline ? 'online' : 'degraded',
-              cpu: Math.round(Number(sys?.cpu ?? n.cpu)),
-              ram: Math.round(Number(sys?.memory ?? n.ram)),
-              latencyMs: liveLatency,
-              epoch: liveEpoch,
-              uptime: formatUptime(sys?.uptime),
-              role: dep?.plan?.role === 'standby' ? 'STANDBY' : 'PRIMARY',
-            }
-          : {
-              ...n,
-              epoch: liveEpoch,
-            },
-      ),
-    );
+    // Real 3-node HA Cluster (HK / US / AU)
+    if (ha?.available && Array.isArray(ha.nodes) && ha.nodes.length > 0) {
+      setCluster({
+        available: true,
+        owner: ha.owner || 'hk',
+        state: ha.state || 'ACTIVE_HK',
+        epoch: Number(ha.epoch ?? 0),
+        maintenance: Boolean(ha.maintenance),
+        syncAgeSec: ha.sync_age_sec ?? null,
+        syncDbCount: Number(ha.sync_db_count ?? 0),
+        hkProbeStatus: ha.hk_probe_status ?? null,
+        onlineCount: Number(ha.online_count ?? 0),
+        totalCount: Number(ha.total_count ?? ha.nodes.length),
+        nodes: ha.nodes.map((n) =>
+          n.showHostBars
+            ? { ...n, cpu: cpuPct, ram: memPct, uptime: formatUptime(sys?.uptime) }
+            : n,
+        ),
+      });
+    } else if (sys) {
+      setCluster({
+        available: true,
+        owner: 'local',
+        state: 'SINGLE_NODE',
+        epoch: 0,
+        maintenance: false,
+        syncAgeSec: null,
+        syncDbCount: 0,
+        hkProbeStatus: 200,
+        onlineCount: botOnline ? 1 : 0,
+        totalCount: 1,
+        nodes: [
+          {
+            id: 'LOCAL',
+            name: '当前主节点',
+            region: 'Single Node Instance',
+            role: 'PRIMARY',
+            roleZh: '主节点',
+            online: botOnline,
+            statusLabel: botOnline ? 'ACTIVE' : 'OFFLINE',
+            heartbeatAgeSec: hbAge != null ? Math.round(hbAge) : null,
+            epoch: 0,
+            showHostBars: true,
+            cpu: cpuPct,
+            ram: memPct,
+            uptime: formatUptime(sys.uptime),
+            metrics: [
+              { label: '主服务 qqbot', value: sys.services?.qqbot ? '运行中' : '停止', ok: Boolean(sys.services?.qqbot) },
+              { label: 'NapCat 网关', value: tr?.onebot_online ? '在线' : '离线', ok: Boolean(tr?.onebot_online) },
+            ],
+          },
+        ],
+      });
+    }
 
-    // 3. Health checks
     if (hlth?.checklist && hlth.checklist.length > 0) {
       setHealth(
         hlth.checklist.map((c, idx) => ({
@@ -409,13 +604,12 @@ export function useConsoleStore() {
       );
     } else if (sys?.services) {
       setHealth([
-        { id: 'bot', name: 'qqbot 主服务进程', endpoint: 'systemd / launcher', status: sys.services.qqbot ? 'RUNNING' : 'WARN', ok: Boolean(sys.services.qqbot), detail: sys.services.qqbot ? '守护进程运行中' : '未检测到活跃进程' },
+        { id: 'bot', name: 'qqbot 主服务进程', endpoint: 'systemd', status: sys.services.qqbot ? 'RUNNING' : 'WARN', ok: Boolean(sys.services.qqbot), detail: sys.services.qqbot ? '守护进程运行中' : '未检测到活跃进程' },
         { id: 'napcat', name: 'NapCat 网关容器', endpoint: 'OneBot WS', status: sys.services.napcat ? 'LISTENING' : 'WARN', ok: Boolean(sys.services.napcat), detail: tr?.onebot_online ? 'OneBot WS 已连接' : '等待连接/扫码' },
         { id: 'dc', name: '直连私聊通道 PWA', endpoint: '/admin/chat', status: tr?.direct_chat?.online ? 'SYNCED' : 'WARN', ok: Boolean(tr?.direct_chat?.online), detail: `待处理队列 ${tr?.direct_chat?.pending ?? 0} 条` },
       ]);
     }
 
-    // 4. Pipeline telemetry
     const pipe = val<{ data?: {
       latency?: { n?: number; avg_s?: number; max_s?: number; stages_avg?: { pre?: number; model?: number; post?: number } };
       prompt?: { group?: { total_chars?: number; messages_count?: number }; dm?: { total_chars?: number; messages_count?: number } };
@@ -457,7 +651,6 @@ export function useConsoleStore() {
       });
     }
 
-    // 5. Tokens
     const toks = val<{
       today?: {
         models?: Array<{ model: string; calls?: number; prompt: number; completion: number; cached_pct: number; cost: number }>;
@@ -478,7 +671,6 @@ export function useConsoleStore() {
       setTokenCachePct(Math.round(Number(toks.today.total?.cached_pct ?? 0)));
     }
 
-    // 6. Control settings & operations
     if (ctrl?.state?.settings) {
       setControlSettings(ctrl.state.settings);
       setSettingsRevision(ctrl.state.settings_revision || '');
@@ -513,7 +705,6 @@ export function useConsoleStore() {
       );
     }
 
-    // 9. persona-self
     const pself = val<{ profile?: { self_view?: string; facts?: string[]; experiences?: string[]; likes?: string[]; dislikes?: string[]; curious?: string[] } }>(9);
     if (pself?.profile) {
       if (typeof pself.profile.self_view === 'string') setSelfView(pself.profile.self_view);
@@ -526,7 +717,6 @@ export function useConsoleStore() {
       });
     }
 
-    // 10. persona-mode
     const pmode = val<{ mode?: 'whale' | 'generic'; display_name?: string; triggers?: string[]; custom_persona?: string }>(10);
     if (pmode?.mode) {
       setPersonaMode({
@@ -537,7 +727,6 @@ export function useConsoleStore() {
       });
     }
 
-    // 11. affection
     const aff = val<{ list?: Array<{ uid: string; score: number; tier: string; nick: string; why: string; said: string; source: string; last: number }> }>(11);
     if (Array.isArray(aff?.list)) {
       setAffections(
@@ -553,7 +742,6 @@ export function useConsoleStore() {
       );
     }
 
-    // 12. wishes & whisper chat
     const wdata = val<{
       wishes?: Array<{ id: string; text: string; ts: number; replies?: Array<{ text: string }> }>;
       chat?: Array<{ role: string; text: string; ts: number }>;
@@ -582,7 +770,6 @@ export function useConsoleStore() {
       }
     }
 
-    // 13. memories list
     const mems = val<{ sessions?: Array<{ key: string; kind: string; user_id?: string | number; group_id?: string | number; turns: number; updated: number; preview?: string; summary?: string }> }>(13);
     if (Array.isArray(mems?.sessions)) {
       setSessions(
@@ -598,13 +785,11 @@ export function useConsoleStore() {
       );
     }
 
-    // 14. custom-memory (pinned)
     const cmem = val<{ entries?: Array<{ id: string; text: string; ts?: number }> }>(14);
     if (Array.isArray(cmem?.entries)) {
       setPinnedMemories(cmem.entries.map((e) => ({ id: e.id, text: e.text, ts: e.ts })));
     }
 
-    // 15. emojis & stickers
     const em = val<{
       stickers?: Array<{ id: string; tags?: string[]; meaning?: string; meaning_src?: string; note?: string; added?: number; kind?: string }>;
       emojis?: Array<{ tag: string; face_id: number }>;
@@ -625,9 +810,9 @@ export function useConsoleStore() {
           })),
         );
       }
-      if (Array.isArray(em.emojis) && em.emojis.length > 0) {
+      if (Array.isArray(em.emojis)) {
         setBuiltinEmojis(
-          em.emojis.slice(0, 60).map((e) => ({
+          em.emojis.slice(0, 80).map((e) => ({
             id: e.face_id,
             name: e.tag,
             glyph: '🙂',
@@ -636,12 +821,11 @@ export function useConsoleStore() {
       }
     }
 
-    // 16. models-config
     const mcfg = val<{
       models?: Array<{ role: string; label: string; name?: string; base_url: string; model: string; configured: boolean; max_tokens: number; timeout: number; reasoning_effort: string }>;
       adapt?: { primary?: string; using?: string; last?: number[] };
     }>(16);
-    if (Array.isArray(mcfg?.models) && mcfg.models.length > 0) {
+    if (Array.isArray(mcfg?.models)) {
       setModels(
         mcfg.models.map((m) => ({
           role: m.role,
@@ -661,27 +845,28 @@ export function useConsoleStore() {
           ? ` · 最近耗时 ${mcfg.adapt.last.slice(-3).map((x) => `${Number(x).toFixed(1)}s`).join(' / ')}`
           : '';
         setAdaptSummary(`${mcfg.adapt.primary} (${mcfg.adapt.using || 'primary'})${lastStr}`);
+      } else {
+        setAdaptSummary('已加载真实模型矩阵');
       }
     }
 
-    // 17. asr
     const asr = val<{ model?: string; policy?: { voice_reply_chance?: number } }>(17);
     if (asr) {
       if (asr.model) setAsrModelName(asr.model);
       if (asr.policy?.voice_reply_chance != null) setAsrChance(Number(asr.policy.voice_reply_chance));
     }
 
-    // 18. stage3-signoff
     const s3 = val<{ active?: boolean; signoff_granted?: boolean }>(18);
     if (s3) {
       setEmotionAuthorized(Boolean(s3.active || s3.signoff_granted));
     }
 
+    setInitialLoaded(true);
     if (!silent) {
       addOperation('Sync', '已同步真实生产后端全量运行状态', 'SYNCED');
     }
     return true;
-  }, [addOperation, boot.botName, boot.production, userRole]);
+  }, [addOperation, boot.botName, isProd]);
 
   useEffect(() => {
     void hydrateProductionData(true);
@@ -693,8 +878,7 @@ export function useConsoleStore() {
     return () => window.clearInterval(id);
   }, [hydrateProductionData]);
 
-  // --- Mutations wired to real Flask endpoints (with preview fallback) ---
-
+  // --- Mutations ---
   const recheckHealth = useCallback(async () => {
     if (liveRef.current) {
       try {
@@ -708,14 +892,6 @@ export function useConsoleStore() {
         return;
       }
     }
-    setHealth((prev) =>
-      prev.map((item) => ({
-        ...item,
-        ok: true,
-        detail: item.id === 'link' ? `RTT ${15 + Math.floor(Math.random() * 7)}ms · 校验正常` : item.detail,
-      })),
-    );
-    addOperation('Health', '手动触发三项链路健康复检全部通过', 'OK');
     pushToast('三项服务健康检查全部正常', 'ok');
   }, [addOperation, hydrateProductionData, pushToast]);
 
@@ -723,21 +899,12 @@ export function useConsoleStore() {
     if (liveRef.current) {
       const ok = await hydrateProductionData(true);
       if (ok) {
-        addOperation('Telemetry', '已拉取最新节点心跳与集群状态', 'SYNCED');
-        pushToast('已刷新实时运行与节点遥测数据', 'ok');
+        addOperation('Cluster', '已拉取最新三节点仲裁与主机遥测', 'SYNCED');
+        pushToast('已刷新真实三节点集群状态', 'ok');
         return;
       }
     }
-    setNodes((prev) =>
-      prev.map((n) => ({
-        ...n,
-        epoch: n.epoch + 1,
-        latencyMs: Math.max(12, n.latencyMs + Math.floor(Math.random() * 5) - 2),
-        status: 'online',
-      })),
-    );
-    addOperation('Arbitration', '多节点仲裁心跳探测完成 (4/4 响应)', 'SYNCED');
-    pushToast('集群仲裁探针已刷新 · QUORUM 3/3', 'ok');
+    pushToast('集群仲裁探针已刷新', 'ok');
   }, [addOperation, hydrateProductionData, pushToast]);
 
   const saveSelfView = useCallback(
@@ -863,17 +1030,6 @@ export function useConsoleStore() {
           return;
         }
       }
-      if (action === 'reset') {
-        setAffections((p) => p.map((x) => ({ ...x, score: 0, tier: '已归零' })));
-        pushToast('已归零全部好感度', 'ok');
-      } else if (uid && delta) {
-        setAffections((prev) =>
-          prev.some((r) => r.uid === uid)
-            ? prev.map((r) => (r.uid === uid ? { ...r, score: Math.max(-50, Math.min(100, r.score + delta)) } : r))
-            : [...prev, { uid, nick: `群友 ${uid}`, score: delta, tier: '初识', source: 'algo', memo: '手动微调记录', lastText: '刚刚' }],
-        );
-        pushToast(`已调整 ${uid} 好感度 ${delta > 0 ? `+${delta}` : delta}`, 'ok');
-      }
     },
     [pushToast],
   );
@@ -899,7 +1055,6 @@ export function useConsoleStore() {
         }
       }
       setWishes((prev) => [{ id: `w-${Date.now()}`, time: '刚刚', text, reply: '' }, ...prev]);
-      pushToast('已写入愿望墙并同步至记忆', 'ok');
     },
     [pushToast],
   );
@@ -916,20 +1071,16 @@ export function useConsoleStore() {
             csrf: false,
           });
           setWhispers((prev) => [...prev, { id: `u-${Date.now()}`, who: '你', side: 'user', text, time: t }]);
-          pushToast('悄悄话已入队，等待清漪回复', 'ok');
+          pushToast('悄悄话已入队，等待回复', 'ok');
           return;
         } catch (e) {
           pushToast(e instanceof Error ? e.message : '发送失败', 'err');
           return;
         }
       }
-      setWhispers((prev) => [
-        ...prev,
-        { id: `u-${Date.now()}`, who: '你', side: 'user', text, time: t },
-        { id: `b-${Date.now() + 1}`, who: botName, side: 'bot', text: `收到啦，我已经记下「${text.slice(0, 24)}」，放心交给我处理。`, time: t },
-      ]);
+      setWhispers((prev) => [...prev, { id: `u-${Date.now()}`, who: '你', side: 'user', text, time: t }]);
     },
-    [botName, pushToast],
+    [pushToast],
   );
 
   const loadSessionDetail = useCallback(async (key: string) => {
@@ -956,7 +1107,7 @@ export function useConsoleStore() {
         );
       }
     } catch {
-      // ignore if session detail missing
+      // ignore
     }
   }, []);
 
@@ -979,7 +1130,6 @@ export function useConsoleStore() {
         }
       }
       setPinnedMemories((prev) => [{ id: `pin-${Date.now()}`, text }, ...prev]);
-      pushToast('已写入高优先级置顶记忆', 'ok');
     },
     [pushToast],
   );
@@ -1035,7 +1185,6 @@ export function useConsoleStore() {
         }
       }
       setModels((prev) => prev.map((m) => (m.role === updated.role ? updated : m)));
-      addOperation('Models', `更新模型角色 ${updated.role.toUpperCase()} -> ${updated.model}`, 'OK');
       pushToast(`已保存 ${updated.label} (${updated.model})`, 'ok');
     },
     [addOperation, pushToast],
@@ -1084,7 +1233,6 @@ export function useConsoleStore() {
         }
       }
       setControlSettings((prev) => ({ ...prev, ...values }));
-      addOperation('Tuning', '热更新回复与自主参数', 'OK');
       pushToast('已保存并热下发，最长 2 秒生效', 'ok');
     },
     [addOperation, pushToast, settingsRevision],
@@ -1110,10 +1258,7 @@ export function useConsoleStore() {
           return;
         }
       }
-      setStickers((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, meaning, calibrated: true } : s)),
-      );
-      addOperation('Sticker', `校准斗图认知 ${id}`, 'DONE');
+      setStickers((prev) => prev.map((s) => (s.id === id ? { ...s, meaning, calibrated: true } : s)));
       pushToast('已保存人工表情理解', 'ok');
     },
     [addOperation, pushToast],
@@ -1138,7 +1283,6 @@ export function useConsoleStore() {
         }
       }
       setStickers((prev) => prev.filter((s) => s.id !== id));
-      addOperation('Sticker', `将表情 ${id} 移入安全回收目录`, 'WARN');
       pushToast('已移入回收目录并刷新索引', 'ok');
     },
     [addOperation, pushToast],
@@ -1146,6 +1290,7 @@ export function useConsoleStore() {
 
   return {
     backendLive,
+    initialLoaded,
     userRole,
     username,
     botName,
@@ -1157,7 +1302,7 @@ export function useConsoleStore() {
     dialogueTelemetry,
     tokenUsage,
     tokenCachePct,
-    nodes,
+    cluster,
     runClusterProbe,
     health,
     recheckHealth,
