@@ -133,6 +133,11 @@ def _evaluate_worker():
             check("明确作品语境可检索",1,len(store.search("明日方舟 主人")))
             check("知识不冒充亲历",True,"社区设定参考" in wb.render_context(store.search("明日方舟 主人")))
         finally:
+            try:
+                import memory_sqlite
+                memory_sqlite.close_all()
+            except Exception:
+                pass
             for key,value in zip(("DATA_DIR","PERSONA_DATA_DIR"),old):
                 if value is None:os.environ.pop(key,None)
                 else:os.environ[key]=value

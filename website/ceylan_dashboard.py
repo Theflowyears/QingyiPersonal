@@ -997,36 +997,26 @@ def install(app, namespace):
 
         return jsonify(out)
 
-    def _custom_mem_path():
-        return Path(os.getenv("DATA_DIR", "./data")) / "memory" / "custom_memory.json"
+    def _ensure_bot_path():
+        import sys as _sys
+        _bd = str(Path(__file__).parent.parent / "bot")
+        if _bd not in _sys.path:
+            _sys.path.insert(0, _bd)
 
     def _load_custom_memory():
-        dd = _custom_mem_path()
+        _ensure_bot_path()
         try:
-            if dd.exists():
-                return (json.loads(dd.read_text(encoding="utf-8")) or {}).get("entries") or []
+            import custom_memory as _cm
+            return _cm.load()
         except Exception:
-            pass
-        return []
+            return []
 
     def _save_custom_memory(entries):
-        import safe_store as _ss_cm
-        dd = _custom_mem_path()
-        dd.parent.mkdir(parents=True, exist_ok=True)
-        clean = []
-        for it in entries or []:
-            txt = str((it or {}).get("text") or "").strip()
-            if not txt:
-                continue
-            clean.append({
-                "id": str((it or {}).get("id") or secrets.token_hex(4)),
-                "text": txt[:300],
-                "ts": float((it or {}).get("ts") or time.time()),
-            })
-        clean = clean[-60:]
-        if not _ss_cm.atomic_write_json(str(dd), {"entries": clean}):
+        _ensure_bot_path()
+        import custom_memory as _cm
+        if not _cm.save(entries):
             raise OSError("custom_memory_write_failed")
-        return clean
+        return _cm.load()
 
     @app.route("/admin/api/bot/custom-memory", methods=["GET", "POST"])
     def api_custom_memory():
@@ -1038,27 +1028,25 @@ def install(app, namespace):
             return jsonify({"entries": items, "count": len(items)})
         data = request.get_json(silent=True) or {}
         action = str(data.get("action") or "add").strip().lower()
-        dd = _custom_mem_path()
-        dd.parent.mkdir(parents=True, exist_ok=True)
         try:
-            import safe_store as _ss_cm
-            with _ss_cm.file_transaction(str(dd)):
-                if action == "add":
-                    text = str(data.get("text") or "").strip()
-                    if not text:
-                        return jsonify({"error": "内容为空"}), 400
-                    items = _load_custom_memory()
-                    items.append({"id": secrets.token_hex(4), "text": text[:300], "ts": time.time()})
-                    items = _save_custom_memory(items)
-                    return jsonify({"ok": True, "entries": items, "count": len(items)})
-                if action == "delete":
-                    eid = str(data.get("id") or "").strip()
-                    items = [x for x in _load_custom_memory() if str(x.get("id")) != eid]
-                    items = _save_custom_memory(items)
-                    return jsonify({"ok": True, "entries": items, "count": len(items)})
-                if action == "replace":
-                    items = _save_custom_memory(data.get("entries") or [])
-                    return jsonify({"ok": True, "entries": items, "count": len(items)})
+            _ensure_bot_path()
+            import custom_memory as _cm
+            if action == "add":
+                text = str(data.get("text") or "").strip()
+                if not text:
+                    return jsonify({"error": "内容为空"}), 400
+                _cm.add(text[:300])
+                items = _cm.load()
+                return jsonify({"ok": True, "entries": items, "count": len(items)})
+            if action == "delete":
+                eid = str(data.get("id") or "").strip()
+                items = [x for x in _cm.load() if str(x.get("id")) != eid]
+                _cm.save(items)
+                items = _cm.load()
+                return jsonify({"ok": True, "entries": items, "count": len(items)})
+            if action == "replace":
+                items = _save_custom_memory(data.get("entries") or [])
+                return jsonify({"ok": True, "entries": items, "count": len(items)})
             return jsonify({"error": "未知操作"}), 400
         except Exception as e:
             return jsonify({"error": str(e)[:150]}), 500
@@ -2078,35 +2066,49 @@ self.addEventListener('fetch', (e) => {
         if not session.get("ceylan_admin"):
             return jsonify({"error": "unauthorized"}), 401
         data_dir = Path(os.getenv("DATA_DIR", "./data"))
-        store = data_dir / "memory" / "histories.json"
+        _ensure_bot_path()
         sessions = []
-        if store.exists():
-            try:
-                raw = json.loads(store.read_text(encoding="utf-8"))
-                for key, rec in (raw or {}).items():
-                    turns = rec.get("turns") or []
-                    if not turns:
-                        continue
-                    last = turns[-1].get("content", "") if turns else ""
-                    sessions.append({
-                        "key": key,
-                        "kind": rec.get("kind", "other"),
-                        "user_id": rec.get("user_id"),
-                        "group_id": rec.get("group_id"),
-                        "turns": len(turns),
-                        "updated": rec.get("updated", 0),
-                        "preview": str(last)[:80],
-                    })
-            except Exception as e:
-                return jsonify({"error": str(e)[:150], "sessions": []})
+        raw = None
+        try:
+            import memory_sqlite as _ms
+            raw = _ms.ro_session_histories(data_dir)
+        except Exception:
+            raw = None
+        if raw is None:
+            store = data_dir / "memory" / "histories.json"
+            if store.exists():
+                try:
+                    raw = json.loads(store.read_text(encoding="utf-8"))
+                except Exception as e:
+                    return jsonify({"error": str(e)[:150], "sessions": []})
+        for key, rec in (raw or {}).items():
+            turns = rec.get("turns") or []
+            if not turns:
+                continue
+            last = turns[-1].get("content", "") if turns else ""
+            sessions.append({
+                "key": key,
+                "kind": rec.get("kind", "other"),
+                "user_id": rec.get("user_id"),
+                "group_id": rec.get("group_id"),
+                "turns": len(turns),
+                "updated": rec.get("updated", 0),
+                "preview": str(last)[:80],
+            })
         # 带上长期记忆摘要
         summaries = {}
-        mem_file = data_dir / "memory" / "private_memory.json"
-        if mem_file.exists():
-            try:
-                summaries = json.loads(mem_file.read_text(encoding="utf-8")) or {}
-            except Exception:
-                summaries = {}
+        try:
+            import memory_sqlite as _ms
+            summaries = _ms.ro_private_memories(data_dir)
+        except Exception:
+            summaries = {}
+        if not summaries:
+            mem_file = data_dir / "memory" / "private_memory.json"
+            if mem_file.exists():
+                try:
+                    summaries = json.loads(mem_file.read_text(encoding="utf-8")) or {}
+                except Exception:
+                    summaries = {}
         group_sums = {}
         gm_file = data_dir / "group_memory_state.json"
         if gm_file.exists():
@@ -2127,13 +2129,21 @@ self.addEventListener('fetch', (e) => {
         if not session.get("ceylan_admin"):
             return jsonify({"error": "unauthorized"}), 401
         data_dir = Path(os.getenv("DATA_DIR", "./data"))
-        store = data_dir / "memory" / "histories.json"
-        if not store.exists():
-            return jsonify({"error": "not found", "turns": []}), 404
+        _ensure_bot_path()
+        raw = None
         try:
-            raw = json.loads(store.read_text(encoding="utf-8"))
-        except Exception as e:
-            return jsonify({"error": str(e)[:150], "turns": []}), 500
+            import memory_sqlite as _ms
+            raw = _ms.ro_session_histories(data_dir)
+        except Exception:
+            raw = None
+        if raw is None:
+            store = data_dir / "memory" / "histories.json"
+            if not store.exists():
+                return jsonify({"error": "not found", "turns": []}), 404
+            try:
+                raw = json.loads(store.read_text(encoding="utf-8"))
+            except Exception as e:
+                return jsonify({"error": str(e)[:150], "turns": []}), 500
         rec = (raw or {}).get(key)
         if not rec:
             return jsonify({"error": "session not found", "turns": []}), 404

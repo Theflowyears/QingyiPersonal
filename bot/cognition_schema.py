@@ -253,4 +253,17 @@ CREATE TABLE IF NOT EXISTS invalidation_snapshot (
     ts             REAL NOT NULL,
     PRIMARY KEY (epoch, snapshot_id)
 );
+CREATE TABLE IF NOT EXISTS event_tokens (
+    token    TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (token, event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_event_tokens_eid ON event_tokens(event_id);
+
+CREATE TABLE IF NOT EXISTS belief_tokens (
+    token     TEXT NOT NULL,
+    belief_id TEXT NOT NULL,
+    PRIMARY KEY (token, belief_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_belief_tokens_bid ON belief_tokens(belief_id);
 """

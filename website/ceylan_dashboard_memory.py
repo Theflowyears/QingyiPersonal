@@ -1,9 +1,12 @@
 """Read-only paging for the group facts shown by the administration console."""
 import json
 from pathlib import Path
+import sys
 
 
 PAGE_SIZE = 40
+
+_BOT_DIR = str(Path(__file__).resolve().parent.parent / "bot")
 
 
 def _read(path):
@@ -17,6 +20,20 @@ def _read(path):
 
 
 def group_memory_page(data_dir: Path, group_id: str, page: int, query: str):
+    if _BOT_DIR not in sys.path:
+        sys.path.insert(0, _BOT_DIR)
+    try:
+        import memory_sqlite
+        res = memory_sqlite.ro_group_facts_page(data_dir, group_id, page, query, PAGE_SIZE)
+    except Exception as exc:
+        raise OSError(str(exc)) from exc
+    if res is not None:
+        legacy_summary = ""
+        if not res["totals"]["facts"] and not query:
+            state = _read(data_dir / "group_memory_state.json")
+            legacy_summary = str((state.get("group_memory_summary") or {}).get(group_id) or "")
+        res["legacy_summary"] = legacy_summary
+        return res
     store = _read(data_dir / "memory" / "group_facts.json")
     groups = store.get("groups") or {}
     if not isinstance(groups, dict):

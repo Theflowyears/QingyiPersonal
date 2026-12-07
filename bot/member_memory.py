@@ -19,15 +19,19 @@
 - 原文 recent 不做即时压缩（省 token），只在累计到阈值时调一次 LLM 提炼成 notes。
 - call 一旦确定就固定，避免同一个人被叫成好几个称呼。
 """
+from contextlib import contextmanager
 import json
 import os
 import re
 import time
 from collections import deque
 
-PROFILE_FILE = os.path.join(
+import memory_sqlite
+
+_DEFAULT_PROFILE_FILE = os.path.join(
     os.getenv("DATA_DIR", "./data"), "memory", "member_profiles.json"
 )
+PROFILE_FILE = _DEFAULT_PROFILE_FILE
 RECENT_MAX = int(os.getenv("MEMBER_RECENT_MAX", "8"))
 COMPACT_EVERY = int(os.getenv("MEMBER_COMPACT_EVERY", "15"))
 NOTES_MAX = int(os.getenv("MEMBER_NOTES_MAX", "300"))
@@ -35,31 +39,118 @@ PROFILE_TTL = 3.0
 
 _cache = {"data": None, "ts": 0.0}
 
+_MP_CORE_KEYS = frozenset({
+    "nick", "call", "relation", "zodiac", "notes", "recent", "count", "last_ts", "updated"
+})
+
+
+def _profile_file():
+    if PROFILE_FILE != _DEFAULT_PROFILE_FILE:
+        return PROFILE_FILE
+    return os.path.join(os.getenv("DATA_DIR", "./data"), "memory", "member_profiles.json")
+
+
+def _row_to_profile(row):
+    if row is None:
+        return {}
+    p = memory_sqlite._jloads(row["extra_json"], {})
+    if row["nick"]:
+        p["nick"] = str(row["nick"])
+    if row["call_name"]:
+        p["call"] = str(row["call_name"])
+    if row["relation"]:
+        p["relation"] = str(row["relation"])
+    if row["zodiac"]:
+        p["zodiac"] = str(row["zodiac"])
+    if row["notes"]:
+        p["notes"] = str(row["notes"])
+    recent = memory_sqlite._jloads(row["recent_json"], [])
+    if recent:
+        p["recent"] = recent
+    if row["count"]:
+        p["count"] = int(row["count"])
+    if row["last_ts"]:
+        p["last_ts"] = float(row["last_ts"])
+    if row["updated"]:
+        p["updated"] = float(row["updated"])
+    return p
+
+
+def _upsert_profile(conn, gid, uid, prof):
+    p = prof if isinstance(prof, dict) else {}
+    extra = {k: v for k, v in p.items() if k not in _MP_CORE_KEYS}
+    conn.execute(
+        "INSERT INTO member_profiles("
+        "group_id, user_id, nick, call_name, relation, zodiac, notes,"
+        " recent_json, count, last_ts, updated, extra_json"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(group_id, user_id) DO UPDATE SET "
+        "nick=excluded.nick, call_name=excluded.call_name, relation=excluded.relation,"
+        " zodiac=excluded.zodiac, notes=excluded.notes, recent_json=excluded.recent_json,"
+        " count=excluded.count, last_ts=excluded.last_ts, updated=excluded.updated,"
+        " extra_json=excluded.extra_json",
+        (
+            str(gid), str(uid),
+            str(p.get("nick") or ""), str(p.get("call") or ""),
+            str(p.get("relation") or ""), str(p.get("zodiac") or ""),
+            str(p.get("notes") or ""),
+            json.dumps(list(p.get("recent") or []), ensure_ascii=False),
+            int(p.get("count") or 0),
+            float(p.get("last_ts") or 0.0),
+            float(p.get("updated") or 0.0),
+            json.dumps(extra, ensure_ascii=False),
+        ),
+    )
+
+
+@contextmanager
+def _sync_conn():
+    path = _profile_file()
+    with memory_sqlite.rw_conn(memory_sqlite.db_path_for(path)) as conn:
+        if memory_sqlite.legacy_is_newer(conn, "member_profiles", path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f) or {}
+                if isinstance(data, dict):
+                    conn.execute("DELETE FROM member_profiles")
+                    for gid, mems in data.items():
+                        if not isinstance(mems, dict):
+                            continue
+                        for uid, prof in mems.items():
+                            if isinstance(prof, dict):
+                                _upsert_profile(conn, gid, uid, prof)
+                memory_sqlite.record_legacy_sync(conn, "member_profiles", path)
+                conn.commit()
+            except Exception as e:
+                print("[成员档案] 读取失败 " + str(e)[:80], flush=True)
+                import safe_store
+                safe_store.preserve_corrupt(path)
+        yield conn
+
 
 def _load(force=False):
-    now = time.time()
-    if not force and _cache["data"] is not None and (now - _cache["ts"]) < PROFILE_TTL:
-        return _cache["data"]
-    data = {}
-    try:
-        if os.path.isfile(PROFILE_FILE):
-            with open(PROFILE_FILE, encoding="utf-8") as f:
-                data = json.load(f) or {}
-    except Exception as e:
-        print("[成员档案] 读取失败 " + str(e)[:80], flush=True)
-        import safe_store
-        safe_store.preserve_corrupt(PROFILE_FILE)
+    with _sync_conn() as conn:
         data = {}
+        for row in conn.execute("SELECT * FROM member_profiles"):
+            data.setdefault(str(row["group_id"]), {})[str(row["user_id"])] = _row_to_profile(row)
     _cache["data"] = data
-    _cache["ts"] = now
+    _cache["ts"] = time.time()
     return data
 
 
 def _save(data):
-    import safe_store
-    if safe_store.atomic_write_json(PROFILE_FILE, data):
-        _cache["data"] = data
-        _cache["ts"] = time.time()
+    with _sync_conn() as conn:
+        conn.execute("DELETE FROM member_profiles")
+        if isinstance(data, dict):
+            for gid, mems in data.items():
+                if not isinstance(mems, dict):
+                    continue
+                for uid, prof in mems.items():
+                    if isinstance(prof, dict):
+                        _upsert_profile(conn, gid, uid, prof)
+        conn.commit()
+    _cache["data"] = data
+    _cache["ts"] = time.time()
 
 
 def note(group_id, user_id, nickname="", text=""):
@@ -68,24 +159,33 @@ def note(group_id, user_id, nickname="", text=""):
     uid = str(user_id or "").strip()
     if not gid or not uid:
         return
-    data = _load()
-    g = data.setdefault(gid, {})
-    p = g.setdefault(uid, {})
-    if nickname:
-        p["nick"] = str(nickname)[:40]
-    txt = str(text or "").strip()
-    if txt:
-        recent = p.get("recent") or []
-        recent.append(txt[:160])
-        p["recent"] = recent[-RECENT_MAX:]
-    p["count"] = int(p.get("count", 0)) + 1
-    p["last_ts"] = time.time()
-    _save(data)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        p = _row_to_profile(row)
+        if nickname:
+            p["nick"] = str(nickname)[:40]
+        txt = str(text or "").strip()
+        if txt:
+            recent = p.get("recent") or []
+            recent.append(txt[:160])
+            p["recent"] = recent[-RECENT_MAX:]
+        p["count"] = int(p.get("count", 0)) + 1
+        p["last_ts"] = time.time()
+        _upsert_profile(conn, gid, uid, p)
+        conn.commit()
+    _cache["data"] = None
 
 
 def get(group_id, user_id):
-    data = _load()
-    return ((data.get(str(group_id)) or {}).get(str(user_id)) or {})
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (str(group_id), str(user_id)),
+        ).fetchone()
+        return _row_to_profile(row)
 
 
 def set_call(group_id, user_id, call):
@@ -93,11 +193,17 @@ def set_call(group_id, user_id, call):
     call = str(call or "").strip()[:20]
     if not call:
         return
-    data = _load()
-    g = data.setdefault(str(group_id), {})
-    p = g.setdefault(str(user_id), {})
-    p["call"] = call
-    _save(data)
+    gid, uid = str(group_id), str(user_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        p = _row_to_profile(row)
+        p["call"] = call
+        _upsert_profile(conn, gid, uid, p)
+        conn.commit()
+    _cache["data"] = None
 
 
 _NAME_LINE_RE = None
@@ -127,22 +233,27 @@ def scrub_notes(notes, others=None):
 
 def roster(group_id, limit=12):
     """返回该群已确定称呼的成员名册，用来钉死认知。"""
-    data = _load().get(str(group_id)) or {}
-    rows = []
-    for uid, m in data.items():
-        call = str((m or {}).get("call") or "").strip()
-        if not call:
-            continue
-        nick = str((m or {}).get("nick") or "").strip()
-        rows.append((call, uid, nick))
-    rows.sort(key=lambda x: x[0])
-    return rows[:limit]
+    with _sync_conn() as conn:
+        rows = conn.execute(
+            "SELECT call_name, user_id, nick FROM member_profiles "
+            "WHERE group_id=? AND call_name != '' ORDER BY call_name LIMIT ?",
+            (str(group_id), int(limit)),
+        ).fetchall()
+    return [(str(r["call_name"]), str(r["user_id"]), str(r["nick"] or "")) for r in rows]
+
 
 def all_rosters_text(limit_groups=5):
     """所有群的固定称呼汇总，给跨群的任务（人格整理）用。"""
-    data = _load()
+    with _sync_conn() as conn:
+        gids = [
+            str(r["group_id"])
+            for r in conn.execute(
+                "SELECT DISTINCT group_id FROM member_profiles WHERE call_name != '' LIMIT ?",
+                (int(limit_groups),),
+            ).fetchall()
+        ]
     out = []
-    for gid, mem in list(data.items())[:limit_groups]:
+    for gid in gids:
         rows = roster(gid, limit=20)
         if not rows:
             continue
@@ -158,17 +269,24 @@ def all_rosters_text(limit_groups=5):
     return ("\n【群友固定称呼 · 写档案时一律用这些名字，不要用群名片】\n"
             + "\n".join(out) + "\n")
 
+
 def set_relation(group_id, user_id, relation):
     """给某人标注特殊身份（如"主人的对象"），比称呼更强的约束。"""
     rel = str(relation or "").strip()[:120]
-    data = _load()
-    g = data.setdefault(str(group_id), {})
-    p2 = g.setdefault(str(user_id), {})
-    if rel:
-        p2["relation"] = rel
-    else:
-        p2.pop("relation", None)
-    _save(data)
+    gid, uid = str(group_id), str(user_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        p2 = _row_to_profile(row)
+        if rel:
+            p2["relation"] = rel
+        else:
+            p2.pop("relation", None)
+        _upsert_profile(conn, gid, uid, p2)
+        conn.commit()
+    _cache["data"] = None
     return rel
 
 
@@ -179,14 +297,20 @@ def relation_of(group_id, user_id):
 def set_zodiac(group_id, user_id, zodiac):
     """固定某人的星座（本人说过的才记，不猜）。空值清除。"""
     z = str(zodiac or "").strip()[:12]
-    data = _load()
-    g = data.setdefault(str(group_id), {})
-    p = g.setdefault(str(user_id), {})
-    if z:
-        p["zodiac"] = z
-    else:
-        p.pop("zodiac", None)
-    _save(data)
+    gid, uid = str(group_id), str(user_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        p = _row_to_profile(row)
+        if z:
+            p["zodiac"] = z
+        else:
+            p.pop("zodiac", None)
+        _upsert_profile(conn, gid, uid, p)
+        conn.commit()
+    _cache["data"] = None
     return z
 
 
@@ -254,17 +378,29 @@ def needs_compact(group_id, user_id):
 
 
 def apply_notes(group_id, user_id, notes):
-    data = _load()
-    g = data.setdefault(str(group_id), {})
-    p = g.setdefault(str(user_id), {})
-    p["notes"] = str(notes or "").strip()[:NOTES_MAX]
-    p["updated"] = time.time()
-    _save(data)
+    gid, uid = str(group_id), str(user_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM member_profiles WHERE group_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        p = _row_to_profile(row)
+        p["notes"] = str(notes or "").strip()[:NOTES_MAX]
+        p["updated"] = time.time()
+        _upsert_profile(conn, gid, uid, p)
+        conn.commit()
+    _cache["data"] = None
 
 
 def all_members(group_id):
-    data = _load()
-    return list((data.get(str(group_id)) or {}).keys())
+    with _sync_conn() as conn:
+        return [
+            str(r["user_id"])
+            for r in conn.execute(
+                "SELECT user_id FROM member_profiles WHERE group_id=?",
+                (str(group_id),),
+            ).fetchall()
+        ]
 
 
 async def compact_member(group_id, user_id, call_llm, bot_name="清漪"):

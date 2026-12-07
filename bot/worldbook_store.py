@@ -75,9 +75,93 @@ def diff_releases(old,new):
             "changed":sorted(k for k in set(a)&set(b) if a[k]["source_hash"]!=b[k]["source_hash"])}
 
 
+_WB_SQLITE_CACHE = {}
+
+
 class WorldbookStore:
     def __init__(self,root=None):
         self.root=Path(root or os.getenv("DATA_DIR","./data"))/"memory"/"worldbooks"
+
+    def _db_path(self):
+        return str(self.root.parent / "memory.db")
+
+    def _active_sig(self):
+        try:
+            st = os.stat(str(self._active_path()))
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
+    def _ensure_sqlite_index(self, release=None, *, force=False):
+        import memory_sqlite
+        sig = self._active_sig()
+        if release is None and sig is None:
+            return ""
+        db_path = self._db_path()
+        cache_key = os.path.normcase(os.path.abspath(db_path))
+        cached = _WB_SQLITE_CACHE.get(cache_key)
+        if not force and cached is not None and cached[0] == sig and sig is not None:
+            return cached[1]
+
+        if release is None:
+            release = self.load_active()
+        rev = str((release or {}).get("revision") or "")
+        if not rev:
+            _WB_SQLITE_CACHE.pop(cache_key, None)
+            return ""
+
+        with memory_sqlite.rw_conn(db_path) as conn:
+            row = conn.execute(
+                "SELECT revision FROM worldbook_meta WHERE namespace='arknights'"
+            ).fetchone()
+            if not force and row is not None and str(row["revision"] or "") == rev:
+                _WB_SQLITE_CACHE[cache_key] = (sig, rev)
+                return rev
+            conn.execute("DELETE FROM worldbook_tokens WHERE namespace='arknights'")
+            conn.execute("DELETE FROM worldbook_entries WHERE namespace='arknights'")
+            tok_pairs = []
+            for entry in (release.get("entries") or []):
+                kid = str(entry.get("knowledge_id") or "")
+                if not kid:
+                    continue
+                cname = str(entry.get("canonical_name") or "")
+                aliases = list(entry.get("aliases") or [])
+                content = str(entry.get("content") or "")
+                conn.execute(
+                    "INSERT INTO worldbook_entries("
+                    "namespace, knowledge_id, entity_type, canonical_name,"
+                    " aliases_json, content, validity, payload_json"
+                    ") VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        "arknights", kid, str(entry.get("entity_type") or ""),
+                        cname, json.dumps(aliases, ensure_ascii=False),
+                        content, str(entry.get("validity") or "active"),
+                        json.dumps(entry, ensure_ascii=False),
+                    ),
+                )
+                wt = memory_sqlite.weighted_tokens([
+                    (cname, 3.0),
+                    (" ".join(str(a) for a in aliases), 2.5),
+                    (content, 1.0),
+                ])
+                for tok, w in wt.items():
+                    tok_pairs.append(("arknights", tok, kid, w))
+            if tok_pairs:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO worldbook_tokens(namespace, token, knowledge_id, weight) "
+                    "VALUES(?,?,?,?)",
+                    tok_pairs,
+                )
+            conn.execute(
+                "INSERT INTO worldbook_meta(namespace, revision, source_commit, meta_json) "
+                "VALUES(?,?,?,?) "
+                "ON CONFLICT(namespace) DO UPDATE SET "
+                "revision=excluded.revision, source_commit=excluded.source_commit, meta_json=excluded.meta_json",
+                ("arknights", rev, str(release.get("source_commit") or ""), "{}"),
+            )
+            conn.commit()
+        _WB_SQLITE_CACHE[cache_key] = (self._active_sig(), rev)
+        return rev
 
     def _release_path(self,revision):
         if not re.fullmatch(r'[0-9a-f]{64}',str(revision)):
@@ -103,7 +187,10 @@ class WorldbookStore:
         release=json.loads(path.read_text(encoding='utf-8'))
         if release.get('revision') != revision or _hash(release.get('entries')) != revision:
             return False
-        return safe_store.atomic_write_json(str(self._active_path()),{"revision":str(revision)})
+        ok = safe_store.atomic_write_json(str(self._active_path()),{"revision":str(revision)})
+        if ok:
+            self._ensure_sqlite_index(release=release, force=True)
+        return ok
 
     def rollback(self,revision):
         return self.activate_revision(revision)
@@ -121,19 +208,86 @@ class WorldbookStore:
         return sorted(p.stem for p in folder.glob("*.json") if p.name!="active.json") if folder.is_dir() else []
 
     def search(self,query,*,domain_hint="",limit=4):
+        import memory_sqlite
         query=str(query or "");hint=str(domain_hint or "")
         tokens=text_tokens.tokens(query)
         domain=("明日方舟" in query or "明日方舟" in hint or "方舟" in query or
                 any(w in query for w in ("泰拉","源石","干员","矿石病")))
+        rev = self._ensure_sqlite_index()
+        if not rev:
+            return []
+        db_path = self._db_path()
+        ambig = _ambiguous_names()
+        cand_rows = {}
+        ro_tls = getattr(memory_sqlite._RO_TLS, "conns", None)
+        use_ro = (ro_tls is not None) or (not memory_sqlite._pool_enabled())
+        if use_ro:
+            conn = memory_sqlite.open_ro(db_path)
+            if conn is None:
+                return []
+            close_after = not memory_sqlite._ro_is_managed(conn)
+        else:
+            conn = memory_sqlite.connect_rw(db_path)
+            close_after = False
+        try:
+            for r in conn.execute(
+                "SELECT knowledge_id, payload_json FROM worldbook_entries "
+                "WHERE namespace='arknights' AND validity='active' "
+                "AND canonical_name != '' AND instr(?, canonical_name) > 0",
+                (query,),
+            ):
+                row = memory_sqlite._jloads(r["payload_json"], {})
+                if row and row.get("knowledge_id"):
+                    cand_rows[row["knowledge_id"]] = (None, row)
+            if tokens:
+                doc_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM worldbook_entries WHERE namespace='arknights' AND validity='active'"
+                    ).fetchone()[0] or 0
+                )
+                idf = memory_sqlite.idf_weights(
+                    conn, "worldbook_tokens", "token", doc_cnt, tokens,
+                    extra_where="namespace='arknights'",
+                )
+                if idf:
+                    vals = ", ".join("(?,?)" for _ in idf)
+                    params = []
+                    for tok, w in idf.items():
+                        params.extend((tok, float(w)))
+                    sql = (
+                        "WITH qt(token, idf) AS (VALUES " + vals + "), "
+                        "ranked AS ("
+                        " SELECT t.knowledge_id, COUNT(DISTINCT t.token) AS ov, SUM(t.weight * qt.idf) AS sc"
+                        " FROM worldbook_tokens t JOIN qt ON qt.token = t.token"
+                        " WHERE t.namespace='arknights'"
+                        " GROUP BY t.knowledge_id"
+                        ") "
+                        "SELECT ranked.ov, e.payload_json FROM ranked "
+                        "JOIN worldbook_entries e ON e.namespace='arknights' AND e.knowledge_id = ranked.knowledge_id "
+                        "WHERE e.validity='active' ORDER BY ranked.ov DESC, ranked.sc DESC LIMIT 20"
+                    )
+                    for r in conn.execute(sql, params):
+                        row = memory_sqlite._jloads(r["payload_json"], {})
+                        kid = row.get("knowledge_id") if row else None
+                        if kid and kid not in cand_rows:
+                            cand_rows[kid] = (int(r["ov"] or 0), row)
+        finally:
+            if close_after:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
         ranked=[]
-        for row in self.load_active().get("entries") or []:
+        for sql_ov, row in cand_rows.values():
             if row.get('validity') != 'active':
                 continue
             names=[row["canonical_name"]]+row.get("aliases",[])
             exact=any(name and name in query for name in names)
-            if row["canonical_name"] in _ambiguous_names() and not domain:
+            if row["canonical_name"] in ambig and not domain:
                 continue
-            overlap=len(tokens & text_tokens.tokens(row["canonical_name"]+" "+" ".join(row.get("aliases",[]))+" "+row["content"]))
+            overlap = (sql_ov if sql_ov is not None else
+                       len(tokens & text_tokens.tokens(row["canonical_name"]+" "+" ".join(row.get("aliases",[]))+" "+row["content"])))
             if not exact and overlap<2:
                 continue
             ranked.append((2 if exact else 1,overlap,row))

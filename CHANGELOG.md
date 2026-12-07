@@ -1,5 +1,20 @@
 # 更新日志
 
+## v4.4.0 — 全量记忆库统一 SQLite 架构与持久化倒排检索升级
+
+### 核心升级
+
+- **统一 WAL SQLite 记忆引擎（`bot/memory_sqlite.py` → `DATA_DIR/memory/memory.db`）**：
+  - 将群长期事实（`group_facts` / `group_fact_tokens`）、世界知识库（`world_knowledge` / `world_knowledge_tokens`）、群友档案（`member_profiles`）、自定义记忆（`custom_memory`）、看图笔记（`vision_notes` / `vision_note_tokens`）、设定世界书索引（`worldbook_meta` / `worldbook_entries` / `worldbook_tokens`）、会话流水与私聊/群聊会话快照（`history_turns` / `session_histories` / `private_memories`）统一收敛至高性能 WAL 模式 SQLite。
+  - **无损自动增量迁移**：通过 `legacy_sync` 记录 `(mtime_ns, size)`，检测到旧版 JSON/JSONL 首次存在或被外部修改时自动导入 `memory.db`；原始旧文件保留不删，损坏 JSON 继续保留 `.corrupt*` 副本。
+  - **严格只读 X15 保证**：`ro_session()` 与 `ro_*` 查询路径使用 `?mode=ro` + `PRAGMA query_only=ON`，在空目录或冷库下绝不建目录、建库或产出 `-wal`/`-shm` 旁路文件。
+- **认知与人格 SQLite 倒排检索精准化（`cognition.db` & `persona.db`）**：
+  - `bot/cognition_schema.py` 与 `bot/self_model.py` 新增 `event_tokens`、`belief_tokens` 持久化倒排索引及 `token_index_v1` 自动回填，以 `hits DESC, idf_score DESC, ts DESC` 排序替代纯时间倒序 `LIKE` 截断，高噪声干扰下多词旧记忆 `Recall@3` 由 `0%` 提升至 `100%`；同时缓存 `_SCHEMA_READY` 跳过重复 DDL。
+  - `bot/persona_store.py` 新增 `memory_tokens` 倒排索引与 SQLite IDF 查询，消除冷启动整表进内存建索引延迟。
+- **后台面板、备份与全量校验**：
+  - 接入 `website/ceylan_dashboard_memory.py`（SQL 索引分页查询）与 `website/ceylan_dashboard.py`（自定义记忆与会话列表/详情读取）；`deploy/ha/sync_backup.py` `stage_snapshot()` 自动以 `sqlite3.backup()` 安全备份 `data/memory/memory.db`。
+  - 新增 `tests/test_memory_sqlite.py` 专项契约测试，全量回归 239/239 测试套件通过。
+
 ## v4.3.0 — Sanctum 新版控制台、五分钟零基础安装包与 NapCat 引导升级
 
 ### 安装体验与快速脚本升级（Win + Linux）

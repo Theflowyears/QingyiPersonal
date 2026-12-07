@@ -104,8 +104,9 @@ def recall(ctx, *, candidate_budget=80, queries=None, max_expanded=2, max_chars=
     每轮要开 3 个连接（retrieval_beliefs / tool_receipts / retrieval_events），
     逐次开关实测 ~125ms，复用后 ~40ms；退出时照常关闭，不留 -wal/-shm 旁路文件。
     """
+    import memory_sqlite
     import self_model
-    with self_model.ro_session():
+    with self_model.ro_session(), memory_sqlite.ro_session():
         return _recall_impl(ctx, candidate_budget=candidate_budget, queries=queries,
                             max_expanded=max_expanded, max_chars=max_chars,
                             live_event_ids=live_event_ids)

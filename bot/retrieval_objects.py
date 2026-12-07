@@ -207,14 +207,18 @@ def _persona_items(ctx):
     return items, None
 
 
-def _group_items(ctx):
-    path = os.path.join(_data_root(), 'memory', 'group_facts.json')
-    data, problem = _read_json(path)
+def _group_items(ctx, *, candidate_query=None):
+    import memory_sqlite
+    data, problem = memory_sqlite.ro_group_facts(
+        _data_root(),
+        candidate_query=candidate_query or '',
+        scopes=ctx.get('allowed_source_scopes'),
+    )
     if problem:
         return [], _degradation('group', problem)
     items = []
-    for gid, group in ((data or {}).get('groups') or {}).items():
-        for entry in (group or {}).get('entries') or []:
+    for gid, entries in (data or {}).items():
+        for entry in (entries or []):
             if not isinstance(entry, dict) or entry.get("status") == "pending_review":
                 continue
             text = str(entry.get('text') or '').strip()
@@ -240,19 +244,19 @@ def _group_items(ctx):
     return items, None
 
 
-def _knowledge_items(ctx):
-    path = os.path.join(_data_root(), 'memory', 'world_knowledge.json')
-    data, problem = _read_json(path)
+def _knowledge_items(ctx, *, candidate_query=None):
+    import memory_sqlite
+    b = _budget(ctx)
+    records, problem = memory_sqlite.ro_world_knowledge(
+        _data_root(),
+        candidate_query=candidate_query or '',
+        limit=(b * 4 if b > 0 else 120),
+    )
     if problem:
         return [], _degradation('knowledge', problem)
-    try:
-        import knowledge_base
-        records = [knowledge_base._norm_record(x) for x in (data or {}).get('topics') or []]
-    except Exception as exc:
-        return [], _degradation('knowledge', 'unreadable', type(exc).__name__)
     items = []
-    for record in records:
-        if not record or not knowledge_base.is_active(record):
+    for record in (records or []):
+        if not record or str(record.get('status') or 'active') != 'active':
             continue
         url = str(record.get('evidence_url') or '')
         items.append(_item(
@@ -289,13 +293,18 @@ def _vision_text(note):
     return '；'.join(parts)
 
 
-def _vision_items(ctx):
+def _vision_items(ctx, *, candidate_query=None):
+    import memory_sqlite
     try:
         import vision_notes
-        path = vision_notes._file()
     except Exception as exc:
         return [], _degradation('vision', 'unreadable', type(exc).__name__)
-    data, problem = _read_json(path)
+    b = _budget(ctx)
+    data, problem = memory_sqlite.ro_vision_notes(
+        _data_root(),
+        candidate_query=candidate_query or '',
+        limit=(b * 4 if b > 0 else 120),
+    )
     if problem:
         return [], _degradation('vision', problem)
     # 笔记资产本身不存来源 ID；依据是「哪次看图执行看到了它」，回执在认知库。
@@ -342,7 +351,7 @@ def fetch_retrieval_items(ctx, *, candidate_query=None):
         try:
             adapter = _ADAPTERS[store]
             rows, problem = (adapter(ctx, candidate_query=candidate_query)
-                             if store == 'cognition' and candidate_query is not None
+                             if store in ('cognition', 'group', 'knowledge', 'vision') and candidate_query is not None
                              else adapter(ctx))
         except Exception as exc:
             rows, problem = [], _degradation(store, 'unreadable', type(exc).__name__)

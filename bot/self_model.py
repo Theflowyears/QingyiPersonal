@@ -22,6 +22,7 @@
 """
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -170,31 +171,161 @@ def _ro_db_fresh(path):
 # 只锁「建连初始化」这一小段，事务本身仍然并发；实测总耗时反而从 2636ms 降到 2228ms
 # ——并发 DDL 互相抢锁的开销比排队本身更贵。
 _SETUP_LOCK = threading.RLock()
+_TOKEN_INDEXED_PATHS = set()
+_SCHEMA_READY = {}
+
+
+def _file_dev_ino(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _tokenize_for_index(text):
+    try:
+        import text_tokens
+        if text_tokens._JIEBA.get("tried"):
+            return sorted({w for w in text_tokens.tokens(text) if len(w) >= 2})
+        t = str(text or "")
+        out = set()
+        for seg in text_tokens._CJK_RE.findall(t):
+            for k in range(len(seg) - 1):
+                bg = seg[k:k + 2]
+                if bg:
+                    out.add(bg)
+        for w in text_tokens._LATIN_RE.findall(t):
+            out.add(w.lower())
+        return sorted(out)
+    except Exception:
+        return []
+
+
+def _payload_index_text(payload):
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        parts = [str(payload.get("text") or "")]
+        for k, v in payload.items():
+            if k != "text" and isinstance(v, str) and k not in ("evidence_origin", "tool", "run_id"):
+                parts.append(v)
+        return " ".join(p for p in parts if p)
+    return str(payload or "")
+
+
+def _index_event_tokens(conn, event_id, payload_obj):
+    toks = _tokenize_for_index(_payload_index_text(payload_obj))
+    if toks:
+        conn.executemany(
+            "INSERT OR IGNORE INTO event_tokens(token, event_id) VALUES(?, ?)",
+            [(t, event_id) for t in toks],
+        )
+
+
+def _index_belief_tokens(conn, belief_id, proposition, *, replace=False):
+    if replace:
+        conn.execute("DELETE FROM belief_tokens WHERE belief_id=?", (belief_id,))
+    toks = _tokenize_for_index(proposition)
+    if toks:
+        conn.executemany(
+            "INSERT OR IGNORE INTO belief_tokens(token, belief_id) VALUES(?, ?)",
+            [(t, belief_id) for t in toks],
+        )
+
+
+def _ensure_token_indexes(conn, path=""):
+    tag = str(path or "")
+    if tag and tag in _TOKEN_INDEXED_PATHS:
+        return
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='token_index_v1'"
+        ).fetchone()
+        if row and row["value"] == "1":
+            if tag:
+                _TOKEN_INDEXED_PATHS.add(tag)
+            return
+        ev_rows = conn.execute(
+            "SELECT id, payload FROM event WHERE kind IN ('group_message', 'private_message')"
+        ).fetchall()
+        ev_pairs = []
+        for er in ev_rows:
+            payload = _uj(er["payload"], {})
+            for tok in _tokenize_for_index(_payload_index_text(payload)):
+                ev_pairs.append((tok, er["id"]))
+        if ev_pairs:
+            conn.executemany(
+                "INSERT OR IGNORE INTO event_tokens(token, event_id) VALUES(?, ?)",
+                ev_pairs,
+            )
+        bel_rows = conn.execute("SELECT id, proposition FROM belief").fetchall()
+        bel_pairs = []
+        for br in bel_rows:
+            for tok in _tokenize_for_index(br["proposition"]):
+                bel_pairs.append((tok, br["id"]))
+        if bel_pairs:
+            conn.executemany(
+                "INSERT OR IGNORE INTO belief_tokens(token, belief_id) VALUES(?, ?)",
+                bel_pairs,
+            )
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES('token_index_v1', '1') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        )
+        conn.commit()
+        if tag:
+            _TOKEN_INDEXED_PATHS.add(tag)
+    except Exception:
+        pass
+
+
+def _has_token_index(conn):
+    try:
+        tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_tokens'"
+        ).fetchone()
+        if not tbl:
+            return False
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='token_index_v1'"
+        ).fetchone()
+        return bool(row and row["value"] == "1")
+    except Exception:
+        return False
 
 
 def _db():
     path = _db_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    norm = os.path.normcase(os.path.abspath(path))
+    cur_id = _file_dev_ino(path)
+    if cur_id is None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path, timeout=8)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=8000")
-        with _SETUP_LOCK:
-            try:
-                conn.execute("PRAGMA journal_mode=WAL")
-            except sqlite3.OperationalError:
-                # 冷账本转 WAL 需要独占；撞上别的连接持写锁时保持现有日志模式
-                # 继续写，不能把这条观察立刻丢掉（V01-D4）。
-                pass
-            conn.executescript(_SCHEMA)
-            # 读取加速：pragma + 复合索引（见 db_tune 模块头注释的实测数据）。
-            # 失败一律忽略——加速不能成为写账本的前置条件。
-            try:
-                import db_tune
-                db_tune.apply_pragmas(conn)
-                db_tune.ensure_indexes(conn, key=path)
-            except Exception:
-                pass
+        if cur_id is None or _SCHEMA_READY.get(norm) != cur_id:
+            with _SETUP_LOCK:
+                cur_id = _file_dev_ino(path)
+                if cur_id is None or _SCHEMA_READY.get(norm) != cur_id:
+                    try:
+                        conn.execute("PRAGMA journal_mode=WAL")
+                    except sqlite3.OperationalError:
+                        # 冷账本转 WAL 需要独占；撞上别的连接持写锁时保持现有日志模式
+                        # 继续写，不能把这条观察立刻丢掉（V01-D4）。
+                        pass
+                    conn.executescript(_SCHEMA)
+                    _ensure_token_indexes(conn, path)
+                    _SCHEMA_READY[norm] = _file_dev_ino(path)
+        # 读取加速：pragma + 复合索引（见 db_tune 模块头注释的实测数据）。
+        # 失败一律忽略——加速不能成为写账本的前置条件。
+        try:
+            import db_tune
+            db_tune.apply_pragmas(conn)
+            db_tune.ensure_indexes(conn, key=path)
+        except Exception:
+            pass
         return conn
     except BaseException:
         conn.close()
@@ -296,6 +427,8 @@ def record_event(kind, ts=None, session="", actor_qq="", topic_qq="",
              person_id(actor_qq), person_id(topic_qq),
              str(source or "")[:24], str(visibility or "private")[:12],
              _j(payload or {}), dk, now))
+        if k in ("group_message", "private_message"):
+            _index_event_tokens(c, eid, payload or {})
         c.commit()
         c.close()
         return eid
@@ -437,6 +570,7 @@ def add_belief(proposition, subject_qq="", confidence=None, source="",
                    None if confidence is None else float(confidence),
                    "active", str(source or "")[:24], now, now,
                    1 if is_legacy else 0))
+        _index_belief_tokens(c, bid, prop[:400])
         for eid in linked:
             c.execute("INSERT OR IGNORE INTO belief_evidence"
                       "(belief_id,event_id,relation,weight,ts) "
@@ -557,21 +691,56 @@ def retrieval_beliefs(limit=200, *, query="", strict=False):
         c = _ro_db()
         if c is None:
             return []
-        sql = ("SELECT b.* FROM belief b WHERE b.status='active' AND NOT EXISTS "
-               "(SELECT 1 FROM cognition_invalidation i WHERE i.kind='belief' "
-               " AND i.object_id=b.id)")
-        params = []
         terms = []
         if query:
             terms = _retrieval_terms(query, 12)
-        if terms:
-            sql += (" AND (" + " OR ".join(
-                ["b.proposition LIKE ? ESCAPE '\\'"] * len(terms)) + ")")
-            params.extend("%" + x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                          for x in terms)
-        sql += " ORDER BY b.last_ts DESC LIMIT ?"
-        params.append(max(0, int(limit)))
-        beliefs = [dict(r) for r in c.execute(sql, params).fetchall()]
+        lim = max(0, int(limit))
+        if terms and _has_token_index(c):
+            total_row = c.execute("SELECT COUNT(*) FROM belief WHERE status='active'").fetchone()
+            n_docs = max(1, int(total_row[0] if total_row else 1))
+            ph = ",".join("?" * len(terms))
+            df_rows = c.execute(
+                "SELECT token, COUNT(*) AS df FROM belief_tokens WHERE token IN (" + ph + ") GROUP BY token",
+                terms,
+            ).fetchall()
+            weights = [
+                (r["token"], max(0.3, min(math.log(1.0 + n_docs / float(r["df"])), 4.0)))
+                for r in df_rows if r["df"] > 0
+            ]
+            if not weights:
+                beliefs = []
+            else:
+                qt_vals = ",".join(["(?, ?)"] * len(weights))
+                sql = (
+                    "WITH qt(tok, weight) AS (VALUES " + qt_vals + "), "
+                    "matched AS ("
+                    " SELECT bt.belief_id, COUNT(DISTINCT bt.token) AS hits, SUM(qt.weight) AS idf_score"
+                    " FROM belief_tokens bt JOIN qt ON qt.tok=bt.token"
+                    " GROUP BY bt.belief_id"
+                    ") "
+                    "SELECT b.* FROM matched m JOIN belief b ON b.id=m.belief_id "
+                    "WHERE b.status='active' AND NOT EXISTS "
+                    "(SELECT 1 FROM cognition_invalidation i WHERE i.kind='belief' AND i.object_id=b.id) "
+                    "ORDER BY m.hits DESC, m.idf_score DESC, b.last_ts DESC LIMIT ?"
+                )
+                qparams = []
+                for t, w in weights:
+                    qparams.extend((t, w))
+                qparams.append(lim)
+                beliefs = [dict(r) for r in c.execute(sql, qparams).fetchall()]
+        else:
+            sql = ("SELECT b.* FROM belief b WHERE b.status='active' AND NOT EXISTS "
+                   "(SELECT 1 FROM cognition_invalidation i WHERE i.kind='belief' "
+                   " AND i.object_id=b.id)")
+            params = []
+            if terms:
+                sql += (" AND (" + " OR ".join(
+                    ["b.proposition LIKE ? ESCAPE '\\'"] * len(terms)) + ")")
+                params.extend("%" + x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                              for x in terms)
+            sql += " ORDER BY b.last_ts DESC LIMIT ?"
+            params.append(lim)
+            beliefs = [dict(r) for r in c.execute(sql, params).fetchall()]
         # Batch bounded ID sets and resolve source visibility alongside retraction.
         # All supported spans and their live source event are read in one statement per batch.
         for offset in range(0, len(beliefs), 200):
@@ -634,14 +803,54 @@ def retrieval_events(query, scopes, *, limit=80, as_of_time=None):
     if c is None:
         return []
     try:
-        scope_sql=' OR '.join(['session=?']*len(scopes))
-        text_sql=' OR '.join(["payload LIKE ? ESCAPE '\\'"]*len(terms))
-        params=list(scopes)+['%'+x.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%' for x in terms]
-        params += [time.time() if as_of_time is None else float(as_of_time), max(0,int(limit))]
-        rows=c.execute("SELECT e.* FROM event e WHERE ("+scope_sql+") AND ("+text_sql+") "
-                       "AND kind IN ('group_message','private_message') AND ts<=? "
-                       "AND NOT EXISTS (SELECT 1 FROM evidence_retraction r WHERE r.event_id=e.id) "
-                       "ORDER BY ts DESC LIMIT ?",params).fetchall()
+        scope_sql=' OR '.join(['e.session=?']*len(scopes))
+        as_of = time.time() if as_of_time is None else float(as_of_time)
+        lim = max(0, int(limit))
+        if _has_token_index(c):
+            total_row = c.execute(
+                "SELECT COUNT(*) FROM event WHERE kind IN ('group_message','private_message')"
+            ).fetchone()
+            n_docs = max(1, int(total_row[0] if total_row else 1))
+            ph = ",".join("?" * len(terms))
+            df_rows = c.execute(
+                "SELECT token, COUNT(*) AS df FROM event_tokens WHERE token IN (" + ph + ") GROUP BY token",
+                terms,
+            ).fetchall()
+            weights = [
+                (r["token"], max(0.3, min(math.log(1.0 + n_docs / float(r["df"])), 4.0)))
+                for r in df_rows if r["df"] > 0
+            ]
+            if not weights:
+                return []
+            qt_vals = ",".join(["(?, ?)"] * len(weights))
+            sql = (
+                "WITH qt(tok, weight) AS (VALUES " + qt_vals + "), "
+                "matched AS ("
+                " SELECT et.event_id, COUNT(DISTINCT et.token) AS hits, SUM(qt.weight) AS idf_score"
+                " FROM event_tokens et JOIN qt ON qt.tok=et.token"
+                " GROUP BY et.event_id"
+                ") "
+                "SELECT e.* FROM matched m JOIN event e ON e.id=m.event_id "
+                "WHERE (" + scope_sql + ") "
+                "AND e.kind IN ('group_message','private_message') AND e.ts<=? "
+                "AND NOT EXISTS (SELECT 1 FROM evidence_retraction r WHERE r.event_id=e.id) "
+                "ORDER BY m.hits DESC, m.idf_score DESC, e.ts DESC LIMIT ?"
+            )
+            params = []
+            for t, w in weights:
+                params.extend((t, w))
+            params.extend(list(scopes))
+            params.extend([as_of, lim])
+            rows = c.execute(sql, params).fetchall()
+        else:
+            scope_raw=' OR '.join(['session=?']*len(scopes))
+            text_sql=' OR '.join(["payload LIKE ? ESCAPE '\\'"]*len(terms))
+            params=list(scopes)+['%'+x.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%' for x in terms]
+            params += [as_of, lim]
+            rows=c.execute("SELECT e.* FROM event e WHERE ("+scope_raw+") AND ("+text_sql+") "
+                           "AND kind IN ('group_message','private_message') AND ts<=? "
+                           "AND NOT EXISTS (SELECT 1 FROM evidence_retraction r WHERE r.event_id=e.id) "
+                           "ORDER BY ts DESC LIMIT ?",params).fetchall()
         result=[]
         for row in rows:
             item=dict(row);payload=_uj(item['payload'],{})
@@ -789,6 +998,7 @@ def revise_belief(belief_id, new_text, reason="", evidence=(), confidence=None,
                   (new[:400], now,
                    None if confidence is None else float(confidence),
                    str(belief_id)))
+        _index_belief_tokens(c, str(belief_id), new[:400], replace=True)
         for eid in eids:
             c.execute("INSERT OR IGNORE INTO belief_evidence"
                       "(belief_id,event_id,relation,weight,ts) VALUES(?,?,?,?,?)",

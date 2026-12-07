@@ -5,10 +5,13 @@
 
 摘要直接来自搜索结果片段，不经模型改写，避免编造。
 """
+from contextlib import contextmanager
 import json
 import os
 import re
 import time
+
+import memory_sqlite
 
 _DEFAULT_FILE = os.path.join(os.getenv("DATA_DIR", "./data"), "memory", "world_knowledge.json")
 _FILE = _DEFAULT_FILE
@@ -127,32 +130,34 @@ def _norm_record(raw):
     }
 
 
+@contextmanager
+def _sync_conn():
+    path = _path()
+    with memory_sqlite.rw_conn(memory_sqlite.db_path_for(path)) as conn:
+        if memory_sqlite.legacy_is_newer(conn, "world_knowledge", path):
+            memory_sqlite.wk_sync_from_json(conn, path, norm_fn=_norm_record)
+        yield conn
+
+
+def _mirror_json(conn, items_list):
+    if _FILE == _DEFAULT_FILE and not os.getenv("WORLD_KNOWLEDGE_MIRROR_JSON"):
+        return
+    import safe_store
+    if safe_store.atomic_write_json(_path(), {"topics": items_list}):
+        memory_sqlite.record_legacy_sync(conn, "world_knowledge", _path())
+        conn.commit()
+
+
 def load():
-    # 文件没变就直接返回缓存，避免每次回复都重新解析 JSON + 重新分词
-    sig = _file_sig()
-    if sig is not None and _CACHE["sig"] == sig and _CACHE["items"]:
-        return list(_CACHE["items"])
-    _ensure()
     try:
-        if os.path.isfile(_path()):
-            with open(_path(), encoding="utf-8") as f:
-                data = json.load(f) or {}
-            items = data.get("topics")
-            if isinstance(items, list):
-                out = []
-                for it in items:
-                    rec = _norm_record(it)
-                    if rec:
-                        out.append(rec)
-                _CACHE["items"] = out
-                _CACHE["sig"] = sig
-                _CACHE["tokens"] = {
-                    i["key"]: _tok(i["key"]) | _tok(i["summary"]) for i in out}
-                return list(out)
+        with _sync_conn() as conn:
+            rows = conn.execute("SELECT * FROM world_knowledge ORDER BY ts DESC").fetchall()
+            out = [memory_sqlite.wk_row_to_dict(r) for r in rows]
+        _CACHE["items"] = out
+        _CACHE["sig"] = (memory_sqlite.db_path_for(_path()), len(out))
+        return list(out)
     except Exception as e:
         print("[知识库] 读取失败 " + str(e)[:80], flush=True)
-        import safe_store
-        safe_store.preserve_corrupt(_path())
     return []
 
 
@@ -214,8 +219,41 @@ def save(topics):
     if len(archive) > ARCHIVE_MAX:
         archive = sorted(archive, key=lambda x: -float(x.get("ts") or 0))[:ARCHIVE_MAX]
     final = active + archive + quarantined
-    import safe_store
-    return safe_store.atomic_write_json(_path(), {"topics": final})
+    try:
+        with _sync_conn() as conn:
+            existing = {
+                str(r["key"]): (
+                    float(r["ts"] or 0.0), str(r["status"] or ""),
+                    str(r["category"] or ""), str(r["summary"] or ""),
+                    str(r["title"] or ""), str(r["merged_from"] or ""),
+                    str(r["merged_into"] or ""), str(r["quarantine_reason"] or ""),
+                )
+                for r in conn.execute(
+                    "SELECT key, ts, status, category, summary, title, "
+                    "merged_from, merged_into, quarantine_reason FROM world_knowledge"
+                ).fetchall()
+            }
+            want_keys = {it["key"] for it in final}
+            stale = [k for k in existing if k not in want_keys]
+            for k in stale:
+                conn.execute("DELETE FROM world_knowledge_tokens WHERE kb_key=?", (k,))
+                conn.execute("DELETE FROM world_knowledge WHERE key=?", (k,))
+            for rec in final:
+                sig = (
+                    float(rec.get("ts") or 0.0), str(rec.get("status") or ""),
+                    str(rec.get("category") or ""), str(rec.get("summary") or ""),
+                    str(rec.get("title") or ""), str(rec.get("merged_from") or ""),
+                    str(rec.get("merged_into") or ""), str(rec.get("quarantine_reason") or ""),
+                )
+                if existing.get(rec["key"]) != sig:
+                    memory_sqlite.wk_upsert_row(conn, rec)
+            conn.commit()
+            _mirror_json(conn, final)
+        _CACHE["sig"] = None
+        return True
+    except Exception as e:
+        print("[知识库] 保存失败 " + str(e)[:80], flush=True)
+        return False
 
 
 # 知识库的键必须是「话题」，不能是群聊原话。
@@ -484,68 +522,69 @@ def remember(key, title, summary, source="", category="", status=None,
 
 
 def raw_items():
-    """直接读文件里的原始条目（不补默认值）。
-
-    回填类别要靠它：load() 会把缺失的 category 补成「其他」，
-    于是「本来就没类别的老条目」和「她判过确实是其他的」看起来一样，
-    回填就会每轮重判一遍。
-    """
+    """直接读原始条目（保留未补默认值的 raw category）。"""
     try:
-        with open(_path(), encoding="utf-8") as f:
-            data = json.load(f) or {}
-        items = data.get("topics")
-        return [x for x in (items or []) if isinstance(x, dict)]
+        with _sync_conn() as conn:
+            rows = conn.execute("SELECT * FROM world_knowledge ORDER BY ts DESC").fetchall()
+            return [memory_sqlite.wk_row_to_dict(r, raw=True) for r in rows]
     except Exception:
         return []
 
 
 def update_meta(key, category=None, status=None, extra=None):
-    """只改元信息：类别、状态、附加字段。内容、时间戳、来源一律不动。
-
-    回填走这里而不是 remember —— remember 会重跑门禁、刷新 ts，
-    那等于把「她什么时候查到的」这条信息抹掉了。
-    """
-    items = raw_items()
-    hit = False
-    for it in items:
-        if str(it.get("key") or "").strip() != str(key or "").strip():
-            continue
-        if category:
-            it["category"] = _clean_category(category)
-        if status in ("active", "archive"):
-            it["status"] = status
-        if isinstance(extra, dict):
-            for k, v in extra.items():
-                it[k] = v
-        hit = True
-        break
-    if not hit:
-        return False
-    return save(items)
-
-
-def quarantine(key, reason=""):
-    """把一条知识隔离：不进提示词、不进检索，但原文留着可追溯。
-
-    为什么不是删除：她确实查到过那些字，删了就再也说不清
-    「为什么当时会把《看门狗：军团》记成卫戍协议」。隔离只让它不再参与判断。
-    返回 True 表示盘上确实有这样一条并已改状态。
-    """
+    """只改元信息：类别、状态、附加字段。内容、时间戳、来源一律不动。"""
     k = str(key or "").strip()
     if not k:
         return False
-    items = raw_items()
-    hit = False
-    for it in items:
-        if str(it.get("key") or "").strip() != k:
-            continue
-        it["status"] = "quarantined"
-        it["quarantine_reason"] = str(reason or "")[:160]
-        it["quarantined_at"] = time.time()
-        hit = True
-    if not hit:
+    with _sync_conn() as conn:
+        row = conn.execute("SELECT * FROM world_knowledge WHERE key=?", (k,)).fetchone()
+        if row is None:
+            return False
+        rec = memory_sqlite.wk_row_to_dict(row, raw=True)
+        raw_cat = rec.get("category") or ""
+        if category:
+            raw_cat = _clean_category(category)
+            rec["category"] = raw_cat
+        if status in ("active", "archive"):
+            rec["status"] = status
+        if isinstance(extra, dict):
+            for ek, ev in extra.items():
+                rec[ek] = ev
+        memory_sqlite.wk_upsert_row(conn, rec, raw_category=raw_cat)
+        conn.commit()
+        if _FILE != _DEFAULT_FILE or os.getenv("WORLD_KNOWLEDGE_MIRROR_JSON"):
+            all_raw = [
+                memory_sqlite.wk_row_to_dict(r, raw=True)
+                for r in conn.execute("SELECT * FROM world_knowledge ORDER BY ts DESC").fetchall()
+            ]
+            _mirror_json(conn, all_raw)
+    _CACHE["sig"] = None
+    return True
+
+
+def quarantine(key, reason=""):
+    """把一条知识隔离：不进提示词、不进检索，但原文留着可追溯。"""
+    k = str(key or "").strip()
+    if not k:
         return False
-    return save(items)
+    with _sync_conn() as conn:
+        row = conn.execute("SELECT * FROM world_knowledge WHERE key=?", (k,)).fetchone()
+        if row is None:
+            return False
+        rec = memory_sqlite.wk_row_to_dict(row, raw=True)
+        rec["status"] = "quarantined"
+        rec["quarantine_reason"] = str(reason or "")[:160]
+        rec["quarantined_at"] = time.time()
+        memory_sqlite.wk_upsert_row(conn, rec, raw_category=rec.get("category") or "")
+        conn.commit()
+        if _FILE != _DEFAULT_FILE or os.getenv("WORLD_KNOWLEDGE_MIRROR_JSON"):
+            all_raw = [
+                memory_sqlite.wk_row_to_dict(r, raw=True)
+                for r in conn.execute("SELECT * FROM world_knowledge ORDER BY ts DESC").fetchall()
+            ]
+            _mirror_json(conn, all_raw)
+    _CACHE["sig"] = None
+    return True
 
 
 _GARRISON_HINT = re.compile(r"garrison\s*protocol|看门狗", re.I)
@@ -653,13 +692,14 @@ async def judge_and_remember(key, title, summary, source="", llm=None):
 
 
 def get(key, include_quarantined=False):
-    for t in load():
-        if t.get("key") != key:
-            continue
-        if not include_quarantined and str(t.get("status") or "active") == "quarantined":
-            continue
-        return t
-    return None
+    with _sync_conn() as conn:
+        row = conn.execute("SELECT * FROM world_knowledge WHERE key=?", (str(key or ""),)).fetchone()
+    if row is None:
+        return None
+    rec = memory_sqlite.wk_row_to_dict(row)
+    if not include_quarantined and str(rec.get("status") or "active") == "quarantined":
+        return None
+    return rec
 
 
 # 瞬时信息不该沉淀成长期知识：天气会过期，放进就是污染 prompt
@@ -691,12 +731,77 @@ def _is_transient(item):
 def build_block(max_chars=None, query=""):
     """注入提示词用。
 
-    query 非空时优先放相关的条目（按关键词命中）。
+    query 非空时优先放相关的条目（走 SQLite 持久化倒排索引）。
     """
-    topics = [t for t in load() if is_active(t) and not _is_transient(t)]
+    with _sync_conn() as conn:
+        total_active = int(
+            conn.execute("SELECT COUNT(*) FROM world_knowledge WHERE status='active'").fetchone()[0] or 0
+        )
+        if not total_active:
+            try:
+                import memory_usage as _mu
+                _mu.note("world_knowledge:store_empty", [], query=query,
+                         injected_chars=0, candidates=0, scene="any")
+            except Exception:
+                pass
+            return ""
+        limit = int(max_chars or BLOCK_LIMIT)
+        q = str(query or "")
+        if q:
+            qtok = _tok(q)
+            scored_map = {}
+            for r in conn.execute(
+                "SELECT * FROM world_knowledge WHERE status='active' AND key != '' AND instr(?, key) > 0",
+                (q,),
+            ).fetchall():
+                rec = memory_sqlite.wk_row_to_dict(r)
+                if not _is_transient(rec):
+                    scored_map[rec["key"]] = (99.0, -float(rec.get("ts") or 0), rec)
+            if qtok:
+                idf = memory_sqlite.idf_weights(conn, "world_knowledge_tokens", "token", total_active, qtok)
+                if idf:
+                    vals = ", ".join("(?,?)" for _ in idf)
+                    params = []
+                    for tok, w in idf.items():
+                        params.extend((tok, float(w)))
+                    sql = (
+                        "WITH qt(token, idf) AS (VALUES " + vals + "), "
+                        "ranked AS ("
+                        " SELECT t.kb_key, SUM(t.weight * qt.idf) AS sc"
+                        " FROM world_knowledge_tokens t JOIN qt ON qt.token = t.token"
+                        " GROUP BY t.kb_key"
+                        ") "
+                        "SELECT k.*, ranked.sc FROM ranked "
+                        "JOIN world_knowledge k ON k.key = ranked.kb_key "
+                        "WHERE k.status='active' "
+                        "ORDER BY ranked.sc DESC, k.ts DESC LIMIT 8"
+                    )
+                    for r in conn.execute(sql, params):
+                        rec = memory_sqlite.wk_row_to_dict(r)
+                        if _is_transient(rec):
+                            continue
+                        k = rec["key"]
+                        sc = float(r["sc"] or 0.0)
+                        if k not in scored_map or scored_map[k][0] < sc:
+                            scored_map[k] = (sc, -float(rec.get("ts") or 0), rec)
+            topics = [v[2] for v in sorted(scored_map.values(), key=lambda x: (-x[0], x[1]))]
+        else:
+            topics = [
+                memory_sqlite.wk_row_to_dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM world_knowledge WHERE status='active' ORDER BY ts DESC LIMIT 12"
+                ).fetchall()
+            ]
+            topics = [t for t in topics if not _is_transient(t)]
     if not topics:
-        # 库是空的 —— 和「有库但没查中」是两回事，必须分开记，
-        # 否则「空命中率」会把写入门禁的问题掩盖成检索的问题。
+        if q:
+            try:
+                import memory_usage as _mu
+                _mu.note("world_knowledge", [], query=query, injected_chars=0,
+                         candidates=total_active, fallback=False, scene="any")
+            except Exception:
+                pass
+            return ""
         try:
             import memory_usage as _mu
             _mu.note("world_knowledge:store_empty", [], query=query,
@@ -704,35 +809,14 @@ def build_block(max_chars=None, query=""):
         except Exception:
             pass
         return ""
-    limit = int(max_chars or BLOCK_LIMIT)
-
-    q = str(query or "")
-    if q:
-        qtok = _tok(q)
-
-        def score(t):
-            key = str(t.get("key") or "")
-            if key and key in q:
-                return 99            # 话题名整词命中，直接排最前
-            tk = _CACHE["tokens"].get(key) or _tok(key) | _tok(t.get("title") or "")
-            return len(qtok & tk) * 10
-
-        topics = sorted(topics, key=lambda t: (-score(t), -float(t.get("ts") or 0)))
-    else:
-        topics = sorted(topics, key=lambda t: -float(t.get("ts") or 0))
 
     lines = []
     used = 0
     _picked = []
     _fb = False
     for t in topics:
-        if q and score(t) <= 0:
-            continue
-        # 每条只截 90 字——搜索结果原文动辄几百字，
-        # 全塞进去会把她自己的话挤到 prompt 末尾，反而被忽略。
         body = " ".join(str(t.get("summary") or "").split())[:90]
         key = str(t.get("key") or "").strip()
-        # 正文和标题都空就别占位了——之前会注入一条只有「- 」的空条目
         if not body and not key:
             continue
         row = "- " + (("【" + key[:16] + "】") if key else "") + body
@@ -743,13 +827,13 @@ def build_block(max_chars=None, query=""):
         lines.append(row)
         _picked.append(key or body[:24])
         used += len(row)
-        if len(lines) >= 2:      # 最多两条，够用就行
+        if len(lines) >= 2:
             break
     if not lines:
         try:
             import memory_usage as _mu
             _mu.note("world_knowledge", [], query=query, injected_chars=0,
-                     candidates=len(topics), fallback=False, scene="any")
+                     candidates=total_active, fallback=False, scene="any")
         except Exception:
             pass
         return ""
@@ -757,7 +841,7 @@ def build_block(max_chars=None, query=""):
         import memory_usage as _mu
         _mu.note("world_knowledge", [_mu.key_kb(k) for k in _picked],
                  query=query, injected_chars=used,
-                 candidates=len(topics), fallback=_fb, scene="any")
+                 candidates=total_active, fallback=_fb, scene="any")
     except Exception:
         pass
     verified = all(t.get("verified") is True for t in topics[:len(lines)])

@@ -17,10 +17,13 @@ histories.json 仍然是她对话记忆的快照（一条都不删的口径不�
 本文件是**流水**，按体积轮转，所以删它的旧段不算删记忆。
 """
 from collections import deque
+import hashlib
 import json
 import os
 import threading
 import time
+
+import memory_sqlite
 
 _LOCK = threading.Lock()
 MAX_BYTES = int(os.getenv("HISTORY_LOG_MAX_BYTES", "8000000"))
@@ -28,6 +31,8 @@ MAX_SEGMENTS = int(os.getenv("HISTORY_LOG_MAX_SEGMENTS", "5"))
 ROLE_KEEP = 2000
 _TAIL_KEEP = 64
 _INDEX = {"signature": None, "tails": {}, "times": {}}
+_SYNCED_FAST = {}  # norm_db_path -> (mtime_ns, size)
+_LAST_TS_CACHE = {}  # norm_db_path -> {session_key: max_ts}
 
 
 def _dir():
@@ -59,6 +64,81 @@ def _index_record(row):
     key = row["key"]
     _INDEX["tails"].setdefault(key, deque(maxlen=_TAIL_KEEP)).append(row)
     _INDEX["times"][key] = max(_INDEX["times"].get(key, 0.0), float(row.get("ts") or 0))
+
+
+def _fast_main_sig(p):
+    try:
+        st = os.stat(p)
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def _sig_digest():
+    p = _path()
+    if not os.path.isfile(p + ".1"):
+        st_sig = _fast_main_sig(p)
+        if st_sig is not None:
+            return f"f:{st_sig[0]}:{st_sig[1]}"
+    sig = _signature()
+    raw = json.dumps(sig, sort_keys=False)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _sync_sqlite_if_needed(conn=None):
+    """Sync history_turns from legacy JSONL files only when files changed externally."""
+    p = _path()
+    dbp = memory_sqlite.db_path_for(p)
+    db_key = os.path.normcase(os.path.abspath(dbp))
+    has_rot = os.path.isfile(p + ".1")
+    main_sig = _fast_main_sig(p)
+    if not has_rot:
+        if main_sig is None:
+            return None
+        if _SYNCED_FAST.get(db_key) == main_sig:
+            return False
+    else:
+        sig_items = [item for item in _signature() if item[1] is not None]
+        if not sig_items:
+            return None
+    digest = _sig_digest()
+
+    def _run(c):
+        row = c.execute(
+            "SELECT source_path FROM legacy_sync WHERE store='history_log'"
+        ).fetchone()
+        if row is not None and str(row["source_path"] or "") == digest:
+            if not has_rot and main_sig is not None:
+                _SYNCED_FAST[db_key] = main_sig
+            return False
+        c.execute("DELETE FROM history_turns")
+        rows = [
+            (str(r["key"])[:80], str(r.get("role") or "")[:12],
+             str(r.get("content") or "")[:2000], float(r.get("ts") or 0.0))
+            for r in _lines()
+        ]
+        if rows:
+            c.executemany(
+                "INSERT INTO history_turns(session_key, role, content, ts) VALUES(?,?,?,?)",
+                rows,
+            )
+        c.execute(
+            "INSERT INTO legacy_sync(store, source_path, mtime_ns, size, synced_at) "
+            "VALUES('history_log', ?, 0, ?, ?) "
+            "ON CONFLICT(store) DO UPDATE SET "
+            "source_path=excluded.source_path, size=excluded.size, synced_at=excluded.synced_at",
+            (digest, len(rows), time.time()),
+        )
+        c.commit()
+        if not has_rot and main_sig is not None:
+            _SYNCED_FAST[db_key] = main_sig
+        _LAST_TS_CACHE.pop(db_key, None)
+        return True
+
+    if conn is not None:
+        return _run(conn)
+    with memory_sqlite.rw_conn(dbp) as c:
+        return _run(c)
 
 
 def _refresh():
@@ -107,10 +187,38 @@ def append(key, role, content, ts=None):
         with _LOCK:
             before = _signature() if _INDEX["signature"] is not None else None
             os.makedirs(_dir(), exist_ok=True)
-            _rotate_if_needed()
-            line = json.dumps(rec, ensure_ascii=False) + "\n"
-            with open(_path(), "a", encoding="utf-8", newline="\n") as f:
-                f.write(line)
+            p = _path()
+            dbp = memory_sqlite.db_path_for(p)
+            db_key = os.path.normcase(os.path.abspath(dbp))
+            with memory_sqlite.rw_conn(dbp) as conn:
+                if os.path.isfile(p):
+                    _sync_sqlite_if_needed(conn)
+                _rotate_if_needed()
+                line = json.dumps(rec, ensure_ascii=False) + "\n"
+                with open(p, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(line)
+                conn.execute(
+                    "INSERT INTO history_turns(session_key, role, content, ts) VALUES(?,?,?,?)",
+                    (rec["key"], rec["role"], rec["content"], rec["ts"]),
+                )
+                digest = _sig_digest()
+                conn.execute(
+                    "INSERT INTO legacy_sync(store, source_path, mtime_ns, size, synced_at) "
+                    "VALUES('history_log', ?, 0, 0, ?) "
+                    "ON CONFLICT(store) DO UPDATE SET "
+                    "source_path=excluded.source_path, synced_at=excluded.synced_at",
+                    (digest, time.time()),
+                )
+                conn.commit()
+                if not os.path.isfile(p + ".1"):
+                    st_sig = _fast_main_sig(p)
+                    if st_sig is not None:
+                        _SYNCED_FAST[db_key] = st_sig
+                ts_map = _LAST_TS_CACHE.get(db_key)
+                if ts_map is not None:
+                    prev_t = ts_map.get(rec["key"], 0.0)
+                    if rec["ts"] > prev_t:
+                        ts_map[rec["key"]] = rec["ts"]
             if before is not None:
                 after = _signature()
                 old_file, new_file = before[-1][1], after[-1][1]
@@ -151,19 +259,53 @@ def last_ts(key):
     返回 0 而不是 now 是有意的：「不知道」和「刚刚」是两件事，
     拿 now 兜底就是那个 bug 本来的样子。
     """
+    k = str(key or "")
+    if not k:
+        return 0.0
     with _LOCK:
-        _refresh()
-        return _INDEX["times"].get(str(key or ""), 0.0)
+        p = _path()
+        dbp = memory_sqlite.db_path_for(p)
+        db_key = os.path.normcase(os.path.abspath(dbp))
+        has_rot = os.path.isfile(p + ".1")
+        if not has_rot and not os.path.isfile(p) and not os.path.isfile(dbp):
+            return 0.0
+        if not has_rot:
+            st_sig = _fast_main_sig(p)
+            if st_sig is not None and _SYNCED_FAST.get(db_key) == st_sig and db_key in _LAST_TS_CACHE:
+                return float(_LAST_TS_CACHE[db_key].get(k) or 0.0)
+        with memory_sqlite.rw_conn(dbp) as conn:
+            _sync_sqlite_if_needed(conn)
+            ts_map = {}
+            for r in conn.execute("SELECT session_key, MAX(ts) FROM history_turns GROUP BY session_key"):
+                if r[1] is not None:
+                    ts_map[str(r[0])] = float(r[1])
+            _LAST_TS_CACHE[db_key] = ts_map
+            return float(ts_map.get(k) or 0.0)
 
 
 def tail(key, n=12):
     k = str(key or "")
     n = max(1, int(n))
     with _LOCK:
-        if n > _TAIL_KEEP:
-            return list(deque((r for r in _lines() if r["key"] == k), maxlen=n))
-        _refresh()
-        return [dict(row) for row in list(_INDEX["tails"].get(k, ()))[-n:]]
+        p = _path()
+        dbp = memory_sqlite.db_path_for(p)
+        has_rot = os.path.isfile(p + ".1")
+        if not has_rot and not os.path.isfile(p) and not os.path.isfile(dbp):
+            return []
+        with memory_sqlite.rw_conn(dbp) as conn:
+            _sync_sqlite_if_needed(conn)
+            rows = conn.execute(
+                "SELECT session_key, role, content, ts FROM ("
+                " SELECT id, session_key, role, content, ts FROM history_turns "
+                " WHERE session_key=? ORDER BY ts DESC, id DESC LIMIT ?"
+                ") ORDER BY ts ASC, id ASC",
+                (k, n),
+            ).fetchall()
+            return [
+                {"key": str(r["session_key"]), "role": str(r["role"]),
+                 "content": str(r["content"]), "ts": float(r["ts"] or 0.0)}
+                for r in rows
+            ]
 
 
 def replay(key, n=ROLE_KEEP):
@@ -176,13 +318,22 @@ def stats():
         size = os.path.getsize(_path())
     except Exception:
         size = 0
-    keys = set()
-    n = 0
-    for rec in _lines():
-        keys.add(rec.get("key"))
-        n += 1
-    return {"lines": n, "sessions": len(keys), "bytes": size,
-            "max_bytes": MAX_BYTES}
+    with _LOCK:
+        dbp = memory_sqlite.db_path_for(_path())
+        sig_items = [item for item in _signature() if item[1] is not None]
+        if not sig_items and not os.path.isfile(dbp):
+            return {"lines": 0, "sessions": 0, "bytes": size, "max_bytes": MAX_BYTES}
+        with memory_sqlite.rw_conn(dbp) as conn:
+            _sync_sqlite_if_needed(conn)
+            row = conn.execute(
+                "SELECT COUNT(*) AS lines, COUNT(DISTINCT session_key) AS sessions FROM history_turns"
+            ).fetchone()
+            return {
+                "lines": int(row["lines"] or 0),
+                "sessions": int(row["sessions"] or 0),
+                "bytes": size,
+                "max_bytes": MAX_BYTES,
+            }
 
 
 def backfill_histories(store_path=None, dry_run=False):

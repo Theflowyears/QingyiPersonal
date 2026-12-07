@@ -17,13 +17,17 @@
   }
 }
 """
+from contextlib import contextmanager
 import json
 from functools import wraps
 import math
 import os
 import re
 import secrets
+import threading
 import time
+
+import memory_sqlite
 
 _DEFAULT_FILE = os.path.join(os.getenv("DATA_DIR", "./data"), "memory", "group_facts.json")
 _FILE = _DEFAULT_FILE
@@ -41,6 +45,27 @@ _PENDING = {"need": False}
 
 _cache = {"data": None, "ts": 0.0}
 _TTL = 2.0
+_WRITE_LOCK = threading.RLock()
+
+
+@contextmanager
+def _sync_conn():
+    path = _path()
+    with memory_sqlite.rw_conn(memory_sqlite.db_path_for(path)) as conn:
+        if memory_sqlite.legacy_is_newer(conn, "group_facts", path):
+            memory_sqlite.gf_sync_from_json(conn, path, _importance)
+        yield conn
+
+
+def _mirror_json(conn, data):
+    if _FILE == _DEFAULT_FILE and not os.getenv("GROUP_FACTS_MIRROR_JSON"):
+        return True
+    import safe_store
+    if safe_store.atomic_write_json(_path(), data):
+        memory_sqlite.record_legacy_sync(conn, "group_facts", _path())
+        conn.commit()
+        return True
+    return False
 
 
 def _ensure():
@@ -51,44 +76,45 @@ def _ensure():
 
 
 def _load(force=False):
-    now = time.time()
-    if (not force and _cache["data"] is not None and _cache.get("path") == _path()
-            and (now - _cache["ts"]) < _TTL):
-        return _cache["data"]
     data = {"groups": {}}
     try:
-        _ensure()
-        if os.path.isfile(_path()):
-            with open(_path(), encoding="utf-8") as f:
-                got = json.load(f) or {}
-            if isinstance(got, dict) and isinstance(got.get("groups"), dict):
-                data = got
+        with _sync_conn() as conn:
+            groups = {}
+            for r in conn.execute("SELECT * FROM group_facts ORDER BY rowid ASC"):
+                gid = str(r["group_id"])
+                d = memory_sqlite.gf_row_to_dict(r)
+                grp = groups.setdefault(gid, {"entries": [], "updated": 0.0})
+                grp["entries"].append(d)
+                ts_val = float(d.get("ts") or 0.0)
+                if ts_val > grp["updated"]:
+                    grp["updated"] = ts_val
+            data["groups"] = groups
     except Exception as e:
         print("[群事实库] 读取失败 " + str(e)[:80], flush=True)
-        import safe_store
-        safe_store.preserve_corrupt(_path())
     _cache["data"] = data
     _cache["path"] = _path()
-    _cache["ts"] = now
+    _cache["ts"] = time.time()
     return data
 
 
 def _save(data):
-    import safe_store
-    if safe_store.atomic_write_json(_path(), data):
+    try:
+        with _sync_conn() as conn:
+            memory_sqlite.gf_replace_all(conn, data, _importance)
+            ok = _mirror_json(conn, data)
         _cache["data"] = data
         _cache["path"] = _path()
         _cache["ts"] = time.time()
-        return True
-    return False
+        return ok
+    except Exception as e:
+        print("[群事实库] 保存失败 " + str(e)[:80], flush=True)
+        return False
 
 
 def _serialized_change(fn):
     @wraps(fn)
     def change(*args, **kwargs):
-        from safe_store import file_transaction
-        with file_transaction(_path()):
-            _load(force=True)
+        with _WRITE_LOCK:
             return fn(*args, **kwargs)
     return change
 
@@ -110,48 +136,77 @@ def _norm(s):
 
 
 def get_entries(group_id):
-    g = (_load().get("groups") or {}).get(str(group_id)) or {}
-    ents = g.get("entries")
-    return list(ents) if isinstance(ents, list) else []
+    with _sync_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_facts WHERE group_id=? ORDER BY rowid ASC",
+            (str(group_id),),
+        ).fetchall()
+        return [memory_sqlite.gf_row_to_dict(r) for r in rows]
 
 
 def unsourced_entries(limit=8):
     """还没绑逐命题来源的群事实，供人工标注面板挑样本（近期优先）。"""
-    out = []
-    for gid, group in (_load().get("groups") or {}).items():
-        for entry in group.get("entries") or []:
-            if not entry.get("source_event_ids"):
-                out.append({"group_id": str(gid), "id": entry.get("id"),
-                            "topic": entry.get("topic", ""), "text": entry.get("text", ""),
-                            "ts": entry.get("ts")})
-    out.sort(key=lambda r: -(r.get("ts") or 0))
-    return out[:int(limit)]
+    with _sync_conn() as conn:
+        rows = conn.execute(
+            "SELECT group_id, id, topic, text, ts FROM group_facts "
+            "WHERE source_event_ids_json IN ('','[]') "
+            "ORDER BY ts DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [
+            {
+                "group_id": str(r["group_id"]),
+                "id": str(r["id"]),
+                "topic": str(r["topic"] or ""),
+                "text": str(r["text"] or ""),
+                "ts": float(r["ts"] or 0.0),
+            }
+            for r in rows
+        ]
 
 
 @_serialized_change
 def set_source(group_id, entry_id, event_ids):
     """人工/自动给一条群事实绑定真实事件号。只改来源，不动文本。"""
-    data = _load()
-    group = (data.get("groups") or {}).get(str(group_id)) or {}
-    for entry in group.get("entries") or []:
-        if entry.get("id") == entry_id:
-            entry["source_event_ids"] = [str(x) for x in (event_ids or [])
-                                         if str(x or "").strip()]
-            return bool(_save(data))
-    return False
+    gid = str(group_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_facts WHERE group_id=? AND id=?",
+            (gid, str(entry_id)),
+        ).fetchone()
+        if row is None:
+            return False
+        entry = memory_sqlite.gf_row_to_dict(row)
+        entry["source_event_ids"] = [
+            str(x) for x in (event_ids or []) if str(x or "").strip()
+        ]
+        memory_sqlite.gf_upsert_row(conn, gid, entry, _importance(entry))
+        conn.commit()
+    if _FILE != _DEFAULT_FILE or os.getenv("GROUP_FACTS_MIRROR_JSON"):
+        _mirror_json_from_db()
+    _cache["data"] = None
+    return True
+
+
+def _mirror_json_from_db():
+    data = _load(force=True)
+    with _sync_conn() as conn:
+        _mirror_json(conn, data)
 
 
 @_serialized_change
 def delete_entry(group_id, entry_id):
     """人工删除一条无法绑定来源的群事实。返回是否删到。"""
-    data = _load()
-    group = (data.get("groups") or {}).get(str(group_id)) or {}
-    entries = group.get("entries") or []
-    keep = [e for e in entries if e.get("id") != entry_id]
-    if len(keep) == len(entries):
-        return False
-    group["entries"] = keep
-    return bool(_save(data))
+    gid, eid = str(group_id), str(entry_id)
+    with _sync_conn() as conn:
+        conn.execute("DELETE FROM group_fact_tokens WHERE group_id=? AND fact_id=?", (gid, eid))
+        cur = conn.execute("DELETE FROM group_facts WHERE group_id=? AND id=?", (gid, eid))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    if deleted and (_FILE != _DEFAULT_FILE or os.getenv("GROUP_FACTS_MIRROR_JSON")):
+        _mirror_json_from_db()
+    _cache["data"] = None
+    return deleted
 
 
 @_serialized_change
@@ -161,16 +216,30 @@ def add_entry(group_id, topic, text, ts=None, aliases=None, *, status="active", 
     txt = str(text or "").strip()
     if not txt:
         return None
-    data = _load()
-    g = data.setdefault("groups", {}).setdefault(gid, {"entries": [], "updated": 0})
-    ents = g.setdefault("entries", [])
     key = _norm(txt)
     source_event_ids = [str(eid) for eid in source_event_ids if str(eid or "").strip()]
-    for e in ents:
-        if _norm(e.get("text")) == key:
+    with _sync_conn() as conn:
+        hit_row = conn.execute(
+            "SELECT * FROM group_facts WHERE group_id=? AND text=? LIMIT 1",
+            (gid, txt),
+        ).fetchone()
+        if hit_row is None:
+            cand_id = None
+            for r in conn.execute(
+                "SELECT id, text FROM group_facts WHERE group_id=?", (gid,)
+            ):
+                if _norm(r["text"]) == key:
+                    cand_id = r["id"]
+                    break
+            if cand_id is not None:
+                hit_row = conn.execute(
+                    "SELECT * FROM group_facts WHERE group_id=? AND id=?",
+                    (gid, cand_id),
+                ).fetchone()
+        if hit_row is not None:
+            e = memory_sqlite.gf_row_to_dict(hit_row)
             e["hits"] = int(e.get("hits", 1)) + 1
             e["ts"] = ts or time.time()
-            # 同一件事被换了种说法再说一遍：把说法收进别名，别丢
             for _a in _clean_aliases(aliases):
                 if _a not in (e.get("aliases") or []):
                     e.setdefault("aliases", []).append(_a)
@@ -180,63 +249,64 @@ def add_entry(group_id, topic, text, ts=None, aliases=None, *, status="active", 
                                                            *source_event_ids]))
                 if status == "active" and e.get("status") == "pending_review":
                     e["status"] = "active"
-            g["updated"] = time.time()
-            if not _save(data):
-                return None
-            # 命中数变了但内容没变：把签名对齐，别让下一轮误判成"文件变了"去全量重建。
-            # 4000 条重建要 1.5 秒，落在对话中途就是卡死。
-            try:
-                grp = (_INDEX.get("groups") or {}).get(gid)
-                if grp and str(e.get("id")) in grp.get("entries", {}):
-                    grp["entries"][str(e.get("id"))] = e
-                _INDEX["sig"] = _file_sig()
-            except Exception:
-                _INDEX["sig"] = None
+            memory_sqlite.gf_upsert_row(conn, gid, e, _importance(e))
+            conn.commit()
+            if _FILE != _DEFAULT_FILE or os.getenv("GROUP_FACTS_MIRROR_JSON"):
+                _mirror_json_from_db()
+            _cache["data"] = None
             return e
-    _als = _clean_aliases(aliases)
-    rec = {
-        "id": secrets.token_hex(4),
-        "topic": str(topic or "其他")[:24],
-        "text": _cut_clean(txt, 400),
-        "ts": float(ts or time.time()),
-        "hits": 1,
-        # 别名 = 用户自己怎么说这件事的。topic 是 LLM 起的名字，
-        # 用户原话永远整词命中不了它，打分最重的那一项等于白设。
-        "aliases": _als,
-        "superseded": [],
-    }
-    if status == "pending_review":
-        rec["status"] = status
-    if source_event_ids:
-        rec["source_event_ids"] = list(dict.fromkeys(source_event_ids))
-    ents.append(rec)
-    if len(ents) > MAX_ENTRIES_PER_GROUP:
-        active = [e for e in ents if e.get("status", "active") == "active"]
-        if len(active) > MAX_ENTRIES_PER_GROUP:
-            priority = sorted(active, key=lambda e: (int(e.get("hits", 1)), float(e.get("ts") or 0)),
-                              reverse=True)
-            for e in priority[MAX_ENTRIES_PER_GROUP:]:
-                e.update(status="archived", archived_at=time.time(), archive_reason="active_limit")
-    g["updated"] = time.time()
-    if not _save(data):
-        return None
-    # 增量维护索引：只给这一条分词并挂进倒排，
-    # 避免下一轮 _ensure_index 看到文件变了就全量重建（400 条要 50ms+）
-    try:
-        _index_add(gid, rec)
-    except Exception:
-        _INDEX["sig"] = None      # 出问题就退回全量重建，宁可慢也别错
+
+        _als = _clean_aliases(aliases)
+        rec = {
+            "id": secrets.token_hex(4),
+            "topic": str(topic or "其他")[:24],
+            "text": _cut_clean(txt, 400),
+            "ts": float(ts or time.time()),
+            "hits": 1,
+            "aliases": _als,
+            "superseded": [],
+        }
+        if status == "pending_review":
+            rec["status"] = status
+        if source_event_ids:
+            rec["source_event_ids"] = list(dict.fromkeys(source_event_ids))
+        memory_sqlite.gf_upsert_row(conn, gid, rec, _importance(rec))
+        total_gid = int(
+            conn.execute("SELECT COUNT(*) FROM group_facts WHERE group_id=?", (gid,)).fetchone()[0] or 0
+        )
+        if total_gid > MAX_ENTRIES_PER_GROUP:
+            active_rows = conn.execute(
+                "SELECT id, hits, ts FROM group_facts WHERE group_id=? AND status='active' "
+                "ORDER BY hits DESC, ts DESC",
+                (gid,),
+            ).fetchall()
+            if len(active_rows) > MAX_ENTRIES_PER_GROUP:
+                now_ts = time.time()
+                for ov in active_rows[MAX_ENTRIES_PER_GROUP:]:
+                    full_r = conn.execute(
+                        "SELECT * FROM group_facts WHERE group_id=? AND id=?", (gid, ov["id"])
+                    ).fetchone()
+                    if full_r is not None:
+                        d = memory_sqlite.gf_row_to_dict(full_r)
+                        d.update(status="archived", archived_at=now_ts, archive_reason="active_limit")
+                        memory_sqlite.gf_upsert_row(conn, gid, d, _importance(d))
+        conn.commit()
+    if _FILE != _DEFAULT_FILE or os.getenv("GROUP_FACTS_MIRROR_JSON"):
+        _mirror_json_from_db()
+    _cache["data"] = None
     return rec
 
 
 def supersede_entry(group_id, entry_id, new_text):
     """用新说法覆盖旧条目，但旧内容仍留在 superseded 里。"""
-    gid = str(group_id)
-    data = _load()
-    g = data.setdefault("groups", {}).setdefault(gid, {"entries": [], "updated": 0})
-    for e in g.get("entries") or []:
-        if str(e.get("id")) != str(entry_id):
-            continue
+    gid, eid = str(group_id), str(entry_id)
+    with _sync_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM group_facts WHERE group_id=? AND id=?", (gid, eid)
+        ).fetchone()
+        if row is None:
+            return False
+        e = memory_sqlite.gf_row_to_dict(row)
         old = str(e.get("text") or "")
         if old:
             e.setdefault("superseded", []).append({"text": old, "ts": time.time()})
@@ -244,10 +314,12 @@ def supersede_entry(group_id, entry_id, new_text):
         e["text"] = str(new_text or old)[:400]
         e["ts"] = time.time()
         e["hits"] = int(e.get("hits", 1)) + 1
-        g["updated"] = time.time()
-        _save(data)
-        return True
-    return False
+        memory_sqlite.gf_upsert_row(conn, gid, e, _importance(e))
+        conn.commit()
+    if _FILE != _DEFAULT_FILE or os.getenv("GROUP_FACTS_MIRROR_JSON"):
+        _mirror_json_from_db()
+    _cache["data"] = None
+    return True
 
 
 def migrate_summary(group_id, summary):
@@ -1056,88 +1128,71 @@ def _rank_key(relevance, entry):
         return float(relevance or 0.0) * 1000.0 + _importance(entry) * 10.0             + float(entry.get("ts") or 0.0) / 1e9
 
 
+def _mix_recent_and_important_sql(conn, gid, recent_n=40, imp_n=20, include_archived=False):
+    st_clause = "status != 'pending_review'" if include_archived else "status NOT IN ('pending_review','archived')"
+    recent_rows = conn.execute(
+        f"SELECT * FROM group_facts WHERE group_id=? AND {st_clause} ORDER BY ts DESC LIMIT ?",
+        (gid, int(recent_n)),
+    ).fetchall()
+    recent = [memory_sqlite.gf_row_to_dict(r) for r in recent_rows]
+    seen = {str(e.get("id") or "") for e in recent}
+    imp_rows = conn.execute(
+        f"SELECT * FROM group_facts WHERE group_id=? AND {st_clause} ORDER BY importance DESC, ts DESC LIMIT ?",
+        (gid, int(imp_n + recent_n)),
+    ).fetchall()
+    extra = []
+    for r in imp_rows:
+        d = memory_sqlite.gf_row_to_dict(r)
+        if str(d.get("id") or "") not in seen:
+            extra.append(d)
+            if len(extra) >= imp_n:
+                break
+    return extra + recent
+
+
 def build_context(group_id, query="", budget=None, include_archived=False):
-    """挑相关的条目注入提示词。
-
-    走倒排索引：先找命中词条的候选，再只对候选打分排序。
-    数据涨到几千条时也不会变慢，因为不参与匹配的条目根本不进入排序。
-    """
+    """挑相关的条目注入提示词。走 SQLite 持久化倒排索引，零冷启建索。"""
     gid = str(group_id)
-    idx = _ensure_index().get(gid)
-    if not idx:
-        # 索引里没有这个群，退回直接读（可能是刚写入还没重建）
-        ents = get_entries(gid)
-        if not ents:
-            return ""
-        idx = None
-
     limit = CONTEXT_BUDGET if budget is None else max(0, int(budget))
     if limit <= 0:
         return ""
     q = str(query or "").strip()
-    _fb = False          # 这一轮是不是走的兜底（没检索命中）
+    _fb = False
 
-    if idx is None:
-        ranked = sorted(ents, key=lambda e: -float(e.get("ts") or 0))
-        cands = ranked
-        _fb = True
-    else:
-        entries = idx["entries"]
-        q = q
+    with _sync_conn() as conn:
+        st_clause = "status != 'pending_review'" if include_archived else "status NOT IN ('pending_review','archived')"
+        cnt_row = conn.execute(
+            f"SELECT COUNT(*) FROM group_facts WHERE group_id=? AND {st_clause}",
+            (gid,),
+        ).fetchone()
+        if not cnt_row or int(cnt_row[0] or 0) <= 0:
+            return ""
         if not q:
-            cands = _mix_recent_and_important(idx, entries)
+            cands = _mix_recent_and_important_sql(conn, gid, include_archived=include_archived)
             _fb = True
         else:
             qtok = _tokens(q)
-            inv = idx["inv"]
-            # 从「最小的词桶」取候选，并设上限。
-            # 高频词（比如「阿甲」）的桶可能有几千条，全捞出来排序就会变慢；
-            # 只取最稀有的那些词命中的条目，既快又更准。
-            buckets = []
-            for t in qtok:
-                got = inv.get(t)
-                if got:
-                    buckets.append((len(got), t, got))
-            buckets.sort(key=lambda x: x[0])
-            hit = set()
-            for size, _t, got in buckets:
-                hit |= got
-                if len(hit) >= CANDIDATE_CAP:
-                    break
-            if len(hit) > CANDIDATE_CAP:
-                # 还是太大：只留最新的 CAP 条，保证上界
-                order = idx["order"]
-                recent = set(order[-CANDIDATE_CAP:])
-                hit &= recent
-            if hit:
-                tokmap = idx["tokens"]
+            hits = memory_sqlite.gf_query_candidates(
+                conn, gid, qtok, limit=60, include_archived=include_archived
+            )
+            if hits:
                 scored = []
-                for eid in hit:
-                    e = entries.get(eid)
-                    if not e:
-                        continue
-                    sc = _score_fast(e, q, qtok, tokmap.get(eid) or (), idx)
-                    if sc <= 0:
-                        continue        # 零相关不进排序，缩小候选
+                for e in hits:
+                    sc = float(e.get("_tok_score") or 0.0)
+                    tp = str(e.get("topic") or "")
+                    if tp and tp in q:
+                        sc += 5.0
+                    for a in (e.get("aliases") or []):
+                        al = str(a or "").strip()
+                        if al and al in q:
+                            sc += 5.0
                     scored.append((sc, e))
-                if scored:
-                    # 排序：相关度优先，同分时重要的在前（参考 Generative Agents
-                    # 的 importance 因子），再往后才看时间。
-                    # 现在多带两个因子：这条记忆被用上过没有（used/last_used，
-                    # 来自 memory_usage 的检索账）与时间衰减 —— 见 recall_link。
-                    # 以前 used 完全没进打分，所以「从来没被引用过的条目」和
-                    # 「常被用到的条目」在这里是平权的，档案越长越挤。
-                    scored.sort(key=lambda x: -_rank_key(x[0], x[1]))
-                    cands = [e for _s, e in scored]
-                else:
-                    cands = _mix_recent_and_important(idx, entries)
-                    _fb = True
+                scored.sort(key=lambda x: -_rank_key(x[0], x[1]))
+                cands = [e for _s, e in scored]
             else:
-                # 一个字都没命中：最近 + 重要混着给，别什么都不给
-                cands = _mix_recent_and_important(idx, entries)
+                cands = _mix_recent_and_important_sql(conn, gid, include_archived=include_archived)
                 _fb = True
 
-    # 标题也算进预算，否则「700 字预算」实际会吐出 729 字
     _HEAD = "\n【这个群的长期记忆 · 这里的东西只会新增，不会被删】\n"
     lines = []
     used = 0
@@ -1145,8 +1200,6 @@ def build_context(group_id, query="", budget=None, include_archived=False):
     limit = max(200, limit - len(_HEAD))
     cands = [e for e in cands if e.get("status") != "pending_review"]
     if not include_archived:
-        # 默认不端归档：预算要留给「她最近真的在用」的东西。
-        # 但条目一条都没删，include_archived=True 就能原样查回来。
         cands = [e for e in cands
                  if str(e.get("status") or "active") != "archived"]
     for e in cands:
@@ -1154,7 +1207,7 @@ def build_context(group_id, query="", budget=None, include_archived=False):
         if used + len(row) > limit:
             if lines:
                 break
-            continue          # 单条就超预算，跳过它试下一条
+            continue
         lines.append(row)
         _picked.append(e)
         used += len(row)
@@ -1162,7 +1215,6 @@ def build_context(group_id, query="", budget=None, include_archived=False):
         return ""
     _note_usage(_picked, q, used + len(_HEAD), _fb, len(cands))
     if include_archived:
-        # 归档条目被显式查到 = 她还需要它 —— 复活，别让它一直躺在归档里
         _revived = [str(e.get("id") or "") for e in (_picked or [])
                     if str(e.get("status") or "active") == "archived"]
         if _revived:

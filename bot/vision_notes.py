@@ -17,12 +17,15 @@
 按已定口径：**不存原图字节**，只存笔记。代价如实说明：NapCat 的文件 token 会过期，
 所以笔记必须在看到的那一刻生成；事后无法回看原图。
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import re
 import time
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+
+import memory_sqlite
 
 def _file():
     """同 memory_usage：路径必须调用时算，别在 import 时冻住。"""
@@ -380,32 +383,38 @@ def _file_sig():
         return None
 
 
+@contextmanager
+def _sync_conn():
+    path = _file()
+    with memory_sqlite.rw_conn(memory_sqlite.db_path_for(path)) as conn:
+        if memory_sqlite.legacy_is_newer(conn, "vision_notes", path):
+            memory_sqlite.vn_sync_from_json(conn, path)
+        yield conn
+
+
 def _load():
-    sig = _file_sig()
-    if sig is None:
-        return {}
-    if _cache["sig"] == sig and _cache["data"]:
-        return _cache["data"]
-    data = {}
     try:
-        with open(_file(), encoding="utf-8") as f:
-            got = json.load(f) or {}
-        if isinstance(got, dict):
-            data = got
+        with _sync_conn() as conn:
+            out = {}
+            for r in conn.execute("SELECT key, payload_json FROM vision_notes"):
+                rec = memory_sqlite._jloads(r["payload_json"], {})
+                if rec:
+                    out[str(r["key"])] = rec
+            return out
     except Exception:
-        data = {}
-    _cache.update({"sig": sig, "data": data})
-    return data
+        return {}
 
 
 def _save(data):
     try:
-        os.makedirs(os.path.dirname(_file()), exist_ok=True)
-        path = _file()
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        with _sync_conn() as conn:
+            conn.execute("DELETE FROM vision_note_tokens")
+            conn.execute("DELETE FROM vision_notes")
+            if isinstance(data, dict):
+                for k, rec in data.items():
+                    if isinstance(rec, dict):
+                        memory_sqlite.vn_upsert_row(conn, str(k), rec)
+            conn.commit()
         _cache.update({"sig": None, "data": data})
         return True
     except Exception as e:
@@ -485,7 +494,11 @@ def note_for(ref, *, session=None, scene=None):
     k = key_of(ref)
     if not k:
         return None
-    n = _load().get(k)
+    with _sync_conn() as conn:
+        row = conn.execute("SELECT payload_json FROM vision_notes WHERE key=?", (k,)).fetchone()
+    if row is None:
+        return None
+    n = memory_sqlite._jloads(row["payload_json"], {})
     return dict(n) if _visible(n, session=session, scene=scene) else None
 
 
@@ -527,9 +540,11 @@ def note_by_sha(content_sha, *, session=None, scene=None):
     sha = str(content_sha or "").strip()
     if not sha:
         return None
-    for rec in (_load() or {}).values():
-        if (isinstance(rec, dict) and str(rec.get("sha") or "") == sha
-                and _visible(rec, session=session, scene=scene)):
+    with _sync_conn() as conn:
+        rows = conn.execute("SELECT payload_json FROM vision_notes WHERE sha=?", (sha,)).fetchall()
+    for r in rows:
+        rec = memory_sqlite._jloads(r["payload_json"], {})
+        if rec and _visible(rec, session=session, scene=scene):
             return dict(rec)
     return None
 
@@ -540,8 +555,6 @@ def save_note(ref, note, source="", ts=None, sensitive=None, *, session="",
     k = key_of(ref)
     if not k:
         return ""
-    data = _load()
-    old = data.get(k) or {}
     note = note or {}
     rec = _clean(note)
     rec["key"] = k
@@ -550,35 +563,54 @@ def save_note(ref, note, source="", ts=None, sensitive=None, *, session="",
     rec["ref"] = str(ref or "")[-60:]
     if content_sha:
         rec["sha"] = str(content_sha)[:64]
-    rec["sensitive"] = bool(sensitive or rec["sensitive"] or old.get("sensitive"))
     rec["session"] = str(session or "").strip()
     rec["visibility"] = "private" if note.get("visibility") == "private" else "group"
-    rec["visibility"] = _visibility(rec)
-    provenance = old if old and _visibility(old) == "private" else None
-    if any(field in note for field in ("key", "session")):
-        if _visibility(note) == "private":
-            if (provenance is not None
-                    and str(provenance.get("session") or "").strip()
-                    != str(note.get("session") or "").strip()):
-                return ""
-            provenance = note
-    if provenance is not None:
-        owner = str(provenance.get("session") or "").strip()
-        if provenance is old and rec["session"] and rec["session"] != owner:
-            return ""
-        rec["session"] = owner
-        rec["visibility"] = "private"
-    rec["used"] = int(old.get("used") or 0)
-    rec["last_used"] = float(old.get("last_used") or 0.0)
-    data[k] = rec
-    # 淘汰按「最久没用」，不是「最旧写的」——常被提起的图不该先掉
-    if len(data) > MAX_NOTES:
-        order = sorted(data.items(),
-                       key=lambda kv: (float(kv[1].get("last_used") or 0.0),
-                                       float(kv[1].get("ts") or 0.0)))
-        for kk, _v in order[:len(data) - MAX_NOTES]:
-            data.pop(kk, None)
-    saved = _save(data)
+    saved = False
+    try:
+        with _sync_conn() as conn:
+            row = conn.execute("SELECT payload_json FROM vision_notes WHERE key=?", (k,)).fetchone()
+            old = memory_sqlite._jloads(row["payload_json"], {}) if row else {}
+            rec["sensitive"] = bool(sensitive or rec["sensitive"] or old.get("sensitive"))
+            rec["visibility"] = _visibility(rec)
+            provenance = old if old and _visibility(old) == "private" else None
+            if any(field in note for field in ("key", "session")):
+                if _visibility(note) == "private":
+                    if (provenance is not None
+                            and str(provenance.get("session") or "").strip()
+                            != str(note.get("session") or "").strip()):
+                        return ""
+                    provenance = note
+            if provenance is not None:
+                owner = str(provenance.get("session") or "").strip()
+                if provenance is old and rec["session"] and rec["session"] != owner:
+                    return ""
+                rec["session"] = owner
+                rec["visibility"] = "private"
+            rec["used"] = int(old.get("used") or 0)
+            rec["last_used"] = float(old.get("last_used") or 0.0)
+            if run_id:
+                rec["run_id"] = str(run_id)[:80]
+            memory_sqlite.vn_upsert_row(conn, k, rec)
+            cnt = int(conn.execute("SELECT COUNT(*) FROM vision_notes").fetchone()[0] or 0)
+            if cnt > MAX_NOTES:
+                excess = cnt - MAX_NOTES
+                victims = conn.execute("SELECT key, payload_json FROM vision_notes").fetchall()
+                order = []
+                for v in victims:
+                    p = memory_sqlite._jloads(v["payload_json"], {})
+                    order.append((
+                        float(p.get("last_used") or 0.0),
+                        float(v["ts"] if "ts" in v.keys() else p.get("ts") or 0.0),
+                        str(v["key"]),
+                    ))
+                order.sort(key=lambda kv: (kv[0], kv[1]))
+                for _lu, _ts, kk in order[:excess]:
+                    conn.execute("DELETE FROM vision_note_tokens WHERE note_key=?", (kk,))
+                    conn.execute("DELETE FROM vision_notes WHERE key=?", (kk,))
+            conn.commit()
+            saved = True
+    except Exception as e:
+        print("[看图笔记] 写盘失败 " + str(e)[:60], flush=True)
     if saved:
         try:
             import self_model
@@ -592,13 +624,17 @@ def save_note(ref, note, source="", ts=None, sensitive=None, *, session="",
 
 def _bump_used(key):
     try:
-        data = _load()
-        rec = data.get(key)
-        if not isinstance(rec, dict):
-            return
-        rec["used"] = int(rec.get("used") or 0) + 1
-        rec["last_used"] = time.time()
-        _save(data)
+        with _sync_conn() as conn:
+            row = conn.execute("SELECT payload_json FROM vision_notes WHERE key=?", (str(key),)).fetchone()
+            if row is None:
+                return
+            rec = memory_sqlite._jloads(row["payload_json"], {})
+            if not isinstance(rec, dict) or not rec:
+                return
+            rec["used"] = int(rec.get("used") or 0) + 1
+            rec["last_used"] = time.time()
+            memory_sqlite.vn_upsert_row(conn, str(key), rec)
+            conn.commit()
     except Exception:
         pass
 
@@ -674,16 +710,25 @@ def latest_notes(scene="private", limit=2, within_days=7, session=""):
     session = str(session or "").strip()
     if scene == "private" and not session:
         return []
-    data = _load()
-    if not data:
-        return []
     cut = time.time() - max(1, int(within_days)) * 86400.0
-    items = [v for v in data.values()
-             if isinstance(v, dict) and float(v.get("ts") or 0) >= cut
-             and _visible(v, session=session, scene=scene)]
-    if scene == "private":
-        items = [v for v in items if str(v.get("session") or "").strip() == session]
-    items.sort(key=lambda v: -float(v.get("ts") or 0))
+    with _sync_conn() as conn:
+        if scene == "private":
+            rows = conn.execute(
+                "SELECT payload_json FROM vision_notes WHERE ts >= ? AND session=? "
+                "ORDER BY ts DESC LIMIT ?",
+                (cut, session, max(1, int(limit)) * 4),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT payload_json FROM vision_notes WHERE ts >= ? AND visibility='group' "
+                "ORDER BY ts DESC LIMIT ?",
+                (cut, max(1, int(limit)) * 4),
+            ).fetchall()
+    items = []
+    for r in rows:
+        v = memory_sqlite._jloads(r["payload_json"], {})
+        if isinstance(v, dict) and float(v.get("ts") or 0) >= cut and _visible(v, session=session, scene=scene):
+            items.append(v)
     return items[:max(1, int(limit))]
 
 

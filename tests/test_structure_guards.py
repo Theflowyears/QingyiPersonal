@@ -30,7 +30,7 @@ TESTS = os.path.join(ROOT, "tests")
 NEW_MODULES = ("curiosity.py", "memory_usage.py", "vision_notes.py",
                "activity_log.py", "history_log.py", "config_store.py",
                "ops_channel.py", "ops_autopilot.py", "ops_dispatch.py",
-               "self_correct.py", "group_thread_store.py")
+               "self_correct.py", "group_thread_store.py", "memory_sqlite.py")
 
 
 def _read(path):

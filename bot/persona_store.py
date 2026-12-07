@@ -52,11 +52,19 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS memory_tokens (
+    token     TEXT NOT NULL,
+    memory_id INTEGER NOT NULL,
+    PRIMARY KEY (token, memory_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_memory_tokens_mid ON memory_tokens(memory_id);
 """
 
 _CAND_CAP = int(os.getenv("PERSONA_CAND_CAP", "2000"))
 _conn = None
 _conn_path = ""
+_TOKEN_INDEXED_PATHS = set()
 _tok_cache = {"tokens": None, "df": None, "inv": None, "texts": None,
                "imps": None, "kinds": None, "n": 0, "built": 0.0}
 
@@ -132,6 +140,44 @@ def _close_conn():
 atexit.register(_close_conn)
 
 
+def _ensure_token_index(connection, path=""):
+    tag = str(path or "")
+    if tag and tag in _TOKEN_INDEXED_PATHS:
+        return
+    try:
+        row = connection.execute(
+            "SELECT value FROM meta WHERE key='token_index_v1'"
+        ).fetchone()
+        if row and row["value"] == '"1"':
+            if tag:
+                _TOKEN_INDEXED_PATHS.add(tag)
+            return
+        rows = connection.execute("SELECT id, text, tokens FROM memory").fetchall()
+        pairs = []
+        for r in rows:
+            tok_str = str(r["tokens"] or "").strip()
+            toks = tok_str.split() if tok_str else tokenize(r["text"] or "")
+            seen = set()
+            for w in toks:
+                if w and w not in seen:
+                    seen.add(w)
+                    pairs.append((w, r["id"]))
+        if pairs:
+            connection.executemany(
+                "INSERT OR IGNORE INTO memory_tokens(token, memory_id) VALUES(?, ?)",
+                pairs,
+            )
+        connection.execute(
+            "INSERT INTO meta(key,value) VALUES('token_index_v1','\"1\"') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        )
+        connection.commit()
+        if tag:
+            _TOKEN_INDEXED_PATHS.add(tag)
+    except Exception:
+        pass
+
+
 def conn():
     """按当前 DATA_DIR 取连接。
 
@@ -157,11 +203,17 @@ def conn():
     _conn.executescript(_SCHEMA)
     _migrate_source_columns(_conn)
     try:
+        import db_tune
+        db_tune.apply_pragmas(_conn)
+    except Exception:
+        pass
+    try:
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.execute("PRAGMA synchronous=NORMAL")
     except Exception:
         pass
     _conn.commit()
+    _ensure_token_index(_conn, path)
     _invalidate()
     return _conn
 
@@ -225,15 +277,22 @@ def add(kind, text, ts=None, hits=1, source_event_ids=(), evidence_spans=()):
                        json.dumps(merged_spans, ensure_ascii=False), row["id"]))
         c.commit()
         return row["id"]
+    tok_list = tokenize(t)
     cur = c.execute(
         "INSERT INTO memory(kind, text, ts, importance, hits, tokens,"
         " source_event_ids, evidence_spans) VALUES(?,?,?,?,?,?,?,?)",
         (kind, t, float(ts or time.time()), _importance_of(t), int(hits),
-         " ".join(tokenize(t)), json.dumps(ids, ensure_ascii=False),
+         " ".join(tok_list), json.dumps(ids, ensure_ascii=False),
          json.dumps(spans, ensure_ascii=False)))
+    new_id = cur.lastrowid
+    if tok_list:
+        c.executemany(
+            "INSERT OR IGNORE INTO memory_tokens(token, memory_id) VALUES(?, ?)",
+            [(w, new_id) for w in set(tok_list) if w],
+        )
     c.commit()
     _invalidate()
-    return cur.lastrowid
+    return new_id
 
 
 def replace_by_prefix(kind, prefix, text, ts=None):
@@ -250,6 +309,7 @@ def replace_by_prefix(kind, prefix, text, ts=None):
         "SELECT id FROM memory WHERE kind=? AND text LIKE ?",
         (kind, str(prefix) + "%")).fetchall()
     for r in old:
+        c.execute("DELETE FROM memory_tokens WHERE memory_id=?", (r["id"],))
         c.execute("DELETE FROM memory WHERE id=?", (r["id"],))
     new_id = add(kind, t, ts=ts)
     c.commit()
@@ -322,6 +382,7 @@ def by_id(memory_id):
 def delete_by_id(memory_id):
     """按 id 删一条记忆（人工清理无法绑定来源的 legacy）。返回是否删到。"""
     c = conn()
+    c.execute("DELETE FROM memory_tokens WHERE memory_id=?", (memory_id,))
     cur = c.execute("DELETE FROM memory WHERE id=?", (memory_id,))
     c.commit()
     _invalidate()
@@ -370,6 +431,11 @@ def set_meta(key, value):
 
 def delete(kind, text):
     c = conn()
+    c.execute(
+        "DELETE FROM memory_tokens WHERE memory_id IN "
+        "(SELECT id FROM memory WHERE kind=? AND text=?)",
+        (kind, str(text)),
+    )
     c.execute("DELETE FROM memory WHERE kind=? AND text=?", (kind, str(text)))
     c.commit()
     _invalidate()
@@ -415,28 +481,24 @@ def _idf(df, n, w):
 
 
 def search(query, kinds=("facts", "experiences"), limit=6):
-    """按「词命中 × IDF × 重要性」挑最相关的几条。走倒排，零外部调用。"""
+    """按「词命中 × IDF × 重要性」挑最相关的几条。走 SQLite 持久化倒排索引，零整表扫描。"""
     q = str(query or "").strip()
-    cache = _load_tokens()
-    inv = cache["inv"] or {}
-    texts, imps, kindsmap = cache["texts"] or {}, cache["imps"] or {}, cache["kinds"] or {}
-    want = set(kinds)
+    want = [k for k in (kinds or ()) if k]
+    c = conn()
 
     def fallback():
-        c = conn()
-        ph = ",".join("?" * len(kinds))
+        if not want:
+            return []
+        ph = ",".join("?" * len(want))
         sql = ("SELECT text FROM memory WHERE kind IN (%s) "
                "ORDER BY importance DESC, id DESC LIMIT ?" % ph)
-        return [r["text"] for r in c.execute(sql, list(kinds) + [limit])]
+        return [r["text"] for r in c.execute(sql, list(want) + [int(limit)])]
 
-    if not q:
+    if not q or not want:
         return fallback()
 
-    qt = set(tokenize(q))
+    qt = sorted({w for w in tokenize(q) if w})
     if not qt:
-        # 这句本身没实词（「笑死我了」）。以前这里直接 fallback 到
-        # 「按 importance 排的老条目」，等于每次闲聊都固定端上同一批档案 ——
-        # 她拿到一串跟眼前无关的旧事，只能硬编，提示词里再喊一句「别报菜名」。
         try:
             import recall_link as _rl
             if not _rl.query_searchable(q):
@@ -445,40 +507,42 @@ def search(query, kinds=("facts", "experiences"), limit=6):
             pass
         return fallback()
 
-    # 候选：从最稀有的词开始取，够了就停。
-    # 「主人」这种词能命中几千条，全捞出来打分要 100ms+，每轮都付不起。
-    buckets = []
-    for w in qt:
-        got = inv.get(w)
-        if got:
-            buckets.append((len(got), got))
-    buckets.sort(key=lambda x: x[0])
-    cand = set()
-    for _size, got in buckets:
-        for i in got:
-            cand.add(i)
-            if len(cand) >= _CAND_CAP:
-                break
-        if len(cand) >= _CAND_CAP:
-            break
-    if not cand:
+    n_row = c.execute("SELECT COUNT(*) FROM memory").fetchone()
+    n_docs = max(1, int(n_row[0] if n_row else 1))
+    ph_tok = ",".join("?" * len(qt))
+    df_rows = c.execute(
+        "SELECT token, COUNT(*) AS df FROM memory_tokens WHERE token IN (" + ph_tok + ") GROUP BY token",
+        qt,
+    ).fetchall()
+    weights = [
+        (r["token"], max(0.3, min(math.log(1.0 + n_docs / float(r["df"])), 4.0)))
+        for r in df_rows if r["df"] > 0
+    ]
+    if not weights:
         return fallback()
 
-    df, n = cache["df"], cache["n"]
-    scored = []
-    for i in cand:
-        if kindsmap.get(i) not in want:
-            continue
-        common = qt & (cache["tokens"].get(i) or set())
-        if not common:
-            continue
-        s = sum(_idf(df, n, w) for w in common) * 2.0
-        s += imps.get(i, 0.0) * 0.6
-        scored.append((s, texts.get(i) or ""))
-    if not scored:
-        return fallback()
-    scored.sort(key=lambda x: -x[0])
-    return [t for _s, t in scored[:limit]]
+    qt_vals = ",".join(["(?, ?)"] * len(weights))
+    ph_kind = ",".join("?" * len(want))
+    sql = (
+        "WITH qt(tok, weight) AS (VALUES " + qt_vals + "), "
+        "matched AS ("
+        " SELECT mt.memory_id, SUM(qt.weight) AS tok_score"
+        " FROM memory_tokens mt JOIN qt ON qt.tok=mt.token"
+        " GROUP BY mt.memory_id"
+        ") "
+        "SELECT m.text "
+        "FROM matched ma JOIN memory m ON m.id=ma.memory_id "
+        "WHERE m.kind IN (" + ph_kind + ") "
+        "ORDER BY (ma.tok_score * 2.0 + m.importance * 0.6) DESC, m.id DESC "
+        "LIMIT ?"
+    )
+    params = []
+    for t, w in weights:
+        params.extend((t, w))
+    params.extend(want)
+    params.append(max(0, int(limit)))
+    rows = [r["text"] for r in c.execute(sql, params).fetchall()]
+    return rows if rows else fallback()
 
 
 def search_within(items, query, keep=5):
@@ -496,8 +560,18 @@ def search_within(items, query, keep=5):
     qt = set(tokenize(q))
     if not qt:
         return arr[-keep:]
-    cache = _load_tokens()
-    df, n = cache["df"], cache["n"]
+    c = conn()
+    n_row = c.execute("SELECT COUNT(*) FROM memory").fetchone()
+    n = max(1, int(n_row[0] if n_row else 1))
+    qt_list = sorted(qt)
+    ph = ",".join("?" * len(qt_list))
+    df = {
+        r["token"]: r["df"]
+        for r in c.execute(
+            "SELECT token, COUNT(*) AS df FROM memory_tokens WHERE token IN (" + ph + ") GROUP BY token",
+            qt_list,
+        ).fetchall()
+    }
     scored = []
     for t in arr:
         ms = set(tokenize(t))
@@ -558,6 +632,13 @@ def migrate_tokens(dry_run=False):
         changed += 1
         if not dry_run:
             c.execute("UPDATE memory SET tokens=? WHERE id=?", (want, r["id"]))
+            c.execute("DELETE FROM memory_tokens WHERE memory_id=?", (r["id"],))
+            toks = [w for w in set(want.split()) if w]
+            if toks:
+                c.executemany(
+                    "INSERT OR IGNORE INTO memory_tokens(token, memory_id) VALUES(?, ?)",
+                    [(w, r["id"]) for w in toks],
+                )
     if not dry_run and changed:
         c.commit()
         _invalidate()
