@@ -36,6 +36,55 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
   const [promptScope, setPromptScope] = useState<'group' | 'dm'>('group');
   const [promptSnapshot, setPromptSnapshot] = useState<string>('');
 
+  const humanLevelSpecs = [
+    null,
+    {
+      tick: '惜字',
+      label: '1 极简惜字',
+      short: '38%',
+      mid: '38%',
+      long: '16%',
+      silent: '8%',
+      summary: '偏高冷克制：高频回十个字以内短句，偶尔略过不感兴趣的话题',
+    },
+    {
+      tick: '安静',
+      label: '2 偏安静',
+      short: '24%',
+      mid: '44%',
+      long: '25%',
+      silent: '7%',
+      summary: '轻声简答：以一两句完整回复为主，不主动展开长聊',
+    },
+    {
+      tick: '平衡',
+      label: '3 自然平衡（推荐）',
+      short: '14%',
+      mid: '46%',
+      long: '34%',
+      silent: '6%',
+      summary: '默认真人节奏：短中长自然穿插，该收就收、有梗才展开',
+    },
+    {
+      tick: '健谈',
+      label: '4 活泼健谈',
+      short: '10%',
+      mid: '42%',
+      long: '42%',
+      silent: '6%',
+      summary: '积极接梗：更愿意补充细节、顺着话题吐槽两三句',
+    },
+    {
+      tick: '话痨',
+      label: '5 话痨模式',
+      short: '8%',
+      mid: '36%',
+      long: '50%',
+      silent: '6%',
+      summary: '高频展开：一半概率说三四十字带细节小吐槽，气氛最活跃',
+    },
+  ] as const;
+  const activeHumanSpec = humanLevelSpecs[humanLevel] ?? humanLevelSpecs[3]!;
   const humanLabels = ['', '1 极简惜字', '2 偏安静', '3 自然平衡', '4 活泼健谈', '5 话痨模式'];
 
   useEffect(() => {
@@ -224,27 +273,27 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
             </div>
           </ChamferCard>
 
-          <ChamferCard crosshair curveAccent className="p-5 flex flex-col justify-between gap-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
+          <ChamferCard crosshair curveAccent className="p-5 flex flex-col justify-between gap-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
                   人味调节 · VOICE RHYTHM
                 </h3>
                 <strong className="font-mono text-xs text-primary dark:text-secondary-bright">
-                  {humanLabels[humanLevel]}
+                  {activeHumanSpec.label}
                 </strong>
               </div>
               {/* Live Reactive Double-Curve Voice Rhythm Visualizer */}
-              <div className="rounded-sm bg-surface-low/90 dark:bg-obsidian border border-primary/15 p-2.5">
-                <svg viewBox="0 0 360 66" className="w-full h-14 text-primary dark:text-secondary-bright" fill="none">
-                  <line x1="0" y1="33" x2="360" y2="33" stroke="currentColor" strokeOpacity="0.16" strokeDasharray="3 4" />
+              <div className="rounded-sm bg-surface-low/90 dark:bg-obsidian border border-primary/15 p-2">
+                <svg viewBox="0 0 360 56" className="w-full h-11 text-primary dark:text-secondary-bright" fill="none">
+                  <line x1="0" y1="28" x2="360" y2="28" stroke="currentColor" strokeOpacity="0.16" strokeDasharray="3 4" />
                   <path
-                    d={`M 0 33 Q 45 ${33 - humanLevel * 5}, 90 33 T 180 33 T 270 33 T 360 33`}
+                    d={`M 0 28 Q 45 ${28 - humanLevel * 4.2}, 90 28 T 180 28 T 270 28 T 360 28`}
                     stroke="currentColor"
                     strokeWidth="2"
                   />
                   <path
-                    d={`M 0 33 Q 30 ${33 + humanLevel * 4}, 60 33 T 120 33 T 180 33 T 240 33 T 300 33 T 360 33`}
+                    d={`M 0 28 Q 30 ${28 + humanLevel * 3.5}, 60 28 T 120 28 T 180 28 T 240 28 T 300 28 T 360 28`}
                     stroke="currentColor"
                     strokeOpacity="0.4"
                     strokeWidth="1.2"
@@ -252,24 +301,75 @@ export const StylePage: React.FC<StylePageProps> = ({ store }) => {
                   />
                 </svg>
               </div>
-              <input
-                type="range"
-                min={1}
-                max={5}
-                step={1}
-                value={humanLevel}
-                onChange={(e) => setHumanLevel(Number(e.target.value))}
-                className="w-full accent-primary"
-              />
+              <div>
+                <input
+                  type="range"
+                  min={1}
+                  max={5}
+                  step={1}
+                  value={humanLevel}
+                  onChange={(e) => setHumanLevel(Number(e.target.value))}
+                  className="w-full accent-primary cursor-pointer"
+                />
+                <div className="grid grid-cols-5 gap-1 mt-1">
+                  {[1, 2, 3, 4, 5].map((lv) => {
+                    const spec = humanLevelSpecs[lv]!;
+                    const on = humanLevel === lv;
+                    return (
+                      <button
+                        key={lv}
+                        type="button"
+                        onClick={() => setHumanLevel(lv)}
+                        className={`py-1 rounded-sm font-mono text-[10px] transition-colors ${
+                          on
+                            ? 'bg-primary text-on-primary font-bold'
+                            : 'text-ink-muted hover:text-primary hover:bg-primary-soft/40'
+                        }`}
+                      >
+                        {lv} {spec.tick}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="rounded-sm bg-surface-low/80 dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25 p-2.5 space-y-2">
+                <div className="font-mono text-[10px] text-ink-muted">
+                  调节群聊回复篇幅与沉默概率（私聊保持 1~3 句真人节奏）
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 font-mono text-center">
+                  <div className="px-1.5 py-1 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/60">
+                    <div className="text-[9.5px] text-ink-muted">短句 ≤10字</div>
+                    <div className="text-xs font-bold text-ink dark:text-surface-lowest">{activeHumanSpec.short}</div>
+                  </div>
+                  <div className="px-1.5 py-1 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/60">
+                    <div className="text-[9.5px] text-ink-muted">中句 1~2句</div>
+                    <div className="text-xs font-bold text-ink dark:text-surface-lowest">{activeHumanSpec.mid}</div>
+                  </div>
+                  <div className="px-1.5 py-1 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/60">
+                    <div className="text-[9.5px] text-ink-muted">长句 30~40字</div>
+                    <div className="text-xs font-bold text-primary dark:text-secondary-bright">{activeHumanSpec.long}</div>
+                  </div>
+                  <div className="px-1.5 py-1 rounded-sm bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft/60">
+                    <div className="text-[9.5px] text-ink-muted">偶发沉默</div>
+                    <div className="text-xs font-bold text-ink-secondary">{activeHumanSpec.silent}</div>
+                  </div>
+                </div>
+                <p className="text-[11.5px] text-ink-secondary dark:text-outline-soft leading-snug">
+                  {activeHumanSpec.summary}
+                </p>
+              </div>
             </div>
-            <div>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-primary/10">
               <button
                 type="button"
                 onClick={() => void handleSaveHuman()}
-                className="px-4 py-2 rounded-sm bg-primary text-on-primary text-xs font-bold"
+                className="px-4 py-2 rounded-sm bg-primary text-on-primary text-xs font-bold hover:bg-primary-bright"
               >
                 保存人味策略
               </button>
+              <span className="font-mono text-[10px] text-ink-muted">
+                即时热生效 · human_policy.json
+              </span>
             </div>
           </ChamferCard>
         </div>

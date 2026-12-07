@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, getBootConfig } from '../api/client';
 import { type ConsoleStore } from '../hooks/useConsoleStore';
 import { ChamferCard, PageBanner } from '../components/SanctumDecor';
@@ -12,14 +12,37 @@ interface GroupFactRow {
   readonly tag: string;
   readonly body: string;
   readonly time: string;
+  readonly status?: string;
+  readonly sources?: number;
+}
+
+interface GroupMemoryTotals {
+  readonly facts: number;
+  readonly source_linked: number;
+  readonly archived: number;
+  readonly pending_review: number;
+  readonly historical_summaries: number;
 }
 
 export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
   const isProd = getBootConfig().production;
   const [selectedKey, setSelectedKey] = useState<string>(store.sessions[0]?.key || '');
   const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionVisibleCount, setSessionVisibleCount] = useState(20);
   const [newPinned, setNewPinned] = useState('');
   const [gmSearch, setGmSearch] = useState('');
+  const [gmDebouncedSearch, setGmDebouncedSearch] = useState('');
+  const [gmPage, setGmPage] = useState(1);
+  const [gmPages, setGmPages] = useState(1);
+  const [gmMatched, setGmMatched] = useState(0);
+  const [gmTotals, setGmTotals] = useState<GroupMemoryTotals>({
+    facts: 0,
+    source_linked: 0,
+    archived: 0,
+    pending_review: 0,
+    historical_summaries: 0,
+  });
+  const [gmLegacySummary, setGmLegacySummary] = useState('');
   const [gmCollapsed, setGmCollapsed] = useState(false);
   const [pinCollapsed, setPinCollapsed] = useState(false);
 
@@ -36,6 +59,21 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
   const [gmLoading, setGmLoading] = useState(isProd);
 
   useEffect(() => {
+    const t = window.setTimeout(() => {
+      setGmDebouncedSearch(gmSearch.trim());
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [gmSearch]);
+
+  useEffect(() => {
+    setGmPage(1);
+  }, [selectedGroup, gmDebouncedSearch]);
+
+  useEffect(() => {
+    setSessionVisibleCount(20);
+  }, [sessionSearch]);
+
+  useEffect(() => {
     if (!selectedKey && store.sessions.length > 0) {
       setSelectedKey(store.sessions[0].key);
     }
@@ -50,6 +88,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
   const filteredSessions = sessionSearch.trim()
     ? store.sessions.filter((s) => s.label.toLowerCase().includes(sessionSearch.trim().toLowerCase()))
     : store.sessions;
+  const visibleSessions = filteredSessions.slice(0, sessionVisibleCount);
+  const remainingSessions = Math.max(0, filteredSessions.length - visibleSessions.length);
+  const realSessionTotal = store.sessionsTotal || store.sessions.length;
 
   const activeSession =
     store.sessions.find((s) => s.key === selectedKey) || store.sessions[0];
@@ -67,25 +108,49 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
     }
     let cancelled = false;
     setGmLoading(true);
-    const qs = gmSearch.trim() ? `?q=${encodeURIComponent(gmSearch.trim())}` : '';
-    apiFetch<{ rows?: Array<{ topic?: string; text?: string; ts?: number | null }> }>(
-      `/admin/api/bot/group-memory/${encodeURIComponent(selectedGroup)}${qs}`,
+    const params = new URLSearchParams({ page: String(gmPage) });
+    if (gmDebouncedSearch) params.set('q', gmDebouncedSearch);
+    apiFetch<{
+      page?: number;
+      pages?: number;
+      matched?: number;
+      legacy_summary?: string;
+      totals?: Partial<GroupMemoryTotals>;
+      rows?: Array<{ topic?: string; text?: string; ts?: number | null; status?: string; sources?: number }>;
+    }>(
+      `/admin/api/bot/group-memory/${encodeURIComponent(selectedGroup)}?${params.toString()}`,
     )
       .then((res) => {
         if (!cancelled) {
+          setGmPages(Math.max(1, Number(res?.pages || 1)));
+          setGmMatched(Number(res?.matched ?? (res?.rows?.length || 0)));
+          setGmLegacySummary(String(res?.legacy_summary || ''));
+          setGmTotals({
+            facts: Number(res?.totals?.facts ?? 0),
+            source_linked: Number(res?.totals?.source_linked ?? 0),
+            archived: Number(res?.totals?.archived ?? 0),
+            pending_review: Number(res?.totals?.pending_review ?? 0),
+            historical_summaries: Number(res?.totals?.historical_summaries ?? 0),
+          });
           setGroupFacts(
             Array.isArray(res?.rows)
               ? res.rows.map((r) => ({
                   tag: r.topic || '群记忆',
                   body: r.text || '',
                   time: r.ts ? formatRelativeTime(r.ts) : '已归档',
+                  status: r.status,
+                  sources: r.sources,
                 }))
               : [],
           );
         }
       })
       .catch(() => {
-        if (!cancelled) setGroupFacts([]);
+        if (!cancelled) {
+          setGroupFacts([]);
+          setGmPages(1);
+          setGmMatched(0);
+        }
       })
       .finally(() => {
         if (!cancelled) setGmLoading(false);
@@ -93,7 +158,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
     return () => {
       cancelled = true;
     };
-  }, [store.backendLive, selectedGroup, gmSearch]);
+  }, [store.backendLive, selectedGroup, gmPage, gmDebouncedSearch]);
 
   const handleAddPinned = () => {
     const val = newPinned.trim();
@@ -132,16 +197,21 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
         subtitle="左侧筛选私聊或群聊会话，右侧审阅上下文轨迹；下方维护最高优先级置顶记忆与群长期摘要。"
       />
 
-      {/* Master-Detail Split — Strictly Equal Height (items-stretch) */}
+      {/* Master-Detail Split — Equal Height Cards, List Stretches Until Overflow */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <ChamferCard curveAccent className="lg:col-span-4 p-4 flex flex-col justify-between gap-4">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2 px-1">
+        <ChamferCard curveAccent className="lg:col-span-4 p-4 flex flex-col gap-3 min-h-[420px] lg:h-[580px]">
+          <div className="flex-1 min-h-0 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 px-1 shrink-0">
               <span className="font-mono text-[10.5px] font-bold tracking-[0.14em] text-ink-muted">
-                SESSIONS · 会话目录 ({store.sessions.length})
+                SESSIONS · 会话目录 ({realSessionTotal})
               </span>
+              {sessionSearch.trim() ? (
+                <span className="font-mono text-[10px] text-primary">
+                  匹配 {filteredSessions.length} / {realSessionTotal}
+                </span>
+              ) : null}
             </div>
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian">
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian shrink-0">
               <Search className="w-3.5 h-3.5 text-ink-muted shrink-0" />
               <input
                 type="search"
@@ -151,52 +221,63 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
                 className="flex-1 bg-transparent text-xs text-ink dark:text-surface-lowest focus:outline-none"
               />
             </div>
-            <div className="space-y-2 max-h-[310px] overflow-y-auto pr-1">
-              {!store.initialLoaded ? (
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-2">
+              {!store.initialLoaded && store.sessions.length === 0 ? (
                 <div className="py-10 text-center font-mono text-xs text-ink-muted">正在加载会话目录…</div>
-              ) : filteredSessions.length === 0 ? (
+              ) : visibleSessions.length === 0 ? (
                 <div className="py-10 text-center font-mono text-xs text-ink-muted">暂无会话记录</div>
               ) : (
-                filteredSessions.map((s) => {
-                  const on = s.key === activeSession?.key;
-                  return (
+                <>
+                  {visibleSessions.map((s) => {
+                    const on = s.key === activeSession?.key;
+                    return (
+                      <button
+                        key={s.key}
+                        type="button"
+                        onClick={() => setSelectedKey(s.key)}
+                        className={`w-full text-left p-3 rounded-sm border chamfer-sm transition-all ${
+                          on
+                            ? 'bg-primary text-on-primary border-primary shadow-monolith'
+                            : 'bg-surface-low/80 dark:bg-obsidian border-primary/15 dark:border-outline/25 text-ink dark:text-surface-lowest hover:border-primary/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold truncate">{s.label}</span>
+                          <span
+                            className={`font-mono text-[9.5px] font-bold px-1.5 py-0.5 rounded-sm shrink-0 ${
+                              on
+                                ? 'bg-on-primary/20 text-on-primary'
+                                : 'bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft text-primary'
+                            }`}
+                          >
+                            {s.channel}
+                          </span>
+                        </div>
+                        <div className={`font-mono text-[10px] mt-1 ${on ? 'text-on-primary/80' : 'text-ink-muted'}`}>
+                          {s.turns} 轮 · 更新于 {s.updated}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {remainingSessions > 0 ? (
                     <button
-                      key={s.key}
                       type="button"
-                      onClick={() => setSelectedKey(s.key)}
-                      className={`w-full text-left p-3 rounded-sm border chamfer-sm transition-all ${
-                        on
-                          ? 'bg-primary text-on-primary border-primary shadow-monolith'
-                          : 'bg-surface-low/80 dark:bg-obsidian border-primary/15 dark:border-outline/25 text-ink dark:text-surface-lowest hover:border-primary/60'
-                      }`}
+                      onClick={() => setSessionVisibleCount((c) => c + 20)}
+                      className="w-full py-2 rounded-sm border border-dashed border-primary/40 bg-primary-soft/40 dark:bg-primary/10 text-primary dark:text-secondary-bright font-mono text-[11px] font-semibold hover:bg-primary-soft/70 transition-colors"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold truncate">{s.label}</span>
-                        <span
-                          className={`font-mono text-[9.5px] font-bold px-1.5 py-0.5 rounded-sm shrink-0 ${
-                            on
-                              ? 'bg-on-primary/20 text-on-primary'
-                              : 'bg-surface-lowest dark:bg-obsidian-soft border border-outline-soft text-primary'
-                          }`}
-                        >
-                          {s.channel}
-                        </span>
-                      </div>
-                      <div className={`font-mono text-[10px] mt-1 ${on ? 'text-on-primary/80' : 'text-ink-muted'}`}>
-                        {s.turns} 轮 · 更新于 {s.updated}
-                      </div>
+                      加载更多会话（剩余 {remainingSessions} 条）
                     </button>
-                  );
-                })
+                  ) : null}
+                </>
               )}
             </div>
           </div>
 
-          {/* Grounding Archive Index Card eliminates bottom empty gap */}
-          <div className="rounded-sm bg-obsidian text-on-primary p-3.5 space-y-2">
+          {/* Grounding Archive Index Card pinned to bottom */}
+          <div className="rounded-sm bg-obsidian text-on-primary p-3.5 space-y-2 shrink-0">
             <div className="flex items-center justify-between font-mono text-[10px] text-secondary-bright">
               <span>ARCHIVE INDEX // VECTOR</span>
-              <span>SYNCED</span>
+              <span>{realSessionTotal} SESSIONS</span>
             </div>
             <div className="grid grid-cols-2 gap-2 font-mono text-xs pt-1">
               <div>
@@ -211,18 +292,18 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
           </div>
         </ChamferCard>
 
-        <ChamferCard crosshair curveAccent className="lg:col-span-8 p-5 space-y-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2">
+        <ChamferCard crosshair curveAccent className="lg:col-span-8 p-5 flex flex-col gap-3.5 min-h-[420px] lg:h-[580px]">
+          <div className="flex items-center justify-between gap-2 shrink-0">
             <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
-              对话轨迹 · {activeSession?.label}
+              对话轨迹 · {activeSession?.label || '未选择会话'}
             </h3>
             <span className="font-mono text-[10px] text-ink-muted">
-              {activeSession?.turns} TURNS
+              {activeSession?.turns ?? 0} TURNS
             </span>
           </div>
 
           {activeSession?.summary ? (
-            <div className="p-3 rounded-sm bg-primary-soft/70 dark:bg-primary/15 border-l-2 border-primary text-xs text-ink dark:text-surface-lowest leading-relaxed">
+            <div className="p-3 rounded-sm bg-primary-soft/70 dark:bg-primary/15 border-l-2 border-primary text-xs text-ink dark:text-surface-lowest leading-relaxed shrink-0">
               <strong className="font-mono text-[10px] text-primary dark:text-secondary-bright block mb-1">
                 CONTEXT SUMMARY · 长期摘要
               </strong>
@@ -230,7 +311,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
             </div>
           ) : null}
 
-          <div className="relative pl-4 border-l border-primary/25 space-y-3 max-h-80 overflow-y-auto pr-1">
+          <div className="flex-1 min-h-0 relative pl-4 border-l border-primary/25 space-y-3 overflow-y-auto pr-1">
             {activeSession?.messages.map((m, i) => (
               <div
                 key={i}
@@ -330,9 +411,20 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
 
         <ChamferCard className="p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
-              群长期记忆 · GROUP MEMORY ({groupFacts.length})
-            </h3>
+            <div>
+              <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
+                群长期记忆 · GROUP MEMORY（共 {gmTotals.facts} 条{gmDebouncedSearch ? ` · 匹配 ${gmMatched} 条` : ''}）
+              </h3>
+              {gmTotals.facts > 0 ? (
+                <div className="flex flex-wrap gap-2 font-mono text-[10px] text-ink-muted mt-1">
+                  <span>有源证据 {gmTotals.source_linked}</span>
+                  <span>·</span>
+                  <span>待复核 {gmTotals.pending_review}</span>
+                  <span>·</span>
+                  <span>历史摘要 {gmTotals.historical_summaries}</span>
+                </div>
+              ) : null}
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -376,33 +468,65 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ store }) => {
                     type="search"
                     value={gmSearch}
                     onChange={(e) => setGmSearch(e.target.value)}
-                    placeholder="检索群话题条目…"
+                    placeholder="检索群话题条目（服务端全库检索）…"
                     className="flex-1 bg-transparent py-1.5 text-xs text-ink dark:text-surface-lowest focus:outline-none"
                   />
                 </div>
               </div>
-              <div className="space-y-2 text-xs max-h-[300px] overflow-y-auto pr-1">
+              <div className="space-y-2 text-xs max-h-[320px] overflow-y-auto pr-1">
                 {gmLoading ? (
                   <div className="py-6 text-center font-mono text-xs text-ink-muted">正在加载群长期记忆…</div>
+                ) : groupFacts.length === 0 && gmLegacySummary ? (
+                  <div className="p-3 rounded-sm bg-primary-soft/50 dark:bg-primary/10 border border-primary/20">
+                    <div className="font-mono text-[10px] text-primary font-bold mb-1">LEGACY SUMMARY · 历史群摘要</div>
+                    <p className="text-ink dark:text-surface-lowest leading-relaxed whitespace-pre-wrap">{gmLegacySummary}</p>
+                  </div>
                 ) : groupFacts.length === 0 ? (
                   <div className="py-6 text-center font-mono text-xs text-ink-muted">当前群聊暂无归档记忆条目</div>
                 ) : (
-                  groupFacts
-                    .filter((x) => !gmSearch.trim() || x.body.includes(gmSearch) || x.tag.includes(gmSearch))
-                    .map((fact, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25"
-                      >
-                        <div className="flex items-center justify-between font-mono text-[10px] mb-1">
-                          <span className="text-primary font-bold">#{fact.tag}</span>
-                          <span className="text-ink-muted">{fact.time}</span>
-                        </div>
-                        <p className="text-ink dark:text-surface-lowest">{fact.body}</p>
+                  groupFacts.map((fact, idx) => (
+                    <div
+                      key={`${gmPage}-${idx}`}
+                      className="p-3 rounded-sm bg-surface-low/80 dark:bg-obsidian border border-outline-soft/75 dark:border-outline/25"
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] mb-1">
+                        <span className="text-primary font-bold">#{fact.tag}</span>
+                        <span className="text-ink-muted">{fact.time}</span>
                       </div>
-                    ))
+                      <p className="text-ink dark:text-surface-lowest">{fact.body}</p>
+                    </div>
+                  ))
                 )}
               </div>
+              {gmMatched > 0 || gmPages > 1 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-outline-soft/60 dark:border-outline/20 font-mono text-[11px] text-ink-muted">
+                  <span>
+                    第 {gmPage} / {gmPages} 页 · 本页 {groupFacts.length} 条 · 共 {gmMatched} 条
+                  </span>
+                  {gmPages > 1 ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={gmPage <= 1 || gmLoading}
+                        onClick={() => setGmPage((p) => Math.max(1, p - 1))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-ink dark:text-surface-lowest disabled:opacity-40 hover:border-primary"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>上一页</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={gmPage >= gmPages || gmLoading}
+                        onClick={() => setGmPage((p) => Math.min(gmPages, p + 1))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm border border-outline-soft dark:border-outline/40 bg-surface-low dark:bg-obsidian text-ink dark:text-surface-lowest disabled:opacity-40 hover:border-primary"
+                      >
+                        <span>下一页</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           ) : null}
         </ChamferCard>

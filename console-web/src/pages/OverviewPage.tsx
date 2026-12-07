@@ -467,11 +467,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ store }) => {
           {/* Right 7 cols: Dialogue Engine V2 + Recent Operations */}
           <div className="lg:col-span-7 flex flex-col gap-4">
             <ChamferCard crosshair className="p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                <h3 className="text-sm font-bold text-ink dark:text-surface-lowest">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 mb-4">
+                <h3 className="text-sm font-bold text-ink dark:text-surface-lowest shrink-0">
                   对话引擎 V2 遥测 · DIALOGUE ENGINE
                 </h3>
-                <span className="font-mono text-[10.5px] font-semibold px-2.5 py-1 rounded-sm bg-primary-soft dark:bg-primary/20 text-primary dark:text-secondary-bright">
+                <span
+                  title={store.dialogueTelemetry.ambient}
+                  className="font-mono text-[10.5px] font-semibold px-2.5 py-1 rounded-sm bg-primary-soft dark:bg-primary/20 text-primary dark:text-secondary-bright max-w-full sm:max-w-[68%] whitespace-normal break-words leading-relaxed line-clamp-2"
+                >
                   {store.dialogueTelemetry.ambient}
                 </span>
               </div>

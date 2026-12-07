@@ -1420,32 +1420,81 @@ def install(app, namespace):
 
         stats = _load_json("latency_stats.json")
         today_key = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
-        bucket = stats.get(today_key)
+
+        def _parse_day_bucket(raw_day: object) -> tuple[dict, dict]:
+            if not isinstance(raw_day, dict):
+                return ({"n": 0, "avg_s": 0.0, "max_s": 0.0, "over": 0, "stages_avg": {"pre": 0.0, "model": 0.0, "post": 0.0}}, {})
+            raw_n = raw_day.get("n")
+            if isinstance(raw_n, (int, float)):
+                n_val = int(raw_n or 0)
+                avg_v = raw_day.get("avg_s")
+                if avg_v is None and n_val > 0:
+                    total_sum = raw_day.get("sum_s") if raw_day.get("sum_s") is not None else raw_day.get("sum")
+                    if total_sum is not None:
+                        avg_v = round(float(total_sum) / n_val, 2)
+                st_raw = raw_day.get("stages_avg") if isinstance(raw_day.get("stages_avg"), dict) else {}
+                return ({
+                    "n": n_val,
+                    "avg_s": round(float(avg_v or 0.0), 2),
+                    "max_s": round(float(raw_day.get("max_s") or raw_day.get("max") or 0.0), 2),
+                    "over": int(raw_day.get("over") or 0),
+                    "stages_avg": {
+                        "pre": round(float(st_raw.get("pre") or raw_day.get("pre_s") or 0.0), 2),
+                        "model": round(float(st_raw.get("model") or raw_day.get("model_s") or 0.0), 2),
+                        "post": round(float(st_raw.get("post") or raw_day.get("post_s") or 0.0), 2),
+                    },
+                }, {})
+            subs = {
+                str(k): v
+                for k, v in raw_day.items()
+                if isinstance(v, dict) and int(v.get("n") or 0) > 0
+            }
+            if not subs:
+                return ({"n": 0, "avg_s": 0.0, "max_s": 0.0, "over": 0, "stages_avg": {"pre": 0.0, "model": 0.0, "post": 0.0}}, {})
+            n_val = sum(int(v.get("n") or 0) for v in subs.values())
+            sum_total = sum(float(v.get("sum") or 0.0) for v in subs.values())
+            avg_s = round(sum_total / n_val, 2) if n_val > 0 else 0.0
+            max_s = round(max((float(v.get("max") or 0.0) for v in subs.values()), default=0.0), 2)
+            over = sum(int(v.get("over") or 0) for v in subs.values())
+            pre_avg = round(sum(float(v.get("pre") or 0.0) for v in subs.values()) / n_val, 2) if n_val > 0 else 0.0
+            model_avg = round(sum(float(v.get("model") or 0.0) for v in subs.values()) / n_val, 2) if n_val > 0 else 0.0
+            post_avg = round(sum(float(v.get("post") or 0.0) for v in subs.values()) / n_val, 2) if n_val > 0 else 0.0
+            by_kind = {
+                k: {
+                    "n": int(v.get("n") or 0),
+                    "avg_s": round(float(v.get("sum") or 0.0) / max(1, int(v.get("n") or 0)), 2),
+                }
+                for k, v in subs.items()
+            }
+            return ({
+                "n": n_val,
+                "avg_s": avg_s,
+                "max_s": max_s,
+                "over": over,
+                "stages_avg": {"pre": pre_avg, "model": model_avg, "post": post_avg},
+            }, by_kind)
+
         active_key = today_key
-        is_today = isinstance(bucket, dict)
+        parsed, by_kind = _parse_day_bucket(stats.get(today_key))
+        is_today = parsed["n"] > 0
         if not is_today and stats:
-            keys = [k for k, v in stats.items() if isinstance(v, dict)]
-            if keys:
-                active_key = sorted(keys)[-1]
-                bucket = stats.get(active_key)
-        bucket = bucket if isinstance(bucket, dict) else {}
-        n_val = int(bucket.get("n") or 0)
-        avg_s = bucket.get("avg_s")
-        if avg_s is None and n_val > 0 and bucket.get("sum_s") is not None:
-            avg_s = round(float(bucket["sum_s"]) / n_val, 2)
-        stages_raw = bucket.get("stages_avg") if isinstance(bucket.get("stages_avg"), dict) else {}
+            for k in sorted((str(k) for k, v in stats.items() if isinstance(v, dict)), reverse=True):
+                cand_parsed, cand_by_kind = _parse_day_bucket(stats.get(k))
+                if cand_parsed["n"] > 0:
+                    active_key = k
+                    parsed, by_kind = cand_parsed, cand_by_kind
+                    is_today = (active_key == today_key)
+                    break
+
         latency = {
             "day": active_key,
             "is_today": is_today,
-            "n": n_val,
-            "avg_s": round(float(avg_s or 0.0), 2),
-            "max_s": round(float(bucket.get("max_s") or 0.0), 2),
-            "over": int(bucket.get("over") or 0),
-            "stages_avg": {
-                "pre": round(float(stages_raw.get("pre") or bucket.get("pre_s") or 0.0), 2),
-                "model": round(float(stages_raw.get("model") or bucket.get("model_s") or 0.0), 2),
-                "post": round(float(stages_raw.get("post") or bucket.get("post_s") or 0.0), 2),
-            },
+            "n": parsed["n"],
+            "avg_s": parsed["avg_s"],
+            "max_s": parsed["max_s"],
+            "over": parsed["over"],
+            "stages_avg": parsed["stages_avg"],
+            **({"by_kind": by_kind} if by_kind else {}),
         }
 
         snap = _load_json("prompt_snapshot.json")

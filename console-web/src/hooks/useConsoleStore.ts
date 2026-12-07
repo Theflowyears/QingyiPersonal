@@ -296,6 +296,7 @@ export function useConsoleStore() {
   );
 
   const [sessions, setSessions] = useState<MemorySession[]>(isProd ? [] : [...INITIAL_SESSIONS]);
+  const [sessionsTotal, setSessionsTotal] = useState<number>(isProd ? 0 : INITIAL_SESSIONS.length);
   const [pinnedMemories, setPinnedMemories] = useState<PinnedMemoryItem[]>(
     isProd
       ? []
@@ -579,7 +580,7 @@ export function useConsoleStore() {
     }
 
     const pipe = val<{ data?: {
-      latency?: { n?: number; avg_s?: number; max_s?: number; stages_avg?: { pre?: number; model?: number; post?: number } };
+      latency?: { day?: string; is_today?: boolean; n?: number; avg_s?: number; max_s?: number; over?: number; stages_avg?: { pre?: number; model?: number; post?: number } };
       prompt?: { group?: { total_chars?: number; messages_count?: number }; dm?: { total_chars?: number; messages_count?: number } };
       ambient?: { city?: string; summary?: string; temp_c?: number | string | null };
     } }>(4)?.data;
@@ -589,21 +590,25 @@ export function useConsoleStore() {
         ? `${amb.city} · ${amb.summary || '晴朗'}${amb.temp_c != null && amb.temp_c !== '' ? ` · ${amb.temp_c}°C` : ''}`
         : '环境遥测在线';
       const lat = pipe.latency;
+      const hasLatency = Boolean(lat?.n && lat.n > 0);
       const grpChars = pipe.prompt?.group?.total_chars ?? 0;
       const dmChars = pipe.prompt?.dm?.total_chars ?? 0;
+      const dayLabel = lat?.is_today === false && lat?.day ? `${lat.day.slice(5)} 共` : '今日';
       setDialogueTelemetry({
         ambient: ambText,
         metrics: [
           {
             label: '平均回复耗时',
-            value: lat?.avg_s ? `${Number(lat.avg_s).toFixed(2)}s` : '--',
-            sub: lat?.stages_avg ? `pre ${Number(lat.stages_avg.pre ?? 0).toFixed(2)}s · llm ${Number(lat.stages_avg.model ?? 0).toFixed(2)}s` : '今日样本采集',
+            value: hasLatency ? `${Number(lat?.avg_s ?? 0).toFixed(2)}s` : '--',
+            sub: lat?.stages_avg
+              ? `pre ${Number(lat.stages_avg.pre ?? 0).toFixed(2)}s · llm ${Number(lat.stages_avg.model ?? 0).toFixed(2)}s · post ${Number(lat.stages_avg.post ?? 0).toFixed(2)}s`
+              : '等待采集',
             highlight: true,
           },
           {
             label: '峰值耗时 / 次数',
-            value: lat?.max_s ? `${Number(lat.max_s).toFixed(2)}s` : '--',
-            sub: `今日 ${lat?.n ?? 0} 轮对话`,
+            value: hasLatency ? `${Number(lat?.max_s ?? 0).toFixed(2)}s` : '--',
+            sub: `${dayLabel} ${lat?.n ?? 0} 轮对话${lat?.over ? ` · 超预算 ${lat.over}` : ''}`,
           },
           {
             label: '群聊上下文长度',
@@ -762,8 +767,9 @@ export function useConsoleStore() {
           isObs ? Promise.resolve(null) : apiFetch<Record<string, unknown>>('/admin/api/bot/custom-memory'),
         ]);
         const get = <T,>(i: number): T | null => (res[i]?.status === 'fulfilled' ? (res[i].value as T) : null);
-        const mems = get<{ sessions?: Array<{ key: string; kind: string; user_id?: string | number; group_id?: string | number; turns: number; updated: number; preview?: string; summary?: string }> }>(0);
+        const mems = get<{ count?: number; sessions?: Array<{ key: string; kind: string; user_id?: string | number; group_id?: string | number; turns: number; updated: number; preview?: string; summary?: string }> }>(0);
         if (Array.isArray(mems?.sessions)) {
+          setSessionsTotal(Number(mems.count ?? mems.sessions.length));
           setSessions(
             mems.sessions.map((s) => ({
               key: s.key,
@@ -1323,6 +1329,7 @@ export function useConsoleStore() {
     setPersonaMemories,
     mutatePersonaMemory,
     sessions,
+    sessionsTotal,
     loadSessionDetail,
     pinnedMemories,
     addPinnedMemory,
